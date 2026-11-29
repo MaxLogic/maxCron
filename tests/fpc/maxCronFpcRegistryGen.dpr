@@ -5,7 +5,7 @@ uses
   Classes, StrUtils, SysUtils;
 
 const
-  cUnits: array[0..{$IFDEF MSWINDOWS}26{$ELSE}24{$ENDIF}] of string = ('TestCronInstant', 'TestCronParsing', 'TestCronInvalidCorpus',
+  cUnits: array[0..{$IFDEF MSWINDOWS}28{$ELSE}26{$ENDIF}] of string = ('TestCronInstant', 'TestCronParsing', 'TestCronInvalidCorpus',
     'TestCronUtilsCorpus', 'TestCronFuzzOracle', 'TestCronQuery', 'TestIntervalPlan', 'TestDeadlineQueue',
     'TestTimeZoneRules', 'TestTimeZoneTzif', 'TestCronTextParity', 'TestFpcShims', 'TestScheduleNext',
     'TestHashJitter', 'TestCalendarTimeZone', 'TestNamedTimeZones', 'TestLocalZoneTzif', 'TestTimeBoundaries', 'TestMisfireOnTime',
@@ -15,7 +15,8 @@ const
     {$ELSE}
     'TestLocalZoneUnix',
     {$ENDIF}
-    'TestValidityZones', 'TestLocalOverlap', 'TestRestartCatchUp');
+    'TestValidityZones', 'TestLocalOverlap', 'TestRestartCatchUp',
+    'TestFileRunCoordinator', 'TestRunCoordination');
 
 var
   gDeclarations, gBodies, gRegistrations: TStringList;

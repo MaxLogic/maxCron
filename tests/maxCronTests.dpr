@@ -24,6 +24,8 @@ uses
   TestIntervalPlan in 'unit\TestIntervalPlan.pas',
   TestDeadlineQueue in 'unit\TestDeadlineQueue.pas',
   TestIntervalEvents in 'unit\TestIntervalEvents.pas',
+  maxCron.Coordination in '..\maxCron.Coordination.pas',
+  maxCron.Coordination.FileLock in '..\maxCron.Coordination.FileLock.pas',
   maxCron.Holidays in '..\maxCron.Holidays.pas',
   maxCron.Plan in '..\maxCron.Plan.pas',
   maxCron in '..\maxCron.pas',
@@ -47,7 +49,10 @@ uses
   TestCronInvalidCorpus in 'unit\TestCronInvalidCorpus.pas',
   TestCronParsing in 'unit\TestCronParsing.pas',
   TestCronUtilsCorpus in 'unit\TestCronUtilsCorpus.pas',
+  TestFileRunCoordinator in 'unit\TestFileRunCoordinator.pas',
   TestHolidays in 'unit\TestHolidays.pas',
+  TestRunCoordination in 'unit\TestRunCoordination.pas',
+  TestRunCoordinatorFakes in 'unit\TestRunCoordinatorFakes.pas',
   TestCalendarTimeZone in 'unit\TestCalendarTimeZone.pas',
   TestChaosFaultInjection in 'unit\TestChaosFaultInjection.pas',
   TestCronFuzzOracle in 'unit\TestCronFuzzOracle.pas',
@@ -115,7 +120,9 @@ begin
     TDUnitX.RegisterTestFixture(TTestCronInvalidCorpus);
     TDUnitX.RegisterTestFixture(TTestCronParsing);
     TDUnitX.RegisterTestFixture(TTestCronUtilsCorpus);
+    TDUnitX.RegisterTestFixture(TTestFileRunCoordinator);
     TDUnitX.RegisterTestFixture(TTestHolidays);
+    TDUnitX.RegisterTestFixture(TTestRunCoordination);
     TDUnitX.RegisterTestFixture(TTestCalendarTimeZone);
     TDUnitX.RegisterTestFixture(TTestChaosFaultInjection);
     TDUnitX.RegisterTestFixture(TTestCronFuzzOracle);

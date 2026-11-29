@@ -41,6 +41,8 @@ to the project:
 - `maxCron.Internal.DeadlineQueue.pas`, `maxCron.Internal.Platform.pas`,
   `maxCron.Internal.Text.pas`, `maxCron.Internal.TimeZone.pas`,
   `maxCron.Internal.TZif.pas`
+- For file-based run coordination, add `maxCron.Coordination.pas` and
+  `maxCron.Coordination.FileLock.pas`.
 
 Keep `maxCron.inc` and `maxCron.Internal.TimeZoneNames.inc` beside them. For
 Delphi, also add `lib/MaxLogicFoundation` to the search path. Free Pascal builds
