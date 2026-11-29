@@ -238,9 +238,16 @@ Additional syntax:
     that month has no match. `L-0` equals `L`; `LW-0` and `L-0W` match `LW`.
     For example, `L-2` is February 26 in 2027, `LW-2` is May 27 in 2026,
     and `L-30W` is August 3 in 2026. Large `LW-n` offsets can have no match in any month.
-  - DOW: `?` (no specific value), `nL` (last weekday in month), `n#k` (nth weekday, k=1..5).
-  - A modifier must be the field's only value: lists such as `L,15` or
-    `1#2,3#1` are rejected.
+  - DOW: `?` (no specific value), `nL` (last weekday in month), `n#k` (nth weekday, k=1..5),
+    and bare `L` (Saturday every week in all dialects).
+  - Day-of-month and day-of-week modifiers can appear in comma lists. A date matches the
+    field if any item matches, and duplicate items make no difference. Examples include
+    `1W,15W,LW`, `L-3W,5` and `MON#2,WED#1`. Keep `?` as the only item in its field.
+    Range or step syntax inside a modifier item, such as `1W-5` or `15W/2`, is invalid.
+    For these new forms, the description gives the time first (including seconds in Quartz), then any
+    month and year limits, then the days. For example, `0 9 15,16 FEB L,MON` reads "At 09:00 in Feb on
+    day 15 and day 16, but only when it is a Mon or a Sat" in AND mode. In OR mode the last clause is
+    ", and also on every Mon and every Sat". The February limit applies to both day fields.
 - `?` is accepted for Quartz compatibility and matches any value.
 - Macros: `@yearly`/`@annually`, `@monthly`, `@weekly`, `@daily`/`@midnight`, `@hourly`, `@reboot` (runs once on the next scheduler tick; `@reboot` is supported only in `cdMaxCron`; `@weekly` uses Sunday in each dialect: `0` in `cdStandard`/`cdMaxCron`, `1` in `cdQuartzSecondsFirst`).
 - Comments and whitespace: trailing `# comment` is ignored; extra spaces/tabs and spaces after commas are accepted.

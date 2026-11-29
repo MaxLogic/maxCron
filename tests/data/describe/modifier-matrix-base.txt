@@ -1,0 +1,2527 @@
+# Base commit: c20d51dd7b2e9455a400d76cae51ca3543d5021b
+# Generator: F:\dev-artifacts\runs\maxCron\backlog-1129\laneB\fix3\DescribeMatrixDump.dpr
+# Generator SHA-256: d05b4758196dcffdb771656ffd3df663ebc5f35fc757316b087deb44017a0429
+# Generation command (from the lane worktree): python "F:\dev-artifacts\runs\maxCron\backlog-1129\laneB\fix3\Run-Proof.py" fixture
+# Build: "C:\Program Files (x86)\Embarcadero\Studio\23.0\bin\dcc32.exe" -B -Q -NSSystem;System.Win;Winapi;Vcl "-UF:\dev-artifacts\builds\maxCron-laneB\fix3\baseline-fixture\source;F:\dev-artifacts\worktrees\t3\windows-headless\maxCron\t3-63b222a7-db4a2f4f1eae934f\lib\MaxLogicFoundation;C:\Program Files (x86)\Embarcadero\Studio\23.0\lib\win32\release" -IF:\dev-artifacts\builds\maxCron-laneB\fix3\baseline-fixture\source;F:\dev-artifacts\worktrees\t3\windows-headless\maxCron\t3-63b222a7-db4a2f4f1eae934f/lib/MaxLogicFoundation -N0F:\dev-artifacts\builds\maxCron-laneB\fix3\baseline-fixture -EF:\dev-artifacts\builds\maxCron-laneB\fix3\baseline-fixture F:\dev-artifacts\runs\maxCron\backlog-1129\laneB\fix3\DescribeMatrixDump.dpr
+# Run: F:\dev-artifacts\builds\maxCron-laneB\fix3\baseline-fixture\DescribeMatrixDump.exe
+# Rows: dialect<TAB>mode<TAB>expression<TAB>status<TAB>description
+standard	default	58 9 * * *	OK	Every day at 09:58
+standard	and	58 9 * * *	OK	Every day at 09:58
+standard	or	58 9 * * *	OK	Every day at 09:58
+standard	default	10,40 8-10/2 * * *	OK	Custom schedule
+standard	and	10,40 8-10/2 * * *	OK	Custom schedule
+standard	or	10,40 8-10/2 * * *	OK	Custom schedule
+standard	default	5 9 * * MON,THU	OK	Every week on Mon,Thu at 09:05
+standard	and	5 9 * * MON,THU	OK	Every week on Mon,Thu at 09:05
+standard	or	5 9 * * MON,THU	OK	Every week on Mon,Thu at 09:05
+standard	default	10,40 8-10/2 * * MON,THU	OK	Custom schedule
+standard	and	10,40 8-10/2 * * MON,THU	OK	Custom schedule
+standard	or	10,40 8-10/2 * * MON,THU	OK	Custom schedule
+standard	default	12 9 * * L	REJECTED	
+standard	and	12 9 * * L	REJECTED	
+standard	or	12 9 * * L	REJECTED	
+standard	default	10,40 8-10/2 * * L	REJECTED	
+standard	and	10,40 8-10/2 * * L	REJECTED	
+standard	or	10,40 8-10/2 * * L	REJECTED	
+standard	default	19 9 * * MON#2	OK	Custom schedule
+standard	and	19 9 * * MON#2	OK	Custom schedule
+standard	or	19 9 * * MON#2	OK	Custom schedule
+standard	default	10,40 8-10/2 * * MON#2	OK	Custom schedule
+standard	and	10,40 8-10/2 * * MON#2	OK	Custom schedule
+standard	or	10,40 8-10/2 * * MON#2	OK	Custom schedule
+standard	default	26 9 * * FRIL	OK	Custom schedule
+standard	and	26 9 * * FRIL	OK	Custom schedule
+standard	or	26 9 * * FRIL	OK	Custom schedule
+standard	default	10,40 8-10/2 * * FRIL	OK	Custom schedule
+standard	and	10,40 8-10/2 * * FRIL	OK	Custom schedule
+standard	or	10,40 8-10/2 * * FRIL	OK	Custom schedule
+standard	default	33 9 * * L,MON	REJECTED	
+standard	and	33 9 * * L,MON	REJECTED	
+standard	or	33 9 * * L,MON	REJECTED	
+standard	default	10,40 8-10/2 * * L,MON	REJECTED	
+standard	and	10,40 8-10/2 * * L,MON	REJECTED	
+standard	or	10,40 8-10/2 * * L,MON	REJECTED	
+standard	default	40 9 * * TUE,WED#1,FRIL	REJECTED	
+standard	and	40 9 * * TUE,WED#1,FRIL	REJECTED	
+standard	or	40 9 * * TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 * * TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 * * TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 * * TUE,WED#1,FRIL	REJECTED	
+standard	default	9 9 15 * *	OK	Every month on day 15 at 09:09
+standard	and	9 9 15 * *	OK	Every month on day 15 at 09:09
+standard	or	9 9 15 * *	OK	Every month on day 15 at 09:09
+standard	default	10,40 8-10/2 15 * *	OK	Custom schedule
+standard	and	10,40 8-10/2 15 * *	OK	Custom schedule
+standard	or	10,40 8-10/2 15 * *	OK	Custom schedule
+standard	default	16 9 15 * MON,THU	OK	Custom schedule
+standard	and	16 9 15 * MON,THU	OK	Custom schedule
+standard	or	16 9 15 * MON,THU	OK	Custom schedule
+standard	default	10,40 8-10/2 15 * MON,THU	OK	Custom schedule
+standard	and	10,40 8-10/2 15 * MON,THU	OK	Custom schedule
+standard	or	10,40 8-10/2 15 * MON,THU	OK	Custom schedule
+standard	default	23 9 15 * L	REJECTED	
+standard	and	23 9 15 * L	REJECTED	
+standard	or	23 9 15 * L	REJECTED	
+standard	default	10,40 8-10/2 15 * L	REJECTED	
+standard	and	10,40 8-10/2 15 * L	REJECTED	
+standard	or	10,40 8-10/2 15 * L	REJECTED	
+standard	default	30 9 15 * MON#2	OK	Custom schedule
+standard	and	30 9 15 * MON#2	OK	Custom schedule
+standard	or	30 9 15 * MON#2	OK	Custom schedule
+standard	default	10,40 8-10/2 15 * MON#2	OK	Custom schedule
+standard	and	10,40 8-10/2 15 * MON#2	OK	Custom schedule
+standard	or	10,40 8-10/2 15 * MON#2	OK	Custom schedule
+standard	default	37 9 15 * FRIL	OK	Custom schedule
+standard	and	37 9 15 * FRIL	OK	Custom schedule
+standard	or	37 9 15 * FRIL	OK	Custom schedule
+standard	default	10,40 8-10/2 15 * FRIL	OK	Custom schedule
+standard	and	10,40 8-10/2 15 * FRIL	OK	Custom schedule
+standard	or	10,40 8-10/2 15 * FRIL	OK	Custom schedule
+standard	default	44 9 15 * L,MON	REJECTED	
+standard	and	44 9 15 * L,MON	REJECTED	
+standard	or	44 9 15 * L,MON	REJECTED	
+standard	default	10,40 8-10/2 15 * L,MON	REJECTED	
+standard	and	10,40 8-10/2 15 * L,MON	REJECTED	
+standard	or	10,40 8-10/2 15 * L,MON	REJECTED	
+standard	default	51 9 15 * TUE,WED#1,FRIL	REJECTED	
+standard	and	51 9 15 * TUE,WED#1,FRIL	REJECTED	
+standard	or	51 9 15 * TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 15 * TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 15 * TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 15 * TUE,WED#1,FRIL	REJECTED	
+standard	default	20 9 15,16 * *	OK	Custom schedule
+standard	and	20 9 15,16 * *	OK	Custom schedule
+standard	or	20 9 15,16 * *	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 * *	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 * *	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 * *	OK	Custom schedule
+standard	default	27 9 15,16 * MON,THU	OK	Custom schedule
+standard	and	27 9 15,16 * MON,THU	OK	Custom schedule
+standard	or	27 9 15,16 * MON,THU	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 * MON,THU	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 * MON,THU	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 * MON,THU	OK	Custom schedule
+standard	default	34 9 15,16 * L	REJECTED	
+standard	and	34 9 15,16 * L	REJECTED	
+standard	or	34 9 15,16 * L	REJECTED	
+standard	default	10,40 8-10/2 15,16 * L	REJECTED	
+standard	and	10,40 8-10/2 15,16 * L	REJECTED	
+standard	or	10,40 8-10/2 15,16 * L	REJECTED	
+standard	default	41 9 15,16 * MON#2	OK	Custom schedule
+standard	and	41 9 15,16 * MON#2	OK	Custom schedule
+standard	or	41 9 15,16 * MON#2	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 * MON#2	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 * MON#2	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 * MON#2	OK	Custom schedule
+standard	default	48 9 15,16 * FRIL	OK	Custom schedule
+standard	and	48 9 15,16 * FRIL	OK	Custom schedule
+standard	or	48 9 15,16 * FRIL	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 * FRIL	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 * FRIL	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 * FRIL	OK	Custom schedule
+standard	default	55 9 15,16 * L,MON	REJECTED	
+standard	and	55 9 15,16 * L,MON	REJECTED	
+standard	or	55 9 15,16 * L,MON	REJECTED	
+standard	default	10,40 8-10/2 15,16 * L,MON	REJECTED	
+standard	and	10,40 8-10/2 15,16 * L,MON	REJECTED	
+standard	or	10,40 8-10/2 15,16 * L,MON	REJECTED	
+standard	default	2 9 15,16 * TUE,WED#1,FRIL	REJECTED	
+standard	and	2 9 15,16 * TUE,WED#1,FRIL	REJECTED	
+standard	or	2 9 15,16 * TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 15,16 * TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 15,16 * TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 15,16 * TUE,WED#1,FRIL	REJECTED	
+standard	default	31 9 7W,LW,L-3 * *	REJECTED	
+standard	and	31 9 7W,LW,L-3 * *	REJECTED	
+standard	or	31 9 7W,LW,L-3 * *	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 * *	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 * *	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 * *	REJECTED	
+standard	default	38 9 7W,LW,L-3 * MON,THU	REJECTED	
+standard	and	38 9 7W,LW,L-3 * MON,THU	REJECTED	
+standard	or	38 9 7W,LW,L-3 * MON,THU	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 * MON,THU	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 * MON,THU	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 * MON,THU	REJECTED	
+standard	default	45 9 7W,LW,L-3 * L	REJECTED	
+standard	and	45 9 7W,LW,L-3 * L	REJECTED	
+standard	or	45 9 7W,LW,L-3 * L	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 * L	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 * L	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 * L	REJECTED	
+standard	default	52 9 7W,LW,L-3 * MON#2	REJECTED	
+standard	and	52 9 7W,LW,L-3 * MON#2	REJECTED	
+standard	or	52 9 7W,LW,L-3 * MON#2	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 * MON#2	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 * MON#2	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 * MON#2	REJECTED	
+standard	default	59 9 7W,LW,L-3 * FRIL	REJECTED	
+standard	and	59 9 7W,LW,L-3 * FRIL	REJECTED	
+standard	or	59 9 7W,LW,L-3 * FRIL	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 * FRIL	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 * FRIL	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 * FRIL	REJECTED	
+standard	default	6 9 7W,LW,L-3 * L,MON	REJECTED	
+standard	and	6 9 7W,LW,L-3 * L,MON	REJECTED	
+standard	or	6 9 7W,LW,L-3 * L,MON	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 * L,MON	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 * L,MON	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 * L,MON	REJECTED	
+standard	default	13 9 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+standard	and	13 9 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+standard	or	13 9 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+standard	default	15 9 * FEB *	OK	Custom schedule
+standard	and	15 9 * FEB *	OK	Custom schedule
+standard	or	15 9 * FEB *	OK	Custom schedule
+standard	default	10,40 8-10/2 * FEB *	OK	Custom schedule
+standard	and	10,40 8-10/2 * FEB *	OK	Custom schedule
+standard	or	10,40 8-10/2 * FEB *	OK	Custom schedule
+standard	default	22 9 * FEB MON,THU	OK	Custom schedule
+standard	and	22 9 * FEB MON,THU	OK	Custom schedule
+standard	or	22 9 * FEB MON,THU	OK	Custom schedule
+standard	default	10,40 8-10/2 * FEB MON,THU	OK	Custom schedule
+standard	and	10,40 8-10/2 * FEB MON,THU	OK	Custom schedule
+standard	or	10,40 8-10/2 * FEB MON,THU	OK	Custom schedule
+standard	default	29 9 * FEB L	REJECTED	
+standard	and	29 9 * FEB L	REJECTED	
+standard	or	29 9 * FEB L	REJECTED	
+standard	default	10,40 8-10/2 * FEB L	REJECTED	
+standard	and	10,40 8-10/2 * FEB L	REJECTED	
+standard	or	10,40 8-10/2 * FEB L	REJECTED	
+standard	default	36 9 * FEB MON#2	OK	Custom schedule
+standard	and	36 9 * FEB MON#2	OK	Custom schedule
+standard	or	36 9 * FEB MON#2	OK	Custom schedule
+standard	default	10,40 8-10/2 * FEB MON#2	OK	Custom schedule
+standard	and	10,40 8-10/2 * FEB MON#2	OK	Custom schedule
+standard	or	10,40 8-10/2 * FEB MON#2	OK	Custom schedule
+standard	default	43 9 * FEB FRIL	OK	Custom schedule
+standard	and	43 9 * FEB FRIL	OK	Custom schedule
+standard	or	43 9 * FEB FRIL	OK	Custom schedule
+standard	default	10,40 8-10/2 * FEB FRIL	OK	Custom schedule
+standard	and	10,40 8-10/2 * FEB FRIL	OK	Custom schedule
+standard	or	10,40 8-10/2 * FEB FRIL	OK	Custom schedule
+standard	default	50 9 * FEB L,MON	REJECTED	
+standard	and	50 9 * FEB L,MON	REJECTED	
+standard	or	50 9 * FEB L,MON	REJECTED	
+standard	default	10,40 8-10/2 * FEB L,MON	REJECTED	
+standard	and	10,40 8-10/2 * FEB L,MON	REJECTED	
+standard	or	10,40 8-10/2 * FEB L,MON	REJECTED	
+standard	default	57 9 * FEB TUE,WED#1,FRIL	REJECTED	
+standard	and	57 9 * FEB TUE,WED#1,FRIL	REJECTED	
+standard	or	57 9 * FEB TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 * FEB TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 * FEB TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 * FEB TUE,WED#1,FRIL	REJECTED	
+standard	default	26 9 15 FEB *	OK	Every year on Feb 15 at 09:26
+standard	and	26 9 15 FEB *	OK	Every year on Feb 15 at 09:26
+standard	or	26 9 15 FEB *	OK	Every year on Feb 15 at 09:26
+standard	default	10,40 8-10/2 15 FEB *	OK	Custom schedule
+standard	and	10,40 8-10/2 15 FEB *	OK	Custom schedule
+standard	or	10,40 8-10/2 15 FEB *	OK	Custom schedule
+standard	default	33 9 15 FEB MON,THU	OK	Custom schedule
+standard	and	33 9 15 FEB MON,THU	OK	Custom schedule
+standard	or	33 9 15 FEB MON,THU	OK	Custom schedule
+standard	default	10,40 8-10/2 15 FEB MON,THU	OK	Custom schedule
+standard	and	10,40 8-10/2 15 FEB MON,THU	OK	Custom schedule
+standard	or	10,40 8-10/2 15 FEB MON,THU	OK	Custom schedule
+standard	default	40 9 15 FEB L	REJECTED	
+standard	and	40 9 15 FEB L	REJECTED	
+standard	or	40 9 15 FEB L	REJECTED	
+standard	default	10,40 8-10/2 15 FEB L	REJECTED	
+standard	and	10,40 8-10/2 15 FEB L	REJECTED	
+standard	or	10,40 8-10/2 15 FEB L	REJECTED	
+standard	default	47 9 15 FEB MON#2	OK	Custom schedule
+standard	and	47 9 15 FEB MON#2	OK	Custom schedule
+standard	or	47 9 15 FEB MON#2	OK	Custom schedule
+standard	default	10,40 8-10/2 15 FEB MON#2	OK	Custom schedule
+standard	and	10,40 8-10/2 15 FEB MON#2	OK	Custom schedule
+standard	or	10,40 8-10/2 15 FEB MON#2	OK	Custom schedule
+standard	default	54 9 15 FEB FRIL	OK	Custom schedule
+standard	and	54 9 15 FEB FRIL	OK	Custom schedule
+standard	or	54 9 15 FEB FRIL	OK	Custom schedule
+standard	default	10,40 8-10/2 15 FEB FRIL	OK	Custom schedule
+standard	and	10,40 8-10/2 15 FEB FRIL	OK	Custom schedule
+standard	or	10,40 8-10/2 15 FEB FRIL	OK	Custom schedule
+standard	default	1 9 15 FEB L,MON	REJECTED	
+standard	and	1 9 15 FEB L,MON	REJECTED	
+standard	or	1 9 15 FEB L,MON	REJECTED	
+standard	default	10,40 8-10/2 15 FEB L,MON	REJECTED	
+standard	and	10,40 8-10/2 15 FEB L,MON	REJECTED	
+standard	or	10,40 8-10/2 15 FEB L,MON	REJECTED	
+standard	default	8 9 15 FEB TUE,WED#1,FRIL	REJECTED	
+standard	and	8 9 15 FEB TUE,WED#1,FRIL	REJECTED	
+standard	or	8 9 15 FEB TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 15 FEB TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 15 FEB TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 15 FEB TUE,WED#1,FRIL	REJECTED	
+standard	default	37 9 15,16 FEB *	OK	Custom schedule
+standard	and	37 9 15,16 FEB *	OK	Custom schedule
+standard	or	37 9 15,16 FEB *	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 FEB *	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 FEB *	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 FEB *	OK	Custom schedule
+standard	default	44 9 15,16 FEB MON,THU	OK	Custom schedule
+standard	and	44 9 15,16 FEB MON,THU	OK	Custom schedule
+standard	or	44 9 15,16 FEB MON,THU	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 FEB MON,THU	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 FEB MON,THU	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 FEB MON,THU	OK	Custom schedule
+standard	default	51 9 15,16 FEB L	REJECTED	
+standard	and	51 9 15,16 FEB L	REJECTED	
+standard	or	51 9 15,16 FEB L	REJECTED	
+standard	default	10,40 8-10/2 15,16 FEB L	REJECTED	
+standard	and	10,40 8-10/2 15,16 FEB L	REJECTED	
+standard	or	10,40 8-10/2 15,16 FEB L	REJECTED	
+standard	default	58 9 15,16 FEB MON#2	OK	Custom schedule
+standard	and	58 9 15,16 FEB MON#2	OK	Custom schedule
+standard	or	58 9 15,16 FEB MON#2	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 FEB MON#2	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 FEB MON#2	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 FEB MON#2	OK	Custom schedule
+standard	default	5 9 15,16 FEB FRIL	OK	Custom schedule
+standard	and	5 9 15,16 FEB FRIL	OK	Custom schedule
+standard	or	5 9 15,16 FEB FRIL	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 FEB FRIL	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 FEB FRIL	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 FEB FRIL	OK	Custom schedule
+standard	default	12 9 15,16 FEB L,MON	REJECTED	
+standard	and	12 9 15,16 FEB L,MON	REJECTED	
+standard	or	12 9 15,16 FEB L,MON	REJECTED	
+standard	default	10,40 8-10/2 15,16 FEB L,MON	REJECTED	
+standard	and	10,40 8-10/2 15,16 FEB L,MON	REJECTED	
+standard	or	10,40 8-10/2 15,16 FEB L,MON	REJECTED	
+standard	default	19 9 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+standard	and	19 9 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+standard	or	19 9 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+standard	default	48 9 7W,LW,L-3 FEB *	REJECTED	
+standard	and	48 9 7W,LW,L-3 FEB *	REJECTED	
+standard	or	48 9 7W,LW,L-3 FEB *	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB *	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB *	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB *	REJECTED	
+standard	default	55 9 7W,LW,L-3 FEB MON,THU	REJECTED	
+standard	and	55 9 7W,LW,L-3 FEB MON,THU	REJECTED	
+standard	or	55 9 7W,LW,L-3 FEB MON,THU	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB MON,THU	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB MON,THU	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB MON,THU	REJECTED	
+standard	default	2 9 7W,LW,L-3 FEB L	REJECTED	
+standard	and	2 9 7W,LW,L-3 FEB L	REJECTED	
+standard	or	2 9 7W,LW,L-3 FEB L	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB L	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB L	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB L	REJECTED	
+standard	default	9 9 7W,LW,L-3 FEB MON#2	REJECTED	
+standard	and	9 9 7W,LW,L-3 FEB MON#2	REJECTED	
+standard	or	9 9 7W,LW,L-3 FEB MON#2	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB MON#2	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB MON#2	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB MON#2	REJECTED	
+standard	default	16 9 7W,LW,L-3 FEB FRIL	REJECTED	
+standard	and	16 9 7W,LW,L-3 FEB FRIL	REJECTED	
+standard	or	16 9 7W,LW,L-3 FEB FRIL	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB FRIL	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB FRIL	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB FRIL	REJECTED	
+standard	default	23 9 7W,LW,L-3 FEB L,MON	REJECTED	
+standard	and	23 9 7W,LW,L-3 FEB L,MON	REJECTED	
+standard	or	23 9 7W,LW,L-3 FEB L,MON	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB L,MON	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB L,MON	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB L,MON	REJECTED	
+standard	default	30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+standard	and	30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+standard	or	30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+standard	default	32 9 * FEB,SEP *	OK	Custom schedule
+standard	and	32 9 * FEB,SEP *	OK	Custom schedule
+standard	or	32 9 * FEB,SEP *	OK	Custom schedule
+standard	default	10,40 8-10/2 * FEB,SEP *	OK	Custom schedule
+standard	and	10,40 8-10/2 * FEB,SEP *	OK	Custom schedule
+standard	or	10,40 8-10/2 * FEB,SEP *	OK	Custom schedule
+standard	default	39 9 * FEB,SEP MON,THU	OK	Custom schedule
+standard	and	39 9 * FEB,SEP MON,THU	OK	Custom schedule
+standard	or	39 9 * FEB,SEP MON,THU	OK	Custom schedule
+standard	default	10,40 8-10/2 * FEB,SEP MON,THU	OK	Custom schedule
+standard	and	10,40 8-10/2 * FEB,SEP MON,THU	OK	Custom schedule
+standard	or	10,40 8-10/2 * FEB,SEP MON,THU	OK	Custom schedule
+standard	default	46 9 * FEB,SEP L	REJECTED	
+standard	and	46 9 * FEB,SEP L	REJECTED	
+standard	or	46 9 * FEB,SEP L	REJECTED	
+standard	default	10,40 8-10/2 * FEB,SEP L	REJECTED	
+standard	and	10,40 8-10/2 * FEB,SEP L	REJECTED	
+standard	or	10,40 8-10/2 * FEB,SEP L	REJECTED	
+standard	default	53 9 * FEB,SEP MON#2	OK	Custom schedule
+standard	and	53 9 * FEB,SEP MON#2	OK	Custom schedule
+standard	or	53 9 * FEB,SEP MON#2	OK	Custom schedule
+standard	default	10,40 8-10/2 * FEB,SEP MON#2	OK	Custom schedule
+standard	and	10,40 8-10/2 * FEB,SEP MON#2	OK	Custom schedule
+standard	or	10,40 8-10/2 * FEB,SEP MON#2	OK	Custom schedule
+standard	default	0 9 * FEB,SEP FRIL	OK	Custom schedule
+standard	and	0 9 * FEB,SEP FRIL	OK	Custom schedule
+standard	or	0 9 * FEB,SEP FRIL	OK	Custom schedule
+standard	default	10,40 8-10/2 * FEB,SEP FRIL	OK	Custom schedule
+standard	and	10,40 8-10/2 * FEB,SEP FRIL	OK	Custom schedule
+standard	or	10,40 8-10/2 * FEB,SEP FRIL	OK	Custom schedule
+standard	default	7 9 * FEB,SEP L,MON	REJECTED	
+standard	and	7 9 * FEB,SEP L,MON	REJECTED	
+standard	or	7 9 * FEB,SEP L,MON	REJECTED	
+standard	default	10,40 8-10/2 * FEB,SEP L,MON	REJECTED	
+standard	and	10,40 8-10/2 * FEB,SEP L,MON	REJECTED	
+standard	or	10,40 8-10/2 * FEB,SEP L,MON	REJECTED	
+standard	default	14 9 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	and	14 9 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	or	14 9 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	default	43 9 15 FEB,SEP *	OK	Custom schedule
+standard	and	43 9 15 FEB,SEP *	OK	Custom schedule
+standard	or	43 9 15 FEB,SEP *	OK	Custom schedule
+standard	default	10,40 8-10/2 15 FEB,SEP *	OK	Custom schedule
+standard	and	10,40 8-10/2 15 FEB,SEP *	OK	Custom schedule
+standard	or	10,40 8-10/2 15 FEB,SEP *	OK	Custom schedule
+standard	default	50 9 15 FEB,SEP MON,THU	OK	Custom schedule
+standard	and	50 9 15 FEB,SEP MON,THU	OK	Custom schedule
+standard	or	50 9 15 FEB,SEP MON,THU	OK	Custom schedule
+standard	default	10,40 8-10/2 15 FEB,SEP MON,THU	OK	Custom schedule
+standard	and	10,40 8-10/2 15 FEB,SEP MON,THU	OK	Custom schedule
+standard	or	10,40 8-10/2 15 FEB,SEP MON,THU	OK	Custom schedule
+standard	default	57 9 15 FEB,SEP L	REJECTED	
+standard	and	57 9 15 FEB,SEP L	REJECTED	
+standard	or	57 9 15 FEB,SEP L	REJECTED	
+standard	default	10,40 8-10/2 15 FEB,SEP L	REJECTED	
+standard	and	10,40 8-10/2 15 FEB,SEP L	REJECTED	
+standard	or	10,40 8-10/2 15 FEB,SEP L	REJECTED	
+standard	default	4 9 15 FEB,SEP MON#2	OK	Custom schedule
+standard	and	4 9 15 FEB,SEP MON#2	OK	Custom schedule
+standard	or	4 9 15 FEB,SEP MON#2	OK	Custom schedule
+standard	default	10,40 8-10/2 15 FEB,SEP MON#2	OK	Custom schedule
+standard	and	10,40 8-10/2 15 FEB,SEP MON#2	OK	Custom schedule
+standard	or	10,40 8-10/2 15 FEB,SEP MON#2	OK	Custom schedule
+standard	default	11 9 15 FEB,SEP FRIL	OK	Custom schedule
+standard	and	11 9 15 FEB,SEP FRIL	OK	Custom schedule
+standard	or	11 9 15 FEB,SEP FRIL	OK	Custom schedule
+standard	default	10,40 8-10/2 15 FEB,SEP FRIL	OK	Custom schedule
+standard	and	10,40 8-10/2 15 FEB,SEP FRIL	OK	Custom schedule
+standard	or	10,40 8-10/2 15 FEB,SEP FRIL	OK	Custom schedule
+standard	default	18 9 15 FEB,SEP L,MON	REJECTED	
+standard	and	18 9 15 FEB,SEP L,MON	REJECTED	
+standard	or	18 9 15 FEB,SEP L,MON	REJECTED	
+standard	default	10,40 8-10/2 15 FEB,SEP L,MON	REJECTED	
+standard	and	10,40 8-10/2 15 FEB,SEP L,MON	REJECTED	
+standard	or	10,40 8-10/2 15 FEB,SEP L,MON	REJECTED	
+standard	default	25 9 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	and	25 9 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	or	25 9 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	default	54 9 15,16 FEB,SEP *	OK	Custom schedule
+standard	and	54 9 15,16 FEB,SEP *	OK	Custom schedule
+standard	or	54 9 15,16 FEB,SEP *	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 FEB,SEP *	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 FEB,SEP *	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 FEB,SEP *	OK	Custom schedule
+standard	default	1 9 15,16 FEB,SEP MON,THU	OK	Custom schedule
+standard	and	1 9 15,16 FEB,SEP MON,THU	OK	Custom schedule
+standard	or	1 9 15,16 FEB,SEP MON,THU	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 FEB,SEP MON,THU	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 FEB,SEP MON,THU	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 FEB,SEP MON,THU	OK	Custom schedule
+standard	default	8 9 15,16 FEB,SEP L	REJECTED	
+standard	and	8 9 15,16 FEB,SEP L	REJECTED	
+standard	or	8 9 15,16 FEB,SEP L	REJECTED	
+standard	default	10,40 8-10/2 15,16 FEB,SEP L	REJECTED	
+standard	and	10,40 8-10/2 15,16 FEB,SEP L	REJECTED	
+standard	or	10,40 8-10/2 15,16 FEB,SEP L	REJECTED	
+standard	default	15 9 15,16 FEB,SEP MON#2	OK	Custom schedule
+standard	and	15 9 15,16 FEB,SEP MON#2	OK	Custom schedule
+standard	or	15 9 15,16 FEB,SEP MON#2	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 FEB,SEP MON#2	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 FEB,SEP MON#2	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 FEB,SEP MON#2	OK	Custom schedule
+standard	default	22 9 15,16 FEB,SEP FRIL	OK	Custom schedule
+standard	and	22 9 15,16 FEB,SEP FRIL	OK	Custom schedule
+standard	or	22 9 15,16 FEB,SEP FRIL	OK	Custom schedule
+standard	default	10,40 8-10/2 15,16 FEB,SEP FRIL	OK	Custom schedule
+standard	and	10,40 8-10/2 15,16 FEB,SEP FRIL	OK	Custom schedule
+standard	or	10,40 8-10/2 15,16 FEB,SEP FRIL	OK	Custom schedule
+standard	default	29 9 15,16 FEB,SEP L,MON	REJECTED	
+standard	and	29 9 15,16 FEB,SEP L,MON	REJECTED	
+standard	or	29 9 15,16 FEB,SEP L,MON	REJECTED	
+standard	default	10,40 8-10/2 15,16 FEB,SEP L,MON	REJECTED	
+standard	and	10,40 8-10/2 15,16 FEB,SEP L,MON	REJECTED	
+standard	or	10,40 8-10/2 15,16 FEB,SEP L,MON	REJECTED	
+standard	default	36 9 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	and	36 9 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	or	36 9 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	default	5 9 7W,LW,L-3 FEB,SEP *	REJECTED	
+standard	and	5 9 7W,LW,L-3 FEB,SEP *	REJECTED	
+standard	or	5 9 7W,LW,L-3 FEB,SEP *	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP *	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP *	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP *	REJECTED	
+standard	default	12 9 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+standard	and	12 9 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+standard	or	12 9 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+standard	default	19 9 7W,LW,L-3 FEB,SEP L	REJECTED	
+standard	and	19 9 7W,LW,L-3 FEB,SEP L	REJECTED	
+standard	or	19 9 7W,LW,L-3 FEB,SEP L	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP L	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP L	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP L	REJECTED	
+standard	default	26 9 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+standard	and	26 9 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+standard	or	26 9 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+standard	default	33 9 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+standard	and	33 9 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+standard	or	33 9 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+standard	default	40 9 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+standard	and	40 9 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+standard	or	40 9 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+standard	default	47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	and	47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	or	47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+standard	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	default	58 9 * * *	OK	Every day at 09:58
+maxcron	and	58 9 * * *	OK	Every day at 09:58
+maxcron	or	58 9 * * *	OK	Every day at 09:58
+maxcron	default	58 9 * * * 2027	OK	Custom schedule
+maxcron	and	58 9 * * * 2027	OK	Custom schedule
+maxcron	or	58 9 * * * 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * * *	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * * *	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * * *	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * * * 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * * * 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * * * 2027	OK	Custom schedule
+maxcron	default	5 9 * * MON,THU	OK	Every week on Mon,Thu at 09:05
+maxcron	and	5 9 * * MON,THU	OK	Every week on Mon,Thu at 09:05
+maxcron	or	5 9 * * MON,THU	OK	Every week on Mon,Thu at 09:05
+maxcron	default	5 9 * * MON,THU 2027	OK	Custom schedule
+maxcron	and	5 9 * * MON,THU 2027	OK	Custom schedule
+maxcron	or	5 9 * * MON,THU 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * * MON,THU	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * * MON,THU	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * * MON,THU	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * * MON,THU 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * * MON,THU 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * * MON,THU 2027	OK	Custom schedule
+maxcron	default	12 9 * * L	REJECTED	
+maxcron	and	12 9 * * L	REJECTED	
+maxcron	or	12 9 * * L	REJECTED	
+maxcron	default	12 9 * * L 2027	REJECTED	
+maxcron	and	12 9 * * L 2027	REJECTED	
+maxcron	or	12 9 * * L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 * * L	REJECTED	
+maxcron	and	10,40 8-10/2 * * L	REJECTED	
+maxcron	or	10,40 8-10/2 * * L	REJECTED	
+maxcron	default	10,40 8-10/2 * * L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 * * L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 * * L 2027	REJECTED	
+maxcron	default	19 9 * * MON#2	OK	Custom schedule
+maxcron	and	19 9 * * MON#2	OK	Custom schedule
+maxcron	or	19 9 * * MON#2	OK	Custom schedule
+maxcron	default	19 9 * * MON#2 2027	OK	Custom schedule
+maxcron	and	19 9 * * MON#2 2027	OK	Custom schedule
+maxcron	or	19 9 * * MON#2 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * * MON#2	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * * MON#2	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * * MON#2	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * * MON#2 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * * MON#2 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * * MON#2 2027	OK	Custom schedule
+maxcron	default	26 9 * * FRIL	OK	Custom schedule
+maxcron	and	26 9 * * FRIL	OK	Custom schedule
+maxcron	or	26 9 * * FRIL	OK	Custom schedule
+maxcron	default	26 9 * * FRIL 2027	OK	Custom schedule
+maxcron	and	26 9 * * FRIL 2027	OK	Custom schedule
+maxcron	or	26 9 * * FRIL 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * * FRIL	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * * FRIL	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * * FRIL	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * * FRIL 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * * FRIL 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * * FRIL 2027	OK	Custom schedule
+maxcron	default	33 9 * * L,MON	REJECTED	
+maxcron	and	33 9 * * L,MON	REJECTED	
+maxcron	or	33 9 * * L,MON	REJECTED	
+maxcron	default	33 9 * * L,MON 2027	REJECTED	
+maxcron	and	33 9 * * L,MON 2027	REJECTED	
+maxcron	or	33 9 * * L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 * * L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 * * L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 * * L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 * * L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 * * L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 * * L,MON 2027	REJECTED	
+maxcron	default	40 9 * * TUE,WED#1,FRIL	REJECTED	
+maxcron	and	40 9 * * TUE,WED#1,FRIL	REJECTED	
+maxcron	or	40 9 * * TUE,WED#1,FRIL	REJECTED	
+maxcron	default	40 9 * * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	40 9 * * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	40 9 * * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 * * TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 * * TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 * * TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 * * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 * * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 * * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	9 9 15 * *	OK	Every month on day 15 at 09:09
+maxcron	and	9 9 15 * *	OK	Every month on day 15 at 09:09
+maxcron	or	9 9 15 * *	OK	Every month on day 15 at 09:09
+maxcron	default	9 9 15 * * 2027	OK	Custom schedule
+maxcron	and	9 9 15 * * 2027	OK	Custom schedule
+maxcron	or	9 9 15 * * 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 * *	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 * *	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 * *	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 * * 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 * * 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 * * 2027	OK	Custom schedule
+maxcron	default	16 9 15 * MON,THU	OK	Custom schedule
+maxcron	and	16 9 15 * MON,THU	OK	Custom schedule
+maxcron	or	16 9 15 * MON,THU	OK	Custom schedule
+maxcron	default	16 9 15 * MON,THU 2027	OK	Custom schedule
+maxcron	and	16 9 15 * MON,THU 2027	OK	Custom schedule
+maxcron	or	16 9 15 * MON,THU 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 * MON,THU	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 * MON,THU	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 * MON,THU	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 * MON,THU 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 * MON,THU 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 * MON,THU 2027	OK	Custom schedule
+maxcron	default	23 9 15 * L	REJECTED	
+maxcron	and	23 9 15 * L	REJECTED	
+maxcron	or	23 9 15 * L	REJECTED	
+maxcron	default	23 9 15 * L 2027	REJECTED	
+maxcron	and	23 9 15 * L 2027	REJECTED	
+maxcron	or	23 9 15 * L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15 * L	REJECTED	
+maxcron	and	10,40 8-10/2 15 * L	REJECTED	
+maxcron	or	10,40 8-10/2 15 * L	REJECTED	
+maxcron	default	10,40 8-10/2 15 * L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15 * L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15 * L 2027	REJECTED	
+maxcron	default	30 9 15 * MON#2	OK	Custom schedule
+maxcron	and	30 9 15 * MON#2	OK	Custom schedule
+maxcron	or	30 9 15 * MON#2	OK	Custom schedule
+maxcron	default	30 9 15 * MON#2 2027	OK	Custom schedule
+maxcron	and	30 9 15 * MON#2 2027	OK	Custom schedule
+maxcron	or	30 9 15 * MON#2 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 * MON#2	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 * MON#2	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 * MON#2	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 * MON#2 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 * MON#2 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 * MON#2 2027	OK	Custom schedule
+maxcron	default	37 9 15 * FRIL	OK	Custom schedule
+maxcron	and	37 9 15 * FRIL	OK	Custom schedule
+maxcron	or	37 9 15 * FRIL	OK	Custom schedule
+maxcron	default	37 9 15 * FRIL 2027	OK	Custom schedule
+maxcron	and	37 9 15 * FRIL 2027	OK	Custom schedule
+maxcron	or	37 9 15 * FRIL 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 * FRIL	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 * FRIL	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 * FRIL	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 * FRIL 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 * FRIL 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 * FRIL 2027	OK	Custom schedule
+maxcron	default	44 9 15 * L,MON	REJECTED	
+maxcron	and	44 9 15 * L,MON	REJECTED	
+maxcron	or	44 9 15 * L,MON	REJECTED	
+maxcron	default	44 9 15 * L,MON 2027	REJECTED	
+maxcron	and	44 9 15 * L,MON 2027	REJECTED	
+maxcron	or	44 9 15 * L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15 * L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 15 * L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 15 * L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 15 * L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15 * L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15 * L,MON 2027	REJECTED	
+maxcron	default	51 9 15 * TUE,WED#1,FRIL	REJECTED	
+maxcron	and	51 9 15 * TUE,WED#1,FRIL	REJECTED	
+maxcron	or	51 9 15 * TUE,WED#1,FRIL	REJECTED	
+maxcron	default	51 9 15 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	51 9 15 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	51 9 15 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15 * TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 15 * TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 15 * TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 15 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	20 9 15,16 * *	OK	Custom schedule
+maxcron	and	20 9 15,16 * *	OK	Custom schedule
+maxcron	or	20 9 15,16 * *	OK	Custom schedule
+maxcron	default	20 9 15,16 * * 2027	OK	Custom schedule
+maxcron	and	20 9 15,16 * * 2027	OK	Custom schedule
+maxcron	or	20 9 15,16 * * 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 * *	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 * *	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 * *	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 * * 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 * * 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 * * 2027	OK	Custom schedule
+maxcron	default	27 9 15,16 * MON,THU	OK	Custom schedule
+maxcron	and	27 9 15,16 * MON,THU	OK	Custom schedule
+maxcron	or	27 9 15,16 * MON,THU	OK	Custom schedule
+maxcron	default	27 9 15,16 * MON,THU 2027	OK	Custom schedule
+maxcron	and	27 9 15,16 * MON,THU 2027	OK	Custom schedule
+maxcron	or	27 9 15,16 * MON,THU 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 * MON,THU	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 * MON,THU	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 * MON,THU	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 * MON,THU 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 * MON,THU 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 * MON,THU 2027	OK	Custom schedule
+maxcron	default	34 9 15,16 * L	REJECTED	
+maxcron	and	34 9 15,16 * L	REJECTED	
+maxcron	or	34 9 15,16 * L	REJECTED	
+maxcron	default	34 9 15,16 * L 2027	REJECTED	
+maxcron	and	34 9 15,16 * L 2027	REJECTED	
+maxcron	or	34 9 15,16 * L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 * L	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 * L	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 * L	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 * L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 * L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 * L 2027	REJECTED	
+maxcron	default	41 9 15,16 * MON#2	OK	Custom schedule
+maxcron	and	41 9 15,16 * MON#2	OK	Custom schedule
+maxcron	or	41 9 15,16 * MON#2	OK	Custom schedule
+maxcron	default	41 9 15,16 * MON#2 2027	OK	Custom schedule
+maxcron	and	41 9 15,16 * MON#2 2027	OK	Custom schedule
+maxcron	or	41 9 15,16 * MON#2 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 * MON#2	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 * MON#2	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 * MON#2	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 * MON#2 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 * MON#2 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 * MON#2 2027	OK	Custom schedule
+maxcron	default	48 9 15,16 * FRIL	OK	Custom schedule
+maxcron	and	48 9 15,16 * FRIL	OK	Custom schedule
+maxcron	or	48 9 15,16 * FRIL	OK	Custom schedule
+maxcron	default	48 9 15,16 * FRIL 2027	OK	Custom schedule
+maxcron	and	48 9 15,16 * FRIL 2027	OK	Custom schedule
+maxcron	or	48 9 15,16 * FRIL 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 * FRIL	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 * FRIL	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 * FRIL	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 * FRIL 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 * FRIL 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 * FRIL 2027	OK	Custom schedule
+maxcron	default	55 9 15,16 * L,MON	REJECTED	
+maxcron	and	55 9 15,16 * L,MON	REJECTED	
+maxcron	or	55 9 15,16 * L,MON	REJECTED	
+maxcron	default	55 9 15,16 * L,MON 2027	REJECTED	
+maxcron	and	55 9 15,16 * L,MON 2027	REJECTED	
+maxcron	or	55 9 15,16 * L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 * L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 * L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 * L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 * L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 * L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 * L,MON 2027	REJECTED	
+maxcron	default	2 9 15,16 * TUE,WED#1,FRIL	REJECTED	
+maxcron	and	2 9 15,16 * TUE,WED#1,FRIL	REJECTED	
+maxcron	or	2 9 15,16 * TUE,WED#1,FRIL	REJECTED	
+maxcron	default	2 9 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	2 9 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	2 9 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 * TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 * TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 * TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	31 9 7W,LW,L-3 * *	REJECTED	
+maxcron	and	31 9 7W,LW,L-3 * *	REJECTED	
+maxcron	or	31 9 7W,LW,L-3 * *	REJECTED	
+maxcron	default	31 9 7W,LW,L-3 * * 2027	REJECTED	
+maxcron	and	31 9 7W,LW,L-3 * * 2027	REJECTED	
+maxcron	or	31 9 7W,LW,L-3 * * 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * *	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * *	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * *	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * * 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * * 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * * 2027	REJECTED	
+maxcron	default	38 9 7W,LW,L-3 * MON,THU	REJECTED	
+maxcron	and	38 9 7W,LW,L-3 * MON,THU	REJECTED	
+maxcron	or	38 9 7W,LW,L-3 * MON,THU	REJECTED	
+maxcron	default	38 9 7W,LW,L-3 * MON,THU 2027	REJECTED	
+maxcron	and	38 9 7W,LW,L-3 * MON,THU 2027	REJECTED	
+maxcron	or	38 9 7W,LW,L-3 * MON,THU 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * MON,THU	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * MON,THU	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * MON,THU	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * MON,THU 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * MON,THU 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * MON,THU 2027	REJECTED	
+maxcron	default	45 9 7W,LW,L-3 * L	REJECTED	
+maxcron	and	45 9 7W,LW,L-3 * L	REJECTED	
+maxcron	or	45 9 7W,LW,L-3 * L	REJECTED	
+maxcron	default	45 9 7W,LW,L-3 * L 2027	REJECTED	
+maxcron	and	45 9 7W,LW,L-3 * L 2027	REJECTED	
+maxcron	or	45 9 7W,LW,L-3 * L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * L	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * L	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * L	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * L 2027	REJECTED	
+maxcron	default	52 9 7W,LW,L-3 * MON#2	REJECTED	
+maxcron	and	52 9 7W,LW,L-3 * MON#2	REJECTED	
+maxcron	or	52 9 7W,LW,L-3 * MON#2	REJECTED	
+maxcron	default	52 9 7W,LW,L-3 * MON#2 2027	REJECTED	
+maxcron	and	52 9 7W,LW,L-3 * MON#2 2027	REJECTED	
+maxcron	or	52 9 7W,LW,L-3 * MON#2 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * MON#2	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * MON#2	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * MON#2	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * MON#2 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * MON#2 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * MON#2 2027	REJECTED	
+maxcron	default	59 9 7W,LW,L-3 * FRIL	REJECTED	
+maxcron	and	59 9 7W,LW,L-3 * FRIL	REJECTED	
+maxcron	or	59 9 7W,LW,L-3 * FRIL	REJECTED	
+maxcron	default	59 9 7W,LW,L-3 * FRIL 2027	REJECTED	
+maxcron	and	59 9 7W,LW,L-3 * FRIL 2027	REJECTED	
+maxcron	or	59 9 7W,LW,L-3 * FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * FRIL 2027	REJECTED	
+maxcron	default	6 9 7W,LW,L-3 * L,MON	REJECTED	
+maxcron	and	6 9 7W,LW,L-3 * L,MON	REJECTED	
+maxcron	or	6 9 7W,LW,L-3 * L,MON	REJECTED	
+maxcron	default	6 9 7W,LW,L-3 * L,MON 2027	REJECTED	
+maxcron	and	6 9 7W,LW,L-3 * L,MON 2027	REJECTED	
+maxcron	or	6 9 7W,LW,L-3 * L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * L,MON 2027	REJECTED	
+maxcron	default	13 9 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+maxcron	and	13 9 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+maxcron	or	13 9 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+maxcron	default	13 9 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	13 9 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	13 9 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	15 9 * FEB *	OK	Custom schedule
+maxcron	and	15 9 * FEB *	OK	Custom schedule
+maxcron	or	15 9 * FEB *	OK	Custom schedule
+maxcron	default	15 9 * FEB * 2027	OK	Custom schedule
+maxcron	and	15 9 * FEB * 2027	OK	Custom schedule
+maxcron	or	15 9 * FEB * 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB *	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB *	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB *	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB * 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB * 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB * 2027	OK	Custom schedule
+maxcron	default	22 9 * FEB MON,THU	OK	Custom schedule
+maxcron	and	22 9 * FEB MON,THU	OK	Custom schedule
+maxcron	or	22 9 * FEB MON,THU	OK	Custom schedule
+maxcron	default	22 9 * FEB MON,THU 2027	OK	Custom schedule
+maxcron	and	22 9 * FEB MON,THU 2027	OK	Custom schedule
+maxcron	or	22 9 * FEB MON,THU 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB MON,THU	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB MON,THU	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB MON,THU	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB MON,THU 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB MON,THU 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB MON,THU 2027	OK	Custom schedule
+maxcron	default	29 9 * FEB L	REJECTED	
+maxcron	and	29 9 * FEB L	REJECTED	
+maxcron	or	29 9 * FEB L	REJECTED	
+maxcron	default	29 9 * FEB L 2027	REJECTED	
+maxcron	and	29 9 * FEB L 2027	REJECTED	
+maxcron	or	29 9 * FEB L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB L	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB L	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB L	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB L 2027	REJECTED	
+maxcron	default	36 9 * FEB MON#2	OK	Custom schedule
+maxcron	and	36 9 * FEB MON#2	OK	Custom schedule
+maxcron	or	36 9 * FEB MON#2	OK	Custom schedule
+maxcron	default	36 9 * FEB MON#2 2027	OK	Custom schedule
+maxcron	and	36 9 * FEB MON#2 2027	OK	Custom schedule
+maxcron	or	36 9 * FEB MON#2 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB MON#2	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB MON#2	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB MON#2	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB MON#2 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB MON#2 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB MON#2 2027	OK	Custom schedule
+maxcron	default	43 9 * FEB FRIL	OK	Custom schedule
+maxcron	and	43 9 * FEB FRIL	OK	Custom schedule
+maxcron	or	43 9 * FEB FRIL	OK	Custom schedule
+maxcron	default	43 9 * FEB FRIL 2027	OK	Custom schedule
+maxcron	and	43 9 * FEB FRIL 2027	OK	Custom schedule
+maxcron	or	43 9 * FEB FRIL 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB FRIL	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB FRIL	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB FRIL	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB FRIL 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB FRIL 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB FRIL 2027	OK	Custom schedule
+maxcron	default	50 9 * FEB L,MON	REJECTED	
+maxcron	and	50 9 * FEB L,MON	REJECTED	
+maxcron	or	50 9 * FEB L,MON	REJECTED	
+maxcron	default	50 9 * FEB L,MON 2027	REJECTED	
+maxcron	and	50 9 * FEB L,MON 2027	REJECTED	
+maxcron	or	50 9 * FEB L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB L,MON 2027	REJECTED	
+maxcron	default	57 9 * FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	and	57 9 * FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	or	57 9 * FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	default	57 9 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	57 9 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	57 9 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	26 9 15 FEB *	OK	Every year on Feb 15 at 09:26
+maxcron	and	26 9 15 FEB *	OK	Every year on Feb 15 at 09:26
+maxcron	or	26 9 15 FEB *	OK	Every year on Feb 15 at 09:26
+maxcron	default	26 9 15 FEB * 2027	OK	Custom schedule
+maxcron	and	26 9 15 FEB * 2027	OK	Custom schedule
+maxcron	or	26 9 15 FEB * 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB *	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB *	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB *	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB * 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB * 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB * 2027	OK	Custom schedule
+maxcron	default	33 9 15 FEB MON,THU	OK	Custom schedule
+maxcron	and	33 9 15 FEB MON,THU	OK	Custom schedule
+maxcron	or	33 9 15 FEB MON,THU	OK	Custom schedule
+maxcron	default	33 9 15 FEB MON,THU 2027	OK	Custom schedule
+maxcron	and	33 9 15 FEB MON,THU 2027	OK	Custom schedule
+maxcron	or	33 9 15 FEB MON,THU 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB MON,THU	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB MON,THU	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB MON,THU	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB MON,THU 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB MON,THU 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB MON,THU 2027	OK	Custom schedule
+maxcron	default	40 9 15 FEB L	REJECTED	
+maxcron	and	40 9 15 FEB L	REJECTED	
+maxcron	or	40 9 15 FEB L	REJECTED	
+maxcron	default	40 9 15 FEB L 2027	REJECTED	
+maxcron	and	40 9 15 FEB L 2027	REJECTED	
+maxcron	or	40 9 15 FEB L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB L	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB L	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB L	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB L 2027	REJECTED	
+maxcron	default	47 9 15 FEB MON#2	OK	Custom schedule
+maxcron	and	47 9 15 FEB MON#2	OK	Custom schedule
+maxcron	or	47 9 15 FEB MON#2	OK	Custom schedule
+maxcron	default	47 9 15 FEB MON#2 2027	OK	Custom schedule
+maxcron	and	47 9 15 FEB MON#2 2027	OK	Custom schedule
+maxcron	or	47 9 15 FEB MON#2 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB MON#2	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB MON#2	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB MON#2	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB MON#2 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB MON#2 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB MON#2 2027	OK	Custom schedule
+maxcron	default	54 9 15 FEB FRIL	OK	Custom schedule
+maxcron	and	54 9 15 FEB FRIL	OK	Custom schedule
+maxcron	or	54 9 15 FEB FRIL	OK	Custom schedule
+maxcron	default	54 9 15 FEB FRIL 2027	OK	Custom schedule
+maxcron	and	54 9 15 FEB FRIL 2027	OK	Custom schedule
+maxcron	or	54 9 15 FEB FRIL 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB FRIL	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB FRIL	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB FRIL	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB FRIL 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB FRIL 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB FRIL 2027	OK	Custom schedule
+maxcron	default	1 9 15 FEB L,MON	REJECTED	
+maxcron	and	1 9 15 FEB L,MON	REJECTED	
+maxcron	or	1 9 15 FEB L,MON	REJECTED	
+maxcron	default	1 9 15 FEB L,MON 2027	REJECTED	
+maxcron	and	1 9 15 FEB L,MON 2027	REJECTED	
+maxcron	or	1 9 15 FEB L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB L,MON 2027	REJECTED	
+maxcron	default	8 9 15 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	and	8 9 15 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	or	8 9 15 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	default	8 9 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	8 9 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	8 9 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	37 9 15,16 FEB *	OK	Custom schedule
+maxcron	and	37 9 15,16 FEB *	OK	Custom schedule
+maxcron	or	37 9 15,16 FEB *	OK	Custom schedule
+maxcron	default	37 9 15,16 FEB * 2027	OK	Custom schedule
+maxcron	and	37 9 15,16 FEB * 2027	OK	Custom schedule
+maxcron	or	37 9 15,16 FEB * 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB *	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB *	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB *	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB * 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB * 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB * 2027	OK	Custom schedule
+maxcron	default	44 9 15,16 FEB MON,THU	OK	Custom schedule
+maxcron	and	44 9 15,16 FEB MON,THU	OK	Custom schedule
+maxcron	or	44 9 15,16 FEB MON,THU	OK	Custom schedule
+maxcron	default	44 9 15,16 FEB MON,THU 2027	OK	Custom schedule
+maxcron	and	44 9 15,16 FEB MON,THU 2027	OK	Custom schedule
+maxcron	or	44 9 15,16 FEB MON,THU 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB MON,THU	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB MON,THU	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB MON,THU	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB MON,THU 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB MON,THU 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB MON,THU 2027	OK	Custom schedule
+maxcron	default	51 9 15,16 FEB L	REJECTED	
+maxcron	and	51 9 15,16 FEB L	REJECTED	
+maxcron	or	51 9 15,16 FEB L	REJECTED	
+maxcron	default	51 9 15,16 FEB L 2027	REJECTED	
+maxcron	and	51 9 15,16 FEB L 2027	REJECTED	
+maxcron	or	51 9 15,16 FEB L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB L	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB L	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB L	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB L 2027	REJECTED	
+maxcron	default	58 9 15,16 FEB MON#2	OK	Custom schedule
+maxcron	and	58 9 15,16 FEB MON#2	OK	Custom schedule
+maxcron	or	58 9 15,16 FEB MON#2	OK	Custom schedule
+maxcron	default	58 9 15,16 FEB MON#2 2027	OK	Custom schedule
+maxcron	and	58 9 15,16 FEB MON#2 2027	OK	Custom schedule
+maxcron	or	58 9 15,16 FEB MON#2 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB MON#2	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB MON#2	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB MON#2	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB MON#2 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB MON#2 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB MON#2 2027	OK	Custom schedule
+maxcron	default	5 9 15,16 FEB FRIL	OK	Custom schedule
+maxcron	and	5 9 15,16 FEB FRIL	OK	Custom schedule
+maxcron	or	5 9 15,16 FEB FRIL	OK	Custom schedule
+maxcron	default	5 9 15,16 FEB FRIL 2027	OK	Custom schedule
+maxcron	and	5 9 15,16 FEB FRIL 2027	OK	Custom schedule
+maxcron	or	5 9 15,16 FEB FRIL 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB FRIL	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB FRIL	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB FRIL	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB FRIL 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB FRIL 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB FRIL 2027	OK	Custom schedule
+maxcron	default	12 9 15,16 FEB L,MON	REJECTED	
+maxcron	and	12 9 15,16 FEB L,MON	REJECTED	
+maxcron	or	12 9 15,16 FEB L,MON	REJECTED	
+maxcron	default	12 9 15,16 FEB L,MON 2027	REJECTED	
+maxcron	and	12 9 15,16 FEB L,MON 2027	REJECTED	
+maxcron	or	12 9 15,16 FEB L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB L,MON 2027	REJECTED	
+maxcron	default	19 9 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	and	19 9 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	or	19 9 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	default	19 9 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	19 9 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	19 9 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	48 9 7W,LW,L-3 FEB *	REJECTED	
+maxcron	and	48 9 7W,LW,L-3 FEB *	REJECTED	
+maxcron	or	48 9 7W,LW,L-3 FEB *	REJECTED	
+maxcron	default	48 9 7W,LW,L-3 FEB * 2027	REJECTED	
+maxcron	and	48 9 7W,LW,L-3 FEB * 2027	REJECTED	
+maxcron	or	48 9 7W,LW,L-3 FEB * 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB *	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB *	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB *	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB * 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB * 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB * 2027	REJECTED	
+maxcron	default	55 9 7W,LW,L-3 FEB MON,THU	REJECTED	
+maxcron	and	55 9 7W,LW,L-3 FEB MON,THU	REJECTED	
+maxcron	or	55 9 7W,LW,L-3 FEB MON,THU	REJECTED	
+maxcron	default	55 9 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+maxcron	and	55 9 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+maxcron	or	55 9 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB MON,THU	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB MON,THU	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB MON,THU	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+maxcron	default	2 9 7W,LW,L-3 FEB L	REJECTED	
+maxcron	and	2 9 7W,LW,L-3 FEB L	REJECTED	
+maxcron	or	2 9 7W,LW,L-3 FEB L	REJECTED	
+maxcron	default	2 9 7W,LW,L-3 FEB L 2027	REJECTED	
+maxcron	and	2 9 7W,LW,L-3 FEB L 2027	REJECTED	
+maxcron	or	2 9 7W,LW,L-3 FEB L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB L	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB L	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB L	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB L 2027	REJECTED	
+maxcron	default	9 9 7W,LW,L-3 FEB MON#2	REJECTED	
+maxcron	and	9 9 7W,LW,L-3 FEB MON#2	REJECTED	
+maxcron	or	9 9 7W,LW,L-3 FEB MON#2	REJECTED	
+maxcron	default	9 9 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+maxcron	and	9 9 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+maxcron	or	9 9 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB MON#2	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB MON#2	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB MON#2	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+maxcron	default	16 9 7W,LW,L-3 FEB FRIL	REJECTED	
+maxcron	and	16 9 7W,LW,L-3 FEB FRIL	REJECTED	
+maxcron	or	16 9 7W,LW,L-3 FEB FRIL	REJECTED	
+maxcron	default	16 9 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+maxcron	and	16 9 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+maxcron	or	16 9 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+maxcron	default	23 9 7W,LW,L-3 FEB L,MON	REJECTED	
+maxcron	and	23 9 7W,LW,L-3 FEB L,MON	REJECTED	
+maxcron	or	23 9 7W,LW,L-3 FEB L,MON	REJECTED	
+maxcron	default	23 9 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+maxcron	and	23 9 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+maxcron	or	23 9 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+maxcron	default	30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	and	30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	or	30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	default	30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	32 9 * FEB,SEP *	OK	Custom schedule
+maxcron	and	32 9 * FEB,SEP *	OK	Custom schedule
+maxcron	or	32 9 * FEB,SEP *	OK	Custom schedule
+maxcron	default	32 9 * FEB,SEP * 2027	OK	Custom schedule
+maxcron	and	32 9 * FEB,SEP * 2027	OK	Custom schedule
+maxcron	or	32 9 * FEB,SEP * 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB,SEP *	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB,SEP *	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB,SEP *	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB,SEP * 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB,SEP * 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB,SEP * 2027	OK	Custom schedule
+maxcron	default	39 9 * FEB,SEP MON,THU	OK	Custom schedule
+maxcron	and	39 9 * FEB,SEP MON,THU	OK	Custom schedule
+maxcron	or	39 9 * FEB,SEP MON,THU	OK	Custom schedule
+maxcron	default	39 9 * FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	and	39 9 * FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	or	39 9 * FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB,SEP MON,THU	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB,SEP MON,THU	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB,SEP MON,THU	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	default	46 9 * FEB,SEP L	REJECTED	
+maxcron	and	46 9 * FEB,SEP L	REJECTED	
+maxcron	or	46 9 * FEB,SEP L	REJECTED	
+maxcron	default	46 9 * FEB,SEP L 2027	REJECTED	
+maxcron	and	46 9 * FEB,SEP L 2027	REJECTED	
+maxcron	or	46 9 * FEB,SEP L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB,SEP L	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB,SEP L	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB,SEP L	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB,SEP L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB,SEP L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB,SEP L 2027	REJECTED	
+maxcron	default	53 9 * FEB,SEP MON#2	OK	Custom schedule
+maxcron	and	53 9 * FEB,SEP MON#2	OK	Custom schedule
+maxcron	or	53 9 * FEB,SEP MON#2	OK	Custom schedule
+maxcron	default	53 9 * FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	and	53 9 * FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	or	53 9 * FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB,SEP MON#2	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB,SEP MON#2	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB,SEP MON#2	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	default	0 9 * FEB,SEP FRIL	OK	Custom schedule
+maxcron	and	0 9 * FEB,SEP FRIL	OK	Custom schedule
+maxcron	or	0 9 * FEB,SEP FRIL	OK	Custom schedule
+maxcron	default	0 9 * FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	and	0 9 * FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	or	0 9 * FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB,SEP FRIL	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB,SEP FRIL	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB,SEP FRIL	OK	Custom schedule
+maxcron	default	10,40 8-10/2 * FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 * FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 * FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	default	7 9 * FEB,SEP L,MON	REJECTED	
+maxcron	and	7 9 * FEB,SEP L,MON	REJECTED	
+maxcron	or	7 9 * FEB,SEP L,MON	REJECTED	
+maxcron	default	7 9 * FEB,SEP L,MON 2027	REJECTED	
+maxcron	and	7 9 * FEB,SEP L,MON 2027	REJECTED	
+maxcron	or	7 9 * FEB,SEP L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB,SEP L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB,SEP L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB,SEP L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB,SEP L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB,SEP L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB,SEP L,MON 2027	REJECTED	
+maxcron	default	14 9 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	and	14 9 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	or	14 9 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	default	14 9 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	14 9 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	14 9 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	43 9 15 FEB,SEP *	OK	Custom schedule
+maxcron	and	43 9 15 FEB,SEP *	OK	Custom schedule
+maxcron	or	43 9 15 FEB,SEP *	OK	Custom schedule
+maxcron	default	43 9 15 FEB,SEP * 2027	OK	Custom schedule
+maxcron	and	43 9 15 FEB,SEP * 2027	OK	Custom schedule
+maxcron	or	43 9 15 FEB,SEP * 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB,SEP *	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB,SEP *	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB,SEP *	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB,SEP * 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB,SEP * 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB,SEP * 2027	OK	Custom schedule
+maxcron	default	50 9 15 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	and	50 9 15 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	or	50 9 15 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	default	50 9 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	and	50 9 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	or	50 9 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	default	57 9 15 FEB,SEP L	REJECTED	
+maxcron	and	57 9 15 FEB,SEP L	REJECTED	
+maxcron	or	57 9 15 FEB,SEP L	REJECTED	
+maxcron	default	57 9 15 FEB,SEP L 2027	REJECTED	
+maxcron	and	57 9 15 FEB,SEP L 2027	REJECTED	
+maxcron	or	57 9 15 FEB,SEP L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB,SEP L	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB,SEP L	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB,SEP L	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB,SEP L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB,SEP L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB,SEP L 2027	REJECTED	
+maxcron	default	4 9 15 FEB,SEP MON#2	OK	Custom schedule
+maxcron	and	4 9 15 FEB,SEP MON#2	OK	Custom schedule
+maxcron	or	4 9 15 FEB,SEP MON#2	OK	Custom schedule
+maxcron	default	4 9 15 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	and	4 9 15 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	or	4 9 15 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB,SEP MON#2	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB,SEP MON#2	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB,SEP MON#2	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	default	11 9 15 FEB,SEP FRIL	OK	Custom schedule
+maxcron	and	11 9 15 FEB,SEP FRIL	OK	Custom schedule
+maxcron	or	11 9 15 FEB,SEP FRIL	OK	Custom schedule
+maxcron	default	11 9 15 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	and	11 9 15 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	or	11 9 15 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB,SEP FRIL	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB,SEP FRIL	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB,SEP FRIL	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	default	18 9 15 FEB,SEP L,MON	REJECTED	
+maxcron	and	18 9 15 FEB,SEP L,MON	REJECTED	
+maxcron	or	18 9 15 FEB,SEP L,MON	REJECTED	
+maxcron	default	18 9 15 FEB,SEP L,MON 2027	REJECTED	
+maxcron	and	18 9 15 FEB,SEP L,MON 2027	REJECTED	
+maxcron	or	18 9 15 FEB,SEP L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB,SEP L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB,SEP L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB,SEP L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB,SEP L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB,SEP L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB,SEP L,MON 2027	REJECTED	
+maxcron	default	25 9 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	and	25 9 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	or	25 9 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	default	25 9 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	25 9 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	25 9 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	54 9 15,16 FEB,SEP *	OK	Custom schedule
+maxcron	and	54 9 15,16 FEB,SEP *	OK	Custom schedule
+maxcron	or	54 9 15,16 FEB,SEP *	OK	Custom schedule
+maxcron	default	54 9 15,16 FEB,SEP * 2027	OK	Custom schedule
+maxcron	and	54 9 15,16 FEB,SEP * 2027	OK	Custom schedule
+maxcron	or	54 9 15,16 FEB,SEP * 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP *	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP *	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP *	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP * 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP * 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP * 2027	OK	Custom schedule
+maxcron	default	1 9 15,16 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	and	1 9 15,16 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	or	1 9 15,16 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	default	1 9 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	and	1 9 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	or	1 9 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP MON,THU	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+maxcron	default	8 9 15,16 FEB,SEP L	REJECTED	
+maxcron	and	8 9 15,16 FEB,SEP L	REJECTED	
+maxcron	or	8 9 15,16 FEB,SEP L	REJECTED	
+maxcron	default	8 9 15,16 FEB,SEP L 2027	REJECTED	
+maxcron	and	8 9 15,16 FEB,SEP L 2027	REJECTED	
+maxcron	or	8 9 15,16 FEB,SEP L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP L	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP L	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP L	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP L 2027	REJECTED	
+maxcron	default	15 9 15,16 FEB,SEP MON#2	OK	Custom schedule
+maxcron	and	15 9 15,16 FEB,SEP MON#2	OK	Custom schedule
+maxcron	or	15 9 15,16 FEB,SEP MON#2	OK	Custom schedule
+maxcron	default	15 9 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	and	15 9 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	or	15 9 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP MON#2	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP MON#2	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP MON#2	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+maxcron	default	22 9 15,16 FEB,SEP FRIL	OK	Custom schedule
+maxcron	and	22 9 15,16 FEB,SEP FRIL	OK	Custom schedule
+maxcron	or	22 9 15,16 FEB,SEP FRIL	OK	Custom schedule
+maxcron	default	22 9 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	and	22 9 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	or	22 9 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP FRIL	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP FRIL	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP FRIL	OK	Custom schedule
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+maxcron	default	29 9 15,16 FEB,SEP L,MON	REJECTED	
+maxcron	and	29 9 15,16 FEB,SEP L,MON	REJECTED	
+maxcron	or	29 9 15,16 FEB,SEP L,MON	REJECTED	
+maxcron	default	29 9 15,16 FEB,SEP L,MON 2027	REJECTED	
+maxcron	and	29 9 15,16 FEB,SEP L,MON 2027	REJECTED	
+maxcron	or	29 9 15,16 FEB,SEP L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP L,MON 2027	REJECTED	
+maxcron	default	36 9 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	and	36 9 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	or	36 9 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	default	36 9 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	36 9 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	36 9 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	5 9 7W,LW,L-3 FEB,SEP *	REJECTED	
+maxcron	and	5 9 7W,LW,L-3 FEB,SEP *	REJECTED	
+maxcron	or	5 9 7W,LW,L-3 FEB,SEP *	REJECTED	
+maxcron	default	5 9 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+maxcron	and	5 9 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+maxcron	or	5 9 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP *	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP *	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP *	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+maxcron	default	12 9 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+maxcron	and	12 9 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+maxcron	or	12 9 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+maxcron	default	12 9 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+maxcron	and	12 9 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+maxcron	or	12 9 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+maxcron	default	19 9 7W,LW,L-3 FEB,SEP L	REJECTED	
+maxcron	and	19 9 7W,LW,L-3 FEB,SEP L	REJECTED	
+maxcron	or	19 9 7W,LW,L-3 FEB,SEP L	REJECTED	
+maxcron	default	19 9 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+maxcron	and	19 9 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+maxcron	or	19 9 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP L	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP L	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP L	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+maxcron	default	26 9 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+maxcron	and	26 9 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+maxcron	or	26 9 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+maxcron	default	26 9 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+maxcron	and	26 9 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+maxcron	or	26 9 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+maxcron	default	33 9 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+maxcron	and	33 9 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+maxcron	or	33 9 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+maxcron	default	33 9 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+maxcron	and	33 9 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+maxcron	or	33 9 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+maxcron	default	40 9 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+maxcron	and	40 9 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+maxcron	or	40 9 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+maxcron	default	40 9 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+maxcron	and	40 9 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+maxcron	or	40 9 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+maxcron	default	47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	and	47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	or	47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	default	47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+maxcron	default	10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	and	10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+maxcron	or	10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	17 58 9 * * *	OK	Every day at 09:58:17
+quartz	and	17 58 9 * * *	OK	Every day at 09:58:17
+quartz	or	17 58 9 * * *	OK	Every day at 09:58:17
+quartz	default	17 58 9 * * * 2027	OK	Custom schedule
+quartz	and	17 58 9 * * * 2027	OK	Custom schedule
+quartz	or	17 58 9 * * * 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 * * *	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 * * *	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 * * *	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 * * * 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 * * * 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 * * * 2027	OK	Custom schedule
+quartz	default	34 5 9 * * MON,THU	OK	Every week on Mon,Thu at 09:05:34
+quartz	and	34 5 9 * * MON,THU	OK	Every week on Mon,Thu at 09:05:34
+quartz	or	34 5 9 * * MON,THU	OK	Every week on Mon,Thu at 09:05:34
+quartz	default	34 5 9 * * MON,THU 2027	OK	Custom schedule
+quartz	and	34 5 9 * * MON,THU 2027	OK	Custom schedule
+quartz	or	34 5 9 * * MON,THU 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 * * MON,THU	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 * * MON,THU	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 * * MON,THU	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 * * MON,THU 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 * * MON,THU 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 * * MON,THU 2027	OK	Custom schedule
+quartz	default	0 12 9 * * L	REJECTED	
+quartz	and	0 12 9 * * L	REJECTED	
+quartz	or	0 12 9 * * L	REJECTED	
+quartz	default	0 12 9 * * L 2027	REJECTED	
+quartz	and	0 12 9 * * L 2027	REJECTED	
+quartz	or	0 12 9 * * L 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 * * L	REJECTED	
+quartz	and	0 10,40 8-10/2 * * L	REJECTED	
+quartz	or	0 10,40 8-10/2 * * L	REJECTED	
+quartz	default	0 10,40 8-10/2 * * L 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 * * L 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 * * L 2027	REJECTED	
+quartz	default	17 19 9 * * MON#2	OK	Custom schedule
+quartz	and	17 19 9 * * MON#2	OK	Custom schedule
+quartz	or	17 19 9 * * MON#2	OK	Custom schedule
+quartz	default	17 19 9 * * MON#2 2027	OK	Custom schedule
+quartz	and	17 19 9 * * MON#2 2027	OK	Custom schedule
+quartz	or	17 19 9 * * MON#2 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 * * MON#2	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 * * MON#2	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 * * MON#2	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 * * MON#2 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 * * MON#2 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 * * MON#2 2027	OK	Custom schedule
+quartz	default	34 26 9 * * FRIL	OK	Custom schedule
+quartz	and	34 26 9 * * FRIL	OK	Custom schedule
+quartz	or	34 26 9 * * FRIL	OK	Custom schedule
+quartz	default	34 26 9 * * FRIL 2027	OK	Custom schedule
+quartz	and	34 26 9 * * FRIL 2027	OK	Custom schedule
+quartz	or	34 26 9 * * FRIL 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 * * FRIL	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 * * FRIL	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 * * FRIL	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 * * FRIL 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 * * FRIL 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 * * FRIL 2027	OK	Custom schedule
+quartz	default	0 33 9 * * L,MON	REJECTED	
+quartz	and	0 33 9 * * L,MON	REJECTED	
+quartz	or	0 33 9 * * L,MON	REJECTED	
+quartz	default	0 33 9 * * L,MON 2027	REJECTED	
+quartz	and	0 33 9 * * L,MON 2027	REJECTED	
+quartz	or	0 33 9 * * L,MON 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 * * L,MON	REJECTED	
+quartz	and	0 10,40 8-10/2 * * L,MON	REJECTED	
+quartz	or	0 10,40 8-10/2 * * L,MON	REJECTED	
+quartz	default	0 10,40 8-10/2 * * L,MON 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 * * L,MON 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 * * L,MON 2027	REJECTED	
+quartz	default	17 40 9 * * TUE,WED#1,FRIL	REJECTED	
+quartz	and	17 40 9 * * TUE,WED#1,FRIL	REJECTED	
+quartz	or	17 40 9 * * TUE,WED#1,FRIL	REJECTED	
+quartz	default	17 40 9 * * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	17 40 9 * * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	17 40 9 * * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 * * TUE,WED#1,FRIL	REJECTED	
+quartz	and	17 10,40 8-10/2 * * TUE,WED#1,FRIL	REJECTED	
+quartz	or	17 10,40 8-10/2 * * TUE,WED#1,FRIL	REJECTED	
+quartz	default	17 10,40 8-10/2 * * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 * * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 * * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	0 9 9 15 * *	OK	Every month on day 15 at 09:09
+quartz	and	0 9 9 15 * *	OK	Every month on day 15 at 09:09
+quartz	or	0 9 9 15 * *	OK	Every month on day 15 at 09:09
+quartz	default	0 9 9 15 * * 2027	OK	Custom schedule
+quartz	and	0 9 9 15 * * 2027	OK	Custom schedule
+quartz	or	0 9 9 15 * * 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15 * *	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15 * *	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15 * *	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15 * * 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15 * * 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15 * * 2027	OK	Custom schedule
+quartz	default	17 16 9 15 * MON,THU	OK	Custom schedule
+quartz	and	17 16 9 15 * MON,THU	OK	Custom schedule
+quartz	or	17 16 9 15 * MON,THU	OK	Custom schedule
+quartz	default	17 16 9 15 * MON,THU 2027	OK	Custom schedule
+quartz	and	17 16 9 15 * MON,THU 2027	OK	Custom schedule
+quartz	or	17 16 9 15 * MON,THU 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15 * MON,THU	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15 * MON,THU	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15 * MON,THU	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15 * MON,THU 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15 * MON,THU 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15 * MON,THU 2027	OK	Custom schedule
+quartz	default	34 23 9 15 * L	REJECTED	
+quartz	and	34 23 9 15 * L	REJECTED	
+quartz	or	34 23 9 15 * L	REJECTED	
+quartz	default	34 23 9 15 * L 2027	REJECTED	
+quartz	and	34 23 9 15 * L 2027	REJECTED	
+quartz	or	34 23 9 15 * L 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 15 * L	REJECTED	
+quartz	and	34 10,40 8-10/2 15 * L	REJECTED	
+quartz	or	34 10,40 8-10/2 15 * L	REJECTED	
+quartz	default	34 10,40 8-10/2 15 * L 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 15 * L 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 15 * L 2027	REJECTED	
+quartz	default	0 30 9 15 * MON#2	OK	Custom schedule
+quartz	and	0 30 9 15 * MON#2	OK	Custom schedule
+quartz	or	0 30 9 15 * MON#2	OK	Custom schedule
+quartz	default	0 30 9 15 * MON#2 2027	OK	Custom schedule
+quartz	and	0 30 9 15 * MON#2 2027	OK	Custom schedule
+quartz	or	0 30 9 15 * MON#2 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15 * MON#2	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15 * MON#2	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15 * MON#2	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15 * MON#2 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15 * MON#2 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15 * MON#2 2027	OK	Custom schedule
+quartz	default	17 37 9 15 * FRIL	OK	Custom schedule
+quartz	and	17 37 9 15 * FRIL	OK	Custom schedule
+quartz	or	17 37 9 15 * FRIL	OK	Custom schedule
+quartz	default	17 37 9 15 * FRIL 2027	OK	Custom schedule
+quartz	and	17 37 9 15 * FRIL 2027	OK	Custom schedule
+quartz	or	17 37 9 15 * FRIL 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15 * FRIL	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15 * FRIL	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15 * FRIL	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15 * FRIL 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15 * FRIL 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15 * FRIL 2027	OK	Custom schedule
+quartz	default	34 44 9 15 * L,MON	REJECTED	
+quartz	and	34 44 9 15 * L,MON	REJECTED	
+quartz	or	34 44 9 15 * L,MON	REJECTED	
+quartz	default	34 44 9 15 * L,MON 2027	REJECTED	
+quartz	and	34 44 9 15 * L,MON 2027	REJECTED	
+quartz	or	34 44 9 15 * L,MON 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 15 * L,MON	REJECTED	
+quartz	and	34 10,40 8-10/2 15 * L,MON	REJECTED	
+quartz	or	34 10,40 8-10/2 15 * L,MON	REJECTED	
+quartz	default	34 10,40 8-10/2 15 * L,MON 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 15 * L,MON 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 15 * L,MON 2027	REJECTED	
+quartz	default	0 51 9 15 * TUE,WED#1,FRIL	REJECTED	
+quartz	and	0 51 9 15 * TUE,WED#1,FRIL	REJECTED	
+quartz	or	0 51 9 15 * TUE,WED#1,FRIL	REJECTED	
+quartz	default	0 51 9 15 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	0 51 9 15 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	0 51 9 15 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 15 * TUE,WED#1,FRIL	REJECTED	
+quartz	and	0 10,40 8-10/2 15 * TUE,WED#1,FRIL	REJECTED	
+quartz	or	0 10,40 8-10/2 15 * TUE,WED#1,FRIL	REJECTED	
+quartz	default	0 10,40 8-10/2 15 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 15 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 15 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	34 20 9 15,16 * *	OK	Custom schedule
+quartz	and	34 20 9 15,16 * *	OK	Custom schedule
+quartz	or	34 20 9 15,16 * *	OK	Custom schedule
+quartz	default	34 20 9 15,16 * * 2027	OK	Custom schedule
+quartz	and	34 20 9 15,16 * * 2027	OK	Custom schedule
+quartz	or	34 20 9 15,16 * * 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15,16 * *	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15,16 * *	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15,16 * *	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15,16 * * 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15,16 * * 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15,16 * * 2027	OK	Custom schedule
+quartz	default	0 27 9 15,16 * MON,THU	OK	Custom schedule
+quartz	and	0 27 9 15,16 * MON,THU	OK	Custom schedule
+quartz	or	0 27 9 15,16 * MON,THU	OK	Custom schedule
+quartz	default	0 27 9 15,16 * MON,THU 2027	OK	Custom schedule
+quartz	and	0 27 9 15,16 * MON,THU 2027	OK	Custom schedule
+quartz	or	0 27 9 15,16 * MON,THU 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15,16 * MON,THU	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15,16 * MON,THU	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15,16 * MON,THU	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15,16 * MON,THU 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15,16 * MON,THU 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15,16 * MON,THU 2027	OK	Custom schedule
+quartz	default	17 34 9 15,16 * L	REJECTED	
+quartz	and	17 34 9 15,16 * L	REJECTED	
+quartz	or	17 34 9 15,16 * L	REJECTED	
+quartz	default	17 34 9 15,16 * L 2027	REJECTED	
+quartz	and	17 34 9 15,16 * L 2027	REJECTED	
+quartz	or	17 34 9 15,16 * L 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 15,16 * L	REJECTED	
+quartz	and	17 10,40 8-10/2 15,16 * L	REJECTED	
+quartz	or	17 10,40 8-10/2 15,16 * L	REJECTED	
+quartz	default	17 10,40 8-10/2 15,16 * L 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 15,16 * L 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 15,16 * L 2027	REJECTED	
+quartz	default	34 41 9 15,16 * MON#2	OK	Custom schedule
+quartz	and	34 41 9 15,16 * MON#2	OK	Custom schedule
+quartz	or	34 41 9 15,16 * MON#2	OK	Custom schedule
+quartz	default	34 41 9 15,16 * MON#2 2027	OK	Custom schedule
+quartz	and	34 41 9 15,16 * MON#2 2027	OK	Custom schedule
+quartz	or	34 41 9 15,16 * MON#2 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15,16 * MON#2	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15,16 * MON#2	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15,16 * MON#2	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15,16 * MON#2 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15,16 * MON#2 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15,16 * MON#2 2027	OK	Custom schedule
+quartz	default	0 48 9 15,16 * FRIL	OK	Custom schedule
+quartz	and	0 48 9 15,16 * FRIL	OK	Custom schedule
+quartz	or	0 48 9 15,16 * FRIL	OK	Custom schedule
+quartz	default	0 48 9 15,16 * FRIL 2027	OK	Custom schedule
+quartz	and	0 48 9 15,16 * FRIL 2027	OK	Custom schedule
+quartz	or	0 48 9 15,16 * FRIL 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15,16 * FRIL	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15,16 * FRIL	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15,16 * FRIL	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15,16 * FRIL 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15,16 * FRIL 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15,16 * FRIL 2027	OK	Custom schedule
+quartz	default	17 55 9 15,16 * L,MON	REJECTED	
+quartz	and	17 55 9 15,16 * L,MON	REJECTED	
+quartz	or	17 55 9 15,16 * L,MON	REJECTED	
+quartz	default	17 55 9 15,16 * L,MON 2027	REJECTED	
+quartz	and	17 55 9 15,16 * L,MON 2027	REJECTED	
+quartz	or	17 55 9 15,16 * L,MON 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 15,16 * L,MON	REJECTED	
+quartz	and	17 10,40 8-10/2 15,16 * L,MON	REJECTED	
+quartz	or	17 10,40 8-10/2 15,16 * L,MON	REJECTED	
+quartz	default	17 10,40 8-10/2 15,16 * L,MON 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 15,16 * L,MON 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 15,16 * L,MON 2027	REJECTED	
+quartz	default	34 2 9 15,16 * TUE,WED#1,FRIL	REJECTED	
+quartz	and	34 2 9 15,16 * TUE,WED#1,FRIL	REJECTED	
+quartz	or	34 2 9 15,16 * TUE,WED#1,FRIL	REJECTED	
+quartz	default	34 2 9 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	34 2 9 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	34 2 9 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 15,16 * TUE,WED#1,FRIL	REJECTED	
+quartz	and	34 10,40 8-10/2 15,16 * TUE,WED#1,FRIL	REJECTED	
+quartz	or	34 10,40 8-10/2 15,16 * TUE,WED#1,FRIL	REJECTED	
+quartz	default	34 10,40 8-10/2 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 15,16 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	17 31 9 7W,LW,L-3 * *	REJECTED	
+quartz	and	17 31 9 7W,LW,L-3 * *	REJECTED	
+quartz	or	17 31 9 7W,LW,L-3 * *	REJECTED	
+quartz	default	17 31 9 7W,LW,L-3 * * 2027	REJECTED	
+quartz	and	17 31 9 7W,LW,L-3 * * 2027	REJECTED	
+quartz	or	17 31 9 7W,LW,L-3 * * 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 * *	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 * *	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 * *	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 * * 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 * * 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 * * 2027	REJECTED	
+quartz	default	34 38 9 7W,LW,L-3 * MON,THU	REJECTED	
+quartz	and	34 38 9 7W,LW,L-3 * MON,THU	REJECTED	
+quartz	or	34 38 9 7W,LW,L-3 * MON,THU	REJECTED	
+quartz	default	34 38 9 7W,LW,L-3 * MON,THU 2027	REJECTED	
+quartz	and	34 38 9 7W,LW,L-3 * MON,THU 2027	REJECTED	
+quartz	or	34 38 9 7W,LW,L-3 * MON,THU 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 * MON,THU	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 * MON,THU	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 * MON,THU	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 * MON,THU 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 * MON,THU 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 * MON,THU 2027	REJECTED	
+quartz	default	0 45 9 7W,LW,L-3 * L	REJECTED	
+quartz	and	0 45 9 7W,LW,L-3 * L	REJECTED	
+quartz	or	0 45 9 7W,LW,L-3 * L	REJECTED	
+quartz	default	0 45 9 7W,LW,L-3 * L 2027	REJECTED	
+quartz	and	0 45 9 7W,LW,L-3 * L 2027	REJECTED	
+quartz	or	0 45 9 7W,LW,L-3 * L 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 * L	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 * L	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 * L	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 * L 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 * L 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 * L 2027	REJECTED	
+quartz	default	17 52 9 7W,LW,L-3 * MON#2	REJECTED	
+quartz	and	17 52 9 7W,LW,L-3 * MON#2	REJECTED	
+quartz	or	17 52 9 7W,LW,L-3 * MON#2	REJECTED	
+quartz	default	17 52 9 7W,LW,L-3 * MON#2 2027	REJECTED	
+quartz	and	17 52 9 7W,LW,L-3 * MON#2 2027	REJECTED	
+quartz	or	17 52 9 7W,LW,L-3 * MON#2 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 * MON#2	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 * MON#2	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 * MON#2	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 * MON#2 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 * MON#2 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 * MON#2 2027	REJECTED	
+quartz	default	34 59 9 7W,LW,L-3 * FRIL	REJECTED	
+quartz	and	34 59 9 7W,LW,L-3 * FRIL	REJECTED	
+quartz	or	34 59 9 7W,LW,L-3 * FRIL	REJECTED	
+quartz	default	34 59 9 7W,LW,L-3 * FRIL 2027	REJECTED	
+quartz	and	34 59 9 7W,LW,L-3 * FRIL 2027	REJECTED	
+quartz	or	34 59 9 7W,LW,L-3 * FRIL 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 * FRIL	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 * FRIL	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 * FRIL	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 * FRIL 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 * FRIL 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 * FRIL 2027	REJECTED	
+quartz	default	0 6 9 7W,LW,L-3 * L,MON	REJECTED	
+quartz	and	0 6 9 7W,LW,L-3 * L,MON	REJECTED	
+quartz	or	0 6 9 7W,LW,L-3 * L,MON	REJECTED	
+quartz	default	0 6 9 7W,LW,L-3 * L,MON 2027	REJECTED	
+quartz	and	0 6 9 7W,LW,L-3 * L,MON 2027	REJECTED	
+quartz	or	0 6 9 7W,LW,L-3 * L,MON 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 * L,MON	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 * L,MON	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 * L,MON	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 * L,MON 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 * L,MON 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 * L,MON 2027	REJECTED	
+quartz	default	17 13 9 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+quartz	and	17 13 9 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+quartz	or	17 13 9 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+quartz	default	17 13 9 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	17 13 9 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	17 13 9 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 * TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	0 15 9 * FEB *	OK	Custom schedule
+quartz	and	0 15 9 * FEB *	OK	Custom schedule
+quartz	or	0 15 9 * FEB *	OK	Custom schedule
+quartz	default	0 15 9 * FEB * 2027	OK	Custom schedule
+quartz	and	0 15 9 * FEB * 2027	OK	Custom schedule
+quartz	or	0 15 9 * FEB * 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 * FEB *	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 * FEB *	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 * FEB *	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 * FEB * 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 * FEB * 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 * FEB * 2027	OK	Custom schedule
+quartz	default	17 22 9 * FEB MON,THU	OK	Custom schedule
+quartz	and	17 22 9 * FEB MON,THU	OK	Custom schedule
+quartz	or	17 22 9 * FEB MON,THU	OK	Custom schedule
+quartz	default	17 22 9 * FEB MON,THU 2027	OK	Custom schedule
+quartz	and	17 22 9 * FEB MON,THU 2027	OK	Custom schedule
+quartz	or	17 22 9 * FEB MON,THU 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 * FEB MON,THU	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 * FEB MON,THU	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 * FEB MON,THU	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 * FEB MON,THU 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 * FEB MON,THU 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 * FEB MON,THU 2027	OK	Custom schedule
+quartz	default	34 29 9 * FEB L	REJECTED	
+quartz	and	34 29 9 * FEB L	REJECTED	
+quartz	or	34 29 9 * FEB L	REJECTED	
+quartz	default	34 29 9 * FEB L 2027	REJECTED	
+quartz	and	34 29 9 * FEB L 2027	REJECTED	
+quartz	or	34 29 9 * FEB L 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 * FEB L	REJECTED	
+quartz	and	34 10,40 8-10/2 * FEB L	REJECTED	
+quartz	or	34 10,40 8-10/2 * FEB L	REJECTED	
+quartz	default	34 10,40 8-10/2 * FEB L 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 * FEB L 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 * FEB L 2027	REJECTED	
+quartz	default	0 36 9 * FEB MON#2	OK	Custom schedule
+quartz	and	0 36 9 * FEB MON#2	OK	Custom schedule
+quartz	or	0 36 9 * FEB MON#2	OK	Custom schedule
+quartz	default	0 36 9 * FEB MON#2 2027	OK	Custom schedule
+quartz	and	0 36 9 * FEB MON#2 2027	OK	Custom schedule
+quartz	or	0 36 9 * FEB MON#2 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 * FEB MON#2	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 * FEB MON#2	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 * FEB MON#2	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 * FEB MON#2 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 * FEB MON#2 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 * FEB MON#2 2027	OK	Custom schedule
+quartz	default	17 43 9 * FEB FRIL	OK	Custom schedule
+quartz	and	17 43 9 * FEB FRIL	OK	Custom schedule
+quartz	or	17 43 9 * FEB FRIL	OK	Custom schedule
+quartz	default	17 43 9 * FEB FRIL 2027	OK	Custom schedule
+quartz	and	17 43 9 * FEB FRIL 2027	OK	Custom schedule
+quartz	or	17 43 9 * FEB FRIL 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 * FEB FRIL	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 * FEB FRIL	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 * FEB FRIL	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 * FEB FRIL 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 * FEB FRIL 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 * FEB FRIL 2027	OK	Custom schedule
+quartz	default	34 50 9 * FEB L,MON	REJECTED	
+quartz	and	34 50 9 * FEB L,MON	REJECTED	
+quartz	or	34 50 9 * FEB L,MON	REJECTED	
+quartz	default	34 50 9 * FEB L,MON 2027	REJECTED	
+quartz	and	34 50 9 * FEB L,MON 2027	REJECTED	
+quartz	or	34 50 9 * FEB L,MON 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 * FEB L,MON	REJECTED	
+quartz	and	34 10,40 8-10/2 * FEB L,MON	REJECTED	
+quartz	or	34 10,40 8-10/2 * FEB L,MON	REJECTED	
+quartz	default	34 10,40 8-10/2 * FEB L,MON 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 * FEB L,MON 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 * FEB L,MON 2027	REJECTED	
+quartz	default	0 57 9 * FEB TUE,WED#1,FRIL	REJECTED	
+quartz	and	0 57 9 * FEB TUE,WED#1,FRIL	REJECTED	
+quartz	or	0 57 9 * FEB TUE,WED#1,FRIL	REJECTED	
+quartz	default	0 57 9 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	0 57 9 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	0 57 9 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 * FEB TUE,WED#1,FRIL	REJECTED	
+quartz	and	0 10,40 8-10/2 * FEB TUE,WED#1,FRIL	REJECTED	
+quartz	or	0 10,40 8-10/2 * FEB TUE,WED#1,FRIL	REJECTED	
+quartz	default	0 10,40 8-10/2 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 * FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	34 26 9 15 FEB *	OK	Every year on Feb 15 at 09:26:34
+quartz	and	34 26 9 15 FEB *	OK	Every year on Feb 15 at 09:26:34
+quartz	or	34 26 9 15 FEB *	OK	Every year on Feb 15 at 09:26:34
+quartz	default	34 26 9 15 FEB * 2027	OK	Custom schedule
+quartz	and	34 26 9 15 FEB * 2027	OK	Custom schedule
+quartz	or	34 26 9 15 FEB * 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15 FEB *	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15 FEB *	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15 FEB *	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15 FEB * 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15 FEB * 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15 FEB * 2027	OK	Custom schedule
+quartz	default	0 33 9 15 FEB MON,THU	OK	Custom schedule
+quartz	and	0 33 9 15 FEB MON,THU	OK	Custom schedule
+quartz	or	0 33 9 15 FEB MON,THU	OK	Custom schedule
+quartz	default	0 33 9 15 FEB MON,THU 2027	OK	Custom schedule
+quartz	and	0 33 9 15 FEB MON,THU 2027	OK	Custom schedule
+quartz	or	0 33 9 15 FEB MON,THU 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15 FEB MON,THU	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15 FEB MON,THU	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15 FEB MON,THU	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15 FEB MON,THU 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15 FEB MON,THU 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15 FEB MON,THU 2027	OK	Custom schedule
+quartz	default	17 40 9 15 FEB L	REJECTED	
+quartz	and	17 40 9 15 FEB L	REJECTED	
+quartz	or	17 40 9 15 FEB L	REJECTED	
+quartz	default	17 40 9 15 FEB L 2027	REJECTED	
+quartz	and	17 40 9 15 FEB L 2027	REJECTED	
+quartz	or	17 40 9 15 FEB L 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 15 FEB L	REJECTED	
+quartz	and	17 10,40 8-10/2 15 FEB L	REJECTED	
+quartz	or	17 10,40 8-10/2 15 FEB L	REJECTED	
+quartz	default	17 10,40 8-10/2 15 FEB L 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 15 FEB L 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 15 FEB L 2027	REJECTED	
+quartz	default	34 47 9 15 FEB MON#2	OK	Custom schedule
+quartz	and	34 47 9 15 FEB MON#2	OK	Custom schedule
+quartz	or	34 47 9 15 FEB MON#2	OK	Custom schedule
+quartz	default	34 47 9 15 FEB MON#2 2027	OK	Custom schedule
+quartz	and	34 47 9 15 FEB MON#2 2027	OK	Custom schedule
+quartz	or	34 47 9 15 FEB MON#2 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15 FEB MON#2	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15 FEB MON#2	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15 FEB MON#2	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15 FEB MON#2 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15 FEB MON#2 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15 FEB MON#2 2027	OK	Custom schedule
+quartz	default	0 54 9 15 FEB FRIL	OK	Custom schedule
+quartz	and	0 54 9 15 FEB FRIL	OK	Custom schedule
+quartz	or	0 54 9 15 FEB FRIL	OK	Custom schedule
+quartz	default	0 54 9 15 FEB FRIL 2027	OK	Custom schedule
+quartz	and	0 54 9 15 FEB FRIL 2027	OK	Custom schedule
+quartz	or	0 54 9 15 FEB FRIL 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15 FEB FRIL	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15 FEB FRIL	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15 FEB FRIL	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15 FEB FRIL 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15 FEB FRIL 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15 FEB FRIL 2027	OK	Custom schedule
+quartz	default	17 1 9 15 FEB L,MON	REJECTED	
+quartz	and	17 1 9 15 FEB L,MON	REJECTED	
+quartz	or	17 1 9 15 FEB L,MON	REJECTED	
+quartz	default	17 1 9 15 FEB L,MON 2027	REJECTED	
+quartz	and	17 1 9 15 FEB L,MON 2027	REJECTED	
+quartz	or	17 1 9 15 FEB L,MON 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 15 FEB L,MON	REJECTED	
+quartz	and	17 10,40 8-10/2 15 FEB L,MON	REJECTED	
+quartz	or	17 10,40 8-10/2 15 FEB L,MON	REJECTED	
+quartz	default	17 10,40 8-10/2 15 FEB L,MON 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 15 FEB L,MON 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 15 FEB L,MON 2027	REJECTED	
+quartz	default	34 8 9 15 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	and	34 8 9 15 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	or	34 8 9 15 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	default	34 8 9 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	34 8 9 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	34 8 9 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 15 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	and	34 10,40 8-10/2 15 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	or	34 10,40 8-10/2 15 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	default	34 10,40 8-10/2 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 15 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	17 37 9 15,16 FEB *	OK	Custom schedule
+quartz	and	17 37 9 15,16 FEB *	OK	Custom schedule
+quartz	or	17 37 9 15,16 FEB *	OK	Custom schedule
+quartz	default	17 37 9 15,16 FEB * 2027	OK	Custom schedule
+quartz	and	17 37 9 15,16 FEB * 2027	OK	Custom schedule
+quartz	or	17 37 9 15,16 FEB * 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15,16 FEB *	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15,16 FEB *	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15,16 FEB *	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15,16 FEB * 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15,16 FEB * 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15,16 FEB * 2027	OK	Custom schedule
+quartz	default	34 44 9 15,16 FEB MON,THU	OK	Custom schedule
+quartz	and	34 44 9 15,16 FEB MON,THU	OK	Custom schedule
+quartz	or	34 44 9 15,16 FEB MON,THU	OK	Custom schedule
+quartz	default	34 44 9 15,16 FEB MON,THU 2027	OK	Custom schedule
+quartz	and	34 44 9 15,16 FEB MON,THU 2027	OK	Custom schedule
+quartz	or	34 44 9 15,16 FEB MON,THU 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15,16 FEB MON,THU	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15,16 FEB MON,THU	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15,16 FEB MON,THU	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15,16 FEB MON,THU 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15,16 FEB MON,THU 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15,16 FEB MON,THU 2027	OK	Custom schedule
+quartz	default	0 51 9 15,16 FEB L	REJECTED	
+quartz	and	0 51 9 15,16 FEB L	REJECTED	
+quartz	or	0 51 9 15,16 FEB L	REJECTED	
+quartz	default	0 51 9 15,16 FEB L 2027	REJECTED	
+quartz	and	0 51 9 15,16 FEB L 2027	REJECTED	
+quartz	or	0 51 9 15,16 FEB L 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 15,16 FEB L	REJECTED	
+quartz	and	0 10,40 8-10/2 15,16 FEB L	REJECTED	
+quartz	or	0 10,40 8-10/2 15,16 FEB L	REJECTED	
+quartz	default	0 10,40 8-10/2 15,16 FEB L 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 15,16 FEB L 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 15,16 FEB L 2027	REJECTED	
+quartz	default	17 58 9 15,16 FEB MON#2	OK	Custom schedule
+quartz	and	17 58 9 15,16 FEB MON#2	OK	Custom schedule
+quartz	or	17 58 9 15,16 FEB MON#2	OK	Custom schedule
+quartz	default	17 58 9 15,16 FEB MON#2 2027	OK	Custom schedule
+quartz	and	17 58 9 15,16 FEB MON#2 2027	OK	Custom schedule
+quartz	or	17 58 9 15,16 FEB MON#2 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15,16 FEB MON#2	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15,16 FEB MON#2	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15,16 FEB MON#2	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15,16 FEB MON#2 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15,16 FEB MON#2 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15,16 FEB MON#2 2027	OK	Custom schedule
+quartz	default	34 5 9 15,16 FEB FRIL	OK	Custom schedule
+quartz	and	34 5 9 15,16 FEB FRIL	OK	Custom schedule
+quartz	or	34 5 9 15,16 FEB FRIL	OK	Custom schedule
+quartz	default	34 5 9 15,16 FEB FRIL 2027	OK	Custom schedule
+quartz	and	34 5 9 15,16 FEB FRIL 2027	OK	Custom schedule
+quartz	or	34 5 9 15,16 FEB FRIL 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15,16 FEB FRIL	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15,16 FEB FRIL	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15,16 FEB FRIL	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15,16 FEB FRIL 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15,16 FEB FRIL 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15,16 FEB FRIL 2027	OK	Custom schedule
+quartz	default	0 12 9 15,16 FEB L,MON	REJECTED	
+quartz	and	0 12 9 15,16 FEB L,MON	REJECTED	
+quartz	or	0 12 9 15,16 FEB L,MON	REJECTED	
+quartz	default	0 12 9 15,16 FEB L,MON 2027	REJECTED	
+quartz	and	0 12 9 15,16 FEB L,MON 2027	REJECTED	
+quartz	or	0 12 9 15,16 FEB L,MON 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 15,16 FEB L,MON	REJECTED	
+quartz	and	0 10,40 8-10/2 15,16 FEB L,MON	REJECTED	
+quartz	or	0 10,40 8-10/2 15,16 FEB L,MON	REJECTED	
+quartz	default	0 10,40 8-10/2 15,16 FEB L,MON 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 15,16 FEB L,MON 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 15,16 FEB L,MON 2027	REJECTED	
+quartz	default	17 19 9 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	and	17 19 9 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	or	17 19 9 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	default	17 19 9 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	17 19 9 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	17 19 9 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	and	17 10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	or	17 10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	default	17 10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 15,16 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	0 48 9 7W,LW,L-3 FEB *	REJECTED	
+quartz	and	0 48 9 7W,LW,L-3 FEB *	REJECTED	
+quartz	or	0 48 9 7W,LW,L-3 FEB *	REJECTED	
+quartz	default	0 48 9 7W,LW,L-3 FEB * 2027	REJECTED	
+quartz	and	0 48 9 7W,LW,L-3 FEB * 2027	REJECTED	
+quartz	or	0 48 9 7W,LW,L-3 FEB * 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 FEB *	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 FEB *	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 FEB *	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 FEB * 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 FEB * 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 FEB * 2027	REJECTED	
+quartz	default	17 55 9 7W,LW,L-3 FEB MON,THU	REJECTED	
+quartz	and	17 55 9 7W,LW,L-3 FEB MON,THU	REJECTED	
+quartz	or	17 55 9 7W,LW,L-3 FEB MON,THU	REJECTED	
+quartz	default	17 55 9 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+quartz	and	17 55 9 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+quartz	or	17 55 9 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 FEB MON,THU	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 FEB MON,THU	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 FEB MON,THU	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 FEB MON,THU 2027	REJECTED	
+quartz	default	34 2 9 7W,LW,L-3 FEB L	REJECTED	
+quartz	and	34 2 9 7W,LW,L-3 FEB L	REJECTED	
+quartz	or	34 2 9 7W,LW,L-3 FEB L	REJECTED	
+quartz	default	34 2 9 7W,LW,L-3 FEB L 2027	REJECTED	
+quartz	and	34 2 9 7W,LW,L-3 FEB L 2027	REJECTED	
+quartz	or	34 2 9 7W,LW,L-3 FEB L 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 FEB L	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 FEB L	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 FEB L	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 FEB L 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 FEB L 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 FEB L 2027	REJECTED	
+quartz	default	0 9 9 7W,LW,L-3 FEB MON#2	REJECTED	
+quartz	and	0 9 9 7W,LW,L-3 FEB MON#2	REJECTED	
+quartz	or	0 9 9 7W,LW,L-3 FEB MON#2	REJECTED	
+quartz	default	0 9 9 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+quartz	and	0 9 9 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+quartz	or	0 9 9 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 FEB MON#2	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 FEB MON#2	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 FEB MON#2	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 FEB MON#2 2027	REJECTED	
+quartz	default	17 16 9 7W,LW,L-3 FEB FRIL	REJECTED	
+quartz	and	17 16 9 7W,LW,L-3 FEB FRIL	REJECTED	
+quartz	or	17 16 9 7W,LW,L-3 FEB FRIL	REJECTED	
+quartz	default	17 16 9 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+quartz	and	17 16 9 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+quartz	or	17 16 9 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 FEB FRIL	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 FEB FRIL	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 FEB FRIL	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 FEB FRIL 2027	REJECTED	
+quartz	default	34 23 9 7W,LW,L-3 FEB L,MON	REJECTED	
+quartz	and	34 23 9 7W,LW,L-3 FEB L,MON	REJECTED	
+quartz	or	34 23 9 7W,LW,L-3 FEB L,MON	REJECTED	
+quartz	default	34 23 9 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+quartz	and	34 23 9 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+quartz	or	34 23 9 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 FEB L,MON	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 FEB L,MON	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 FEB L,MON	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 FEB L,MON 2027	REJECTED	
+quartz	default	0 30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	and	0 30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	or	0 30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	default	0 30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	0 30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	0 30 9 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 FEB TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	34 32 9 * FEB,SEP *	OK	Custom schedule
+quartz	and	34 32 9 * FEB,SEP *	OK	Custom schedule
+quartz	or	34 32 9 * FEB,SEP *	OK	Custom schedule
+quartz	default	34 32 9 * FEB,SEP * 2027	OK	Custom schedule
+quartz	and	34 32 9 * FEB,SEP * 2027	OK	Custom schedule
+quartz	or	34 32 9 * FEB,SEP * 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 * FEB,SEP *	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 * FEB,SEP *	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 * FEB,SEP *	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 * FEB,SEP * 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 * FEB,SEP * 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 * FEB,SEP * 2027	OK	Custom schedule
+quartz	default	0 39 9 * FEB,SEP MON,THU	OK	Custom schedule
+quartz	and	0 39 9 * FEB,SEP MON,THU	OK	Custom schedule
+quartz	or	0 39 9 * FEB,SEP MON,THU	OK	Custom schedule
+quartz	default	0 39 9 * FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	and	0 39 9 * FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	or	0 39 9 * FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 * FEB,SEP MON,THU	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 * FEB,SEP MON,THU	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 * FEB,SEP MON,THU	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 * FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 * FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 * FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	default	17 46 9 * FEB,SEP L	REJECTED	
+quartz	and	17 46 9 * FEB,SEP L	REJECTED	
+quartz	or	17 46 9 * FEB,SEP L	REJECTED	
+quartz	default	17 46 9 * FEB,SEP L 2027	REJECTED	
+quartz	and	17 46 9 * FEB,SEP L 2027	REJECTED	
+quartz	or	17 46 9 * FEB,SEP L 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 * FEB,SEP L	REJECTED	
+quartz	and	17 10,40 8-10/2 * FEB,SEP L	REJECTED	
+quartz	or	17 10,40 8-10/2 * FEB,SEP L	REJECTED	
+quartz	default	17 10,40 8-10/2 * FEB,SEP L 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 * FEB,SEP L 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 * FEB,SEP L 2027	REJECTED	
+quartz	default	34 53 9 * FEB,SEP MON#2	OK	Custom schedule
+quartz	and	34 53 9 * FEB,SEP MON#2	OK	Custom schedule
+quartz	or	34 53 9 * FEB,SEP MON#2	OK	Custom schedule
+quartz	default	34 53 9 * FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	and	34 53 9 * FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	or	34 53 9 * FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 * FEB,SEP MON#2	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 * FEB,SEP MON#2	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 * FEB,SEP MON#2	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 * FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 * FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 * FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	default	0 0 9 * FEB,SEP FRIL	OK	Custom schedule
+quartz	and	0 0 9 * FEB,SEP FRIL	OK	Custom schedule
+quartz	or	0 0 9 * FEB,SEP FRIL	OK	Custom schedule
+quartz	default	0 0 9 * FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	and	0 0 9 * FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	or	0 0 9 * FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 * FEB,SEP FRIL	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 * FEB,SEP FRIL	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 * FEB,SEP FRIL	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 * FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 * FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 * FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	default	17 7 9 * FEB,SEP L,MON	REJECTED	
+quartz	and	17 7 9 * FEB,SEP L,MON	REJECTED	
+quartz	or	17 7 9 * FEB,SEP L,MON	REJECTED	
+quartz	default	17 7 9 * FEB,SEP L,MON 2027	REJECTED	
+quartz	and	17 7 9 * FEB,SEP L,MON 2027	REJECTED	
+quartz	or	17 7 9 * FEB,SEP L,MON 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 * FEB,SEP L,MON	REJECTED	
+quartz	and	17 10,40 8-10/2 * FEB,SEP L,MON	REJECTED	
+quartz	or	17 10,40 8-10/2 * FEB,SEP L,MON	REJECTED	
+quartz	default	17 10,40 8-10/2 * FEB,SEP L,MON 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 * FEB,SEP L,MON 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 * FEB,SEP L,MON 2027	REJECTED	
+quartz	default	34 14 9 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	and	34 14 9 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	or	34 14 9 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	default	34 14 9 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	34 14 9 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	34 14 9 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	and	34 10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	or	34 10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	default	34 10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 * FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	17 43 9 15 FEB,SEP *	OK	Custom schedule
+quartz	and	17 43 9 15 FEB,SEP *	OK	Custom schedule
+quartz	or	17 43 9 15 FEB,SEP *	OK	Custom schedule
+quartz	default	17 43 9 15 FEB,SEP * 2027	OK	Custom schedule
+quartz	and	17 43 9 15 FEB,SEP * 2027	OK	Custom schedule
+quartz	or	17 43 9 15 FEB,SEP * 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15 FEB,SEP *	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15 FEB,SEP *	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15 FEB,SEP *	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15 FEB,SEP * 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15 FEB,SEP * 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15 FEB,SEP * 2027	OK	Custom schedule
+quartz	default	34 50 9 15 FEB,SEP MON,THU	OK	Custom schedule
+quartz	and	34 50 9 15 FEB,SEP MON,THU	OK	Custom schedule
+quartz	or	34 50 9 15 FEB,SEP MON,THU	OK	Custom schedule
+quartz	default	34 50 9 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	and	34 50 9 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	or	34 50 9 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15 FEB,SEP MON,THU	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15 FEB,SEP MON,THU	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15 FEB,SEP MON,THU	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	default	0 57 9 15 FEB,SEP L	REJECTED	
+quartz	and	0 57 9 15 FEB,SEP L	REJECTED	
+quartz	or	0 57 9 15 FEB,SEP L	REJECTED	
+quartz	default	0 57 9 15 FEB,SEP L 2027	REJECTED	
+quartz	and	0 57 9 15 FEB,SEP L 2027	REJECTED	
+quartz	or	0 57 9 15 FEB,SEP L 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 15 FEB,SEP L	REJECTED	
+quartz	and	0 10,40 8-10/2 15 FEB,SEP L	REJECTED	
+quartz	or	0 10,40 8-10/2 15 FEB,SEP L	REJECTED	
+quartz	default	0 10,40 8-10/2 15 FEB,SEP L 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 15 FEB,SEP L 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 15 FEB,SEP L 2027	REJECTED	
+quartz	default	17 4 9 15 FEB,SEP MON#2	OK	Custom schedule
+quartz	and	17 4 9 15 FEB,SEP MON#2	OK	Custom schedule
+quartz	or	17 4 9 15 FEB,SEP MON#2	OK	Custom schedule
+quartz	default	17 4 9 15 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	and	17 4 9 15 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	or	17 4 9 15 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15 FEB,SEP MON#2	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15 FEB,SEP MON#2	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15 FEB,SEP MON#2	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	default	34 11 9 15 FEB,SEP FRIL	OK	Custom schedule
+quartz	and	34 11 9 15 FEB,SEP FRIL	OK	Custom schedule
+quartz	or	34 11 9 15 FEB,SEP FRIL	OK	Custom schedule
+quartz	default	34 11 9 15 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	and	34 11 9 15 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	or	34 11 9 15 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15 FEB,SEP FRIL	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15 FEB,SEP FRIL	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15 FEB,SEP FRIL	OK	Custom schedule
+quartz	default	34 10,40 8-10/2 15 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	and	34 10,40 8-10/2 15 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	or	34 10,40 8-10/2 15 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	default	0 18 9 15 FEB,SEP L,MON	REJECTED	
+quartz	and	0 18 9 15 FEB,SEP L,MON	REJECTED	
+quartz	or	0 18 9 15 FEB,SEP L,MON	REJECTED	
+quartz	default	0 18 9 15 FEB,SEP L,MON 2027	REJECTED	
+quartz	and	0 18 9 15 FEB,SEP L,MON 2027	REJECTED	
+quartz	or	0 18 9 15 FEB,SEP L,MON 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 15 FEB,SEP L,MON	REJECTED	
+quartz	and	0 10,40 8-10/2 15 FEB,SEP L,MON	REJECTED	
+quartz	or	0 10,40 8-10/2 15 FEB,SEP L,MON	REJECTED	
+quartz	default	0 10,40 8-10/2 15 FEB,SEP L,MON 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 15 FEB,SEP L,MON 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 15 FEB,SEP L,MON 2027	REJECTED	
+quartz	default	17 25 9 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	and	17 25 9 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	or	17 25 9 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	default	17 25 9 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	17 25 9 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	17 25 9 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	and	17 10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	or	17 10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	default	17 10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 15 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	0 54 9 15,16 FEB,SEP *	OK	Custom schedule
+quartz	and	0 54 9 15,16 FEB,SEP *	OK	Custom schedule
+quartz	or	0 54 9 15,16 FEB,SEP *	OK	Custom schedule
+quartz	default	0 54 9 15,16 FEB,SEP * 2027	OK	Custom schedule
+quartz	and	0 54 9 15,16 FEB,SEP * 2027	OK	Custom schedule
+quartz	or	0 54 9 15,16 FEB,SEP * 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15,16 FEB,SEP *	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15,16 FEB,SEP *	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15,16 FEB,SEP *	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15,16 FEB,SEP * 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15,16 FEB,SEP * 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15,16 FEB,SEP * 2027	OK	Custom schedule
+quartz	default	17 1 9 15,16 FEB,SEP MON,THU	OK	Custom schedule
+quartz	and	17 1 9 15,16 FEB,SEP MON,THU	OK	Custom schedule
+quartz	or	17 1 9 15,16 FEB,SEP MON,THU	OK	Custom schedule
+quartz	default	17 1 9 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	and	17 1 9 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	or	17 1 9 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15,16 FEB,SEP MON,THU	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15,16 FEB,SEP MON,THU	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15,16 FEB,SEP MON,THU	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15,16 FEB,SEP MON,THU 2027	OK	Custom schedule
+quartz	default	34 8 9 15,16 FEB,SEP L	REJECTED	
+quartz	and	34 8 9 15,16 FEB,SEP L	REJECTED	
+quartz	or	34 8 9 15,16 FEB,SEP L	REJECTED	
+quartz	default	34 8 9 15,16 FEB,SEP L 2027	REJECTED	
+quartz	and	34 8 9 15,16 FEB,SEP L 2027	REJECTED	
+quartz	or	34 8 9 15,16 FEB,SEP L 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 15,16 FEB,SEP L	REJECTED	
+quartz	and	34 10,40 8-10/2 15,16 FEB,SEP L	REJECTED	
+quartz	or	34 10,40 8-10/2 15,16 FEB,SEP L	REJECTED	
+quartz	default	34 10,40 8-10/2 15,16 FEB,SEP L 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 15,16 FEB,SEP L 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 15,16 FEB,SEP L 2027	REJECTED	
+quartz	default	0 15 9 15,16 FEB,SEP MON#2	OK	Custom schedule
+quartz	and	0 15 9 15,16 FEB,SEP MON#2	OK	Custom schedule
+quartz	or	0 15 9 15,16 FEB,SEP MON#2	OK	Custom schedule
+quartz	default	0 15 9 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	and	0 15 9 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	or	0 15 9 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15,16 FEB,SEP MON#2	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15,16 FEB,SEP MON#2	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15,16 FEB,SEP MON#2	OK	Custom schedule
+quartz	default	0 10,40 8-10/2 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	and	0 10,40 8-10/2 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	or	0 10,40 8-10/2 15,16 FEB,SEP MON#2 2027	OK	Custom schedule
+quartz	default	17 22 9 15,16 FEB,SEP FRIL	OK	Custom schedule
+quartz	and	17 22 9 15,16 FEB,SEP FRIL	OK	Custom schedule
+quartz	or	17 22 9 15,16 FEB,SEP FRIL	OK	Custom schedule
+quartz	default	17 22 9 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	and	17 22 9 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	or	17 22 9 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15,16 FEB,SEP FRIL	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15,16 FEB,SEP FRIL	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15,16 FEB,SEP FRIL	OK	Custom schedule
+quartz	default	17 10,40 8-10/2 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	and	17 10,40 8-10/2 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	or	17 10,40 8-10/2 15,16 FEB,SEP FRIL 2027	OK	Custom schedule
+quartz	default	34 29 9 15,16 FEB,SEP L,MON	REJECTED	
+quartz	and	34 29 9 15,16 FEB,SEP L,MON	REJECTED	
+quartz	or	34 29 9 15,16 FEB,SEP L,MON	REJECTED	
+quartz	default	34 29 9 15,16 FEB,SEP L,MON 2027	REJECTED	
+quartz	and	34 29 9 15,16 FEB,SEP L,MON 2027	REJECTED	
+quartz	or	34 29 9 15,16 FEB,SEP L,MON 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 15,16 FEB,SEP L,MON	REJECTED	
+quartz	and	34 10,40 8-10/2 15,16 FEB,SEP L,MON	REJECTED	
+quartz	or	34 10,40 8-10/2 15,16 FEB,SEP L,MON	REJECTED	
+quartz	default	34 10,40 8-10/2 15,16 FEB,SEP L,MON 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 15,16 FEB,SEP L,MON 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 15,16 FEB,SEP L,MON 2027	REJECTED	
+quartz	default	0 36 9 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	and	0 36 9 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	or	0 36 9 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	default	0 36 9 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	0 36 9 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	0 36 9 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	and	0 10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	or	0 10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	default	0 10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 15,16 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	34 5 9 7W,LW,L-3 FEB,SEP *	REJECTED	
+quartz	and	34 5 9 7W,LW,L-3 FEB,SEP *	REJECTED	
+quartz	or	34 5 9 7W,LW,L-3 FEB,SEP *	REJECTED	
+quartz	default	34 5 9 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+quartz	and	34 5 9 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+quartz	or	34 5 9 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP *	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP *	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP *	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP * 2027	REJECTED	
+quartz	default	0 12 9 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+quartz	and	0 12 9 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+quartz	or	0 12 9 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+quartz	default	0 12 9 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+quartz	and	0 12 9 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+quartz	or	0 12 9 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON,THU 2027	REJECTED	
+quartz	default	17 19 9 7W,LW,L-3 FEB,SEP L	REJECTED	
+quartz	and	17 19 9 7W,LW,L-3 FEB,SEP L	REJECTED	
+quartz	or	17 19 9 7W,LW,L-3 FEB,SEP L	REJECTED	
+quartz	default	17 19 9 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+quartz	and	17 19 9 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+quartz	or	17 19 9 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L 2027	REJECTED	
+quartz	default	34 26 9 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+quartz	and	34 26 9 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+quartz	or	34 26 9 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+quartz	default	34 26 9 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+quartz	and	34 26 9 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+quartz	or	34 26 9 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP MON#2 2027	REJECTED	
+quartz	default	0 33 9 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+quartz	and	0 33 9 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+quartz	or	0 33 9 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+quartz	default	0 33 9 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+quartz	and	0 33 9 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+quartz	or	0 33 9 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL	REJECTED	
+quartz	default	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+quartz	and	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+quartz	or	0 10,40 8-10/2 7W,LW,L-3 FEB,SEP FRIL 2027	REJECTED	
+quartz	default	17 40 9 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+quartz	and	17 40 9 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+quartz	or	17 40 9 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+quartz	default	17 40 9 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+quartz	and	17 40 9 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+quartz	or	17 40 9 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON	REJECTED	
+quartz	default	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+quartz	and	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+quartz	or	17 10,40 8-10/2 7W,LW,L-3 FEB,SEP L,MON 2027	REJECTED	
+quartz	default	34 47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	and	34 47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	or	34 47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	default	34 47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	34 47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	34 47 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL	REJECTED	
+quartz	default	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	and	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	
+quartz	or	34 10,40 8-10/2 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	REJECTED	

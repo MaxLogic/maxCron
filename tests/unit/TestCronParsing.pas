@@ -245,9 +245,7 @@ begin
   AssertRaisesOnParse('0 0 * * * * -1 0'); // invalid seconds
   AssertRaisesOnParse('0 0 1 * * * * * *'); // too many fields
   AssertRaisesOnParse('@nope');
-  AssertRaisesOnParse('0 0 L,15 * *'); // mixed list with modifier
   AssertRaisesOnParse('0 0 * * 5#0'); // invalid nth
-  AssertRaisesOnParse('0 0 * * L'); // missing day-of-week value for L
 end;
 
 procedure TTestCronParsing.Parse_FieldCounts_5To8;
@@ -453,10 +451,10 @@ end;
 
 procedure TTestCronParsing.Parse_MonthEndOffsets;
 const
-  cForms: array[0..10] of string = ('L-0', 'L-2', 'L-30', 'LW-0', 'LW-2', 'lw-19',
-    'L-0W', 'L-3W', 'l-30w', 'L-05', 'LW-30');
-  cInvalid: array[0..15] of string = ('L-', 'L-W', 'L-x', 'L--1', 'L-+1', 'L-$1',
-    'L-2/2', 'L-2,15', 'LW-2W', 'L-2L', '1-5W', '15W-2', '15,L-2', 'L-2,L-3', 'L-1-2', 'LW-');
+  cForms: array[0..13] of string = ('L-0', 'L-2', 'L-30', 'LW-0', 'LW-2', 'lw-19',
+    'L-0W', 'L-3W', 'l-30w', 'L-05', 'LW-30', 'L-2,15', '15,L-2', 'L-2,L-3');
+  cInvalid: array[0..12] of string = ('L-', 'L-W', 'L-x', 'L--1', 'L-+1', 'L-$1',
+    'L-2/2', 'LW-2W', 'L-2L', '1-5W', '15W-2', 'L-1-2', 'LW-');
   cOutOfRange: array[0..3] of string = ('L-31', 'LW-31', 'L-31W', 'L-99999999999');
 var
   lDialect: TmaxCronDialect;
@@ -1000,7 +998,7 @@ end;
 
 procedure TTestCronParsing.Parse_MonthEndOffsetLists_ErrorPrecedence;
 const
-  cOffsets: array[0..5] of string = ('0', '2', '30', '31', '2147483648', '99999999999');
+  cOffsets: array[0..2] of string = ('31', '2147483648', '99999999999');
 var
   lDialect: TmaxCronDialect;
   lOffset, lToken, lFailures: string;
@@ -1050,8 +1048,8 @@ begin
           1: lToken := 'LW-' + lOffset;
         else lToken := 'L-' + lOffset + 'W';
         end;
-        Check(lToken + ',15', 'Invalid cron token');
-        Check('15,' + lToken, 'Invalid cron token');
+        Check(lToken + ',15', 'Cron value out of range');
+        Check('15,' + lToken, 'Cron value out of range');
       end;
       case lForm of
         0: lToken := 'L-31';
@@ -1060,14 +1058,21 @@ begin
       end;
       // Existing nW validation still wins when it appears before the new token.
       Check('0W,' + lToken, 'Cron value out of range');
-      Check(lToken + ',0W', 'Invalid cron token');
+      Check(lToken + ',0W', 'Cron value out of range');
     end;
     Check('0W,15', 'Cron value out of range');
     Check('15,0W', 'Cron value out of range');
     Check('32W,15', 'Cron value out of range');
     Check('15,32W', 'Cron value out of range');
+    Check('L-3W-2,5', 'Invalid cron token');
+    Check('1W-5,10', 'Invalid cron token');
+    Check('LW,32', 'Cron value out of range');
+    Check('1W,,15W', 'Invalid cron token');
+    Check('?,1W', 'Invalid cron token');
+    Check('1W,*', 'Invalid cron token');
   end;
-  Assert.AreEqual(138, lChecked, 'All forms, offsets, orders and dialects must be exercised');
+  Assert.AreEqual((Length(cOffsets) * 6 + 16) * (Ord(High(TMaxCronDialect)) + 1),
+    lChecked, 'All forms, offsets, orders and dialects must be exercised');
   Assert.AreEqual('', lFailures, lFailures);
 end;
 

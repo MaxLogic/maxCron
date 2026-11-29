@@ -110,6 +110,16 @@ type
   end;
 
   TCronPart = class(TObject)
+  private type
+    TDomItem = record
+      fModifier: TCronDomModifier;
+      fValue: Word;
+    end;
+    TDowItem = record
+      fModifier: TCronDowModifier;
+      fValue, fNth: Word;
+    end;
+    TMonthDays = set of 1..31;
   private
     FData: string;
     FValidFrom, FValidTo: word;
@@ -119,12 +129,10 @@ type
     FCount: integer;
     fNeedsParse: Boolean;
     fNoSpec: Boolean;
-    fDomModifier: TCronDomModifier;
-    fDomValue: Word;
-    fDowModifier: TCronDowModifier;
-    fDowValue: Word;
-    fDowNth: Word;
+    fDomItems: TArray<TDomItem>;
+    fDowItems: TArray<TDowItem>;
     fDowOneBased: Boolean;
+    fHasBareDow: Boolean;
     fHashSeed: string;
 
     procedure Parse;
@@ -135,7 +143,9 @@ type
     function FindInRange(Value: word; out index: integer): boolean;
     function TryPrevVal(const aValue: Word; out aResult: Word): Boolean;
     function HasSpecial: Boolean;
-    function TryParseSpecialToken(const aToken: string): Boolean;
+    function TryParseSpecialToken(const aToken: string; const aIsList: Boolean): Boolean;
+    procedure AddDomItem(const aModifier: TCronDomModifier; const aValue: Word);
+    procedure AddDowItem(const aModifier: TCronDowModifier; const aValue, aNth: Word);
     function TryParseDomSpecial(const aToken: string): Boolean;
     function TryParseDowSpecial(const aToken: string): Boolean;
     function NormalizeDowValue(const aValue: Integer): Integer;
@@ -147,8 +157,15 @@ type
     function GetNearestWeekdayTo(const aYear, aMonth, aDay: Word; out aNearestDay: Word): Boolean;
     function GetNthWeekdayOfMonth(const aYear, aMonth, aDow, aNth: Word; out aDay: Word): Boolean;
     function GetLastDowOfMonth(const aYear, aMonth, aDow: Word; out aDay: Word): Boolean;
-    function TryGetDomSpecialDay(const aYear, aMonth: Word; out aDay: Word): Boolean;
-    function TryGetDowSpecialDay(const aYear, aMonth: Word; out aDay: Word): Boolean;
+    function TryGetDomSpecialDay(const aYear, aMonth: Word; const aItem: TDomItem;
+      out aDay: Word): Boolean;
+    function TryGetDowSpecialDay(const aYear, aMonth: Word; const aItem: TDowItem;
+      out aDay: Word): Boolean;
+    function DaysInSpecialField(const aYear, aMonth: Word): TMonthDays;
+    function PushSpecialDay(var aDate: TDateTime): Boolean;
+    function DescribeDomItem(const aItem: TDomItem; const aInList: Boolean): string;
+    function HasModifierList: Boolean;
+    function DescribeDays(const aAsCondition: Boolean): string;
 
     function PushYear(var NextDate: TDateTime): boolean;
     function PushMonth(var NextDate: TDateTime): boolean;
@@ -213,6 +230,9 @@ type
     procedure SetSecond(const Value: TCronPart);
     procedure SetYear(const Value: TCronPart);
     procedure SetDialect(const Value: TmaxCronDialect);
+    function UsesDayOr: Boolean;
+    function DescribeTimeText: string;
+    function DescribeComposed: string;
     function PushDomDow(var NextDate: TDateTime): boolean;
     procedure ApplyDialectToParts;
     function HasPossibleDayOfMonth: Boolean;
@@ -298,6 +318,24 @@ const
   cCronMaxLastDayOffset = 30;
   cDescribeLastDayMinusDays = 'the last day minus %d days';
   cDescribeLastWeekdayMinusWeekdays = 'the last weekday minus %d weekdays';
+  cDescribeNearestDay = 'the weekday nearest day %d';
+  cDescribeDay = 'day %d';
+  cDescribeLastNamedWeekday = 'the last %s';
+  cDescribeOrdinalWeekday = 'the %s %s';
+  cDescribeOrdinals: array[1..5] of string = ('first', 'second', 'third', 'fourth', 'fifth');
+  cDescribeListAnd = ' and ';
+  cDescribeListComma = ', ';
+  cDescribeWeeklyDay = 'every %s';
+  cDescribeMonthRelativeDay = '%s of each month';
+  cDescribeListOr = ' or ';
+  cDescribeConditionWeekday = 'a %s';
+  cDescribeConditionMonthRelativeDay = '%s of the month';
+  cDescribeComposedDays = 'At %0:s%1:s on %2:s';
+  cDescribeComposedAnd = 'At %0:s%1:s on %2:s, but only when it is %3:s';
+  cDescribeComposedOr = 'At %0:s%1:s on %2:s, and also on %3:s';
+  cDescribeIn = ' in %s';
+  cDescribeTimeFields = 'hours %s, minutes %s, seconds %s';
+  cDescribeAnyValue = 'any';
   cDescribeLastDayNearestMinusDays = 'the nearest weekday to the last day minus %d days';
 
 function ParseCronInteger(const s: string): Integer;
@@ -843,7 +881,7 @@ begin
   lMode := fDayMatchMode;
   if lMode = TmaxCronDayMatchMode.dmDefault then
     lMode := TmaxCronDayMatchMode.dmAnd;
-  if (not FDayOfTheMonth.Fullrange) and (FDayOfTheMonth.fDomModifier = TCronDomModifier.cdmNone) and
+  if (not FDayOfTheMonth.Fullrange) and (not FDayOfTheMonth.HasSpecial) and
     ((lMode = TmaxCronDayMatchMode.dmAnd) or FDayOfTheWeek.Fullrange) then
     if not HasDomInAllowedMonths then
       Exit(False);
@@ -957,7 +995,8 @@ end;
 function TCronSchedulePlan.TryFindLastMatchingDay(const aYear, aMonth, aMaxDay: Word;
   out aDay: Word): Boolean;
 var
-  lDomTarget, lDowTarget, lFirstDow, lDow: Word;
+  lFirstDow, lDow: Word;
+  lDomDays, lDowDays: TCronPart.TMonthDays;
   lDomSpecial, lDowSpecial, lDomMatch, lDowMatch, lUseAnd: Boolean;
   d: Integer;
 begin
@@ -966,31 +1005,25 @@ begin
     aDay := aMaxDay;
     Exit(True);
   end;
-  lUseAnd := (fDayMatchMode <> dmOr) or FDayOfTheMonth.Fullrange or FDayOfTheWeek.Fullrange;
+  lUseAnd := not UsesDayOr;
   lDomSpecial := FDayOfTheMonth.HasSpecial;
   lDowSpecial := FDayOfTheWeek.HasSpecial;
-  lDomTarget := 0;
-  lDowTarget := 0;
+  lDomDays := [];
+  lDowDays := [];
   if lDomSpecial then
-  begin
-    if not FDayOfTheMonth.TryGetDomSpecialDay(aYear, aMonth, lDomTarget) then
-      lDomTarget := 0;
-  end;
+    lDomDays := FDayOfTheMonth.DaysInSpecialField(aYear, aMonth);
   if lDowSpecial then
-  begin
-    if not FDayOfTheWeek.TryGetDowSpecialDay(aYear, aMonth, lDowTarget) then
-      lDowTarget := 0;
-  end;
+    lDowDays := FDayOfTheWeek.DaysInSpecialField(aYear, aMonth);
   lFirstDow := DayOfTheWeek(EncodeDate(aYear, aMonth, 1)) mod 7;
   for d := aMaxDay downto 1 do
   begin
     if lDomSpecial then
-      lDomMatch := d = lDomTarget
+      lDomMatch := d in lDomDays
     else
       lDomMatch := FDayOfTheMonth.NextVal(d) = d;
     lDow := (lFirstDow + d - 1) mod 7;
     if lDowSpecial then
-      lDowMatch := d = lDowTarget
+      lDowMatch := d in lDowDays
     else
       lDowMatch := FDayOfTheWeek.NextVal(lDow) = lDow;
     if (lUseAnd and lDomMatch and lDowMatch) or (not lUseAnd and (lDomMatch or lDowMatch)) then
@@ -1379,6 +1412,61 @@ begin
   SetLength(aDates, Result);
 end;
 
+function TCronSchedulePlan.UsesDayOr: Boolean;
+begin
+  Result := (fDayMatchMode = dmOr) and not FDayOfTheMonth.Fullrange and not FDayOfTheWeek.Fullrange;
+end;
+
+function TCronSchedulePlan.DescribeTimeText: string;
+var
+  lHour, lMinute, lSecond: Word;
+
+  function TimeFieldValues(const aPart: TCronPart): string;
+  var
+    lPartValues: TWordArray;
+  begin
+    if aPart.GetValues(lPartValues) then
+      Result := JoinValues(lPartValues, aPart.fPartKind)
+    else
+      Result := cDescribeAnyValue;
+  end;
+
+begin
+  if Hour.TryGetSingleValue(lHour) and Minute.TryGetSingleValue(lMinute) and
+    Second.TryGetSingleValue(lSecond) then
+    Exit(FormatTime(lHour, lMinute, lSecond, (lSecond <> 0) or (fDialect = cdQuartzSecondsFirst)));
+  Result := Format(cDescribeTimeFields, [TimeFieldValues(Hour), TimeFieldValues(Minute), TimeFieldValues(Second)]);
+end;
+
+function TCronSchedulePlan.DescribeComposed: string;
+var
+  lTime, lScope: string;
+  lValues: TWordArray;
+  lDom, lDow: Boolean;
+begin
+  lTime := DescribeTimeText;
+  lScope := '';
+  if Month.GetValues(lValues) then
+    lScope := Format(cDescribeIn, [JoinValues(lValues, ckMonth)]);
+  if Year.GetValues(lValues) then
+    lScope := lScope + Format(cDescribeIn, [JoinValues(lValues, ckYear)]);
+
+  lDom := not Day_of_the_Month.Fullrange;
+  lDow := not Day_of_the_Week.Fullrange;
+  if lDom and lDow then
+  begin
+    if UsesDayOr then
+      Result := Format(cDescribeComposedOr,
+        [lTime, lScope, Day_of_the_Month.DescribeDays(False), Day_of_the_Week.DescribeDays(False)])
+    else
+      Result := Format(cDescribeComposedAnd,
+        [lTime, lScope, Day_of_the_Month.DescribeDays(False), Day_of_the_Week.DescribeDays(True)]);
+  end else if lDom then
+    Result := Format(cDescribeComposedDays, [lTime, lScope, Day_of_the_Month.DescribeDays(False)])
+  else
+    Result := Format(cDescribeComposedDays, [lTime, lScope, Day_of_the_Week.DescribeDays(False)]);
+end;
+
 function TCronSchedulePlan.Describe: string;
 var
   lHour: Word;
@@ -1463,6 +1551,10 @@ begin
   if (lTime <> '') and (Day_of_the_Month.IsAny) and (Month.IsAny) and (Day_of_the_Week.IsAny) and (Year.IsAny) then
     Exit('Every day at ' + lTime + lYearSuffix);
 
+  if Day_of_the_Month.HasModifierList or Day_of_the_Week.HasModifierList or
+    Day_of_the_Week.fHasBareDow then
+    Exit(DescribeComposed);
+
   if (lTime <> '') and (Day_of_the_Month.IsAny) and (Month.IsAny) and (Year.IsAny) and
     (not Day_of_the_Week.IsAny) and (not Day_of_the_Week.HasSpecialTokens) then
   begin
@@ -1493,19 +1585,13 @@ end;
 
 function TCronSchedulePlan.PushDomDow(var NextDate: TDateTime): boolean;
 var
-  lMode: TmaxCronDayMatchMode;
   lDomOk: Boolean;
   lDowOk: Boolean;
   lDomCandidate: TDateTime;
   lDowCandidate: TDateTime;
 begin
-
-  lMode := fDayMatchMode;
-  if lMode = TmaxCronDayMatchMode.dmDefault then
-    lMode := TmaxCronDayMatchMode.dmAnd;
-
   // If either part is full range, "OR" reduces to the other constraint.
-  if (lMode = TmaxCronDayMatchMode.dmAnd) or FDayOfTheMonth.Fullrange or FDayOfTheWeek.Fullrange then
+  if not UsesDayOr then
   begin
     Result := FDayOfTheMonth.PushDayOfMonth(NextDate);
     if Result then
@@ -1557,45 +1643,34 @@ end;
 
 function TCronSchedulePlan.DomMatchesDate(const aDate: TDateTime): Boolean;
 var
-  lDay: Word;
-  lYear: Word;
-  lMonth: Word;
-  lTarget: Word;
+  lDay, lYear, lMonth: Word;
 begin
   if FDayOfTheMonth.Fullrange then
     Exit(True);
-  if FDayOfTheMonth.fDomModifier <> TCronDomModifier.cdmNone then
+  if FDayOfTheMonth.HasSpecial then
   begin
     DecodeDate(aDate, lYear, lMonth, lDay);
-    if not FDayOfTheMonth.TryGetDomSpecialDay(lYear, lMonth, lTarget) then
-      Exit(False);
-    Exit(lTarget = lDay);
+    Exit(lDay in FDayOfTheMonth.DaysInSpecialField(lYear, lMonth));
   end;
 
   lDay := DayOf(aDate);
-  Result := (FDayOfTheMonth.NextVal(lDay) = lDay);
+  Result := FDayOfTheMonth.NextVal(lDay) = lDay;
 end;
 
 function TCronSchedulePlan.DowMatchesDate(const aDate: TDateTime): Boolean;
 var
-  lDow: Word;
-  lYear: Word;
-  lMonth: Word;
-  lDay: Word;
-  lTarget: Word;
+  lDow, lYear, lMonth, lDay: Word;
 begin
   if FDayOfTheWeek.Fullrange then
     Exit(True);
-  if FDayOfTheWeek.fDowModifier <> TCronDowModifier.cdwNone then
+  if FDayOfTheWeek.HasSpecial then
   begin
     DecodeDate(aDate, lYear, lMonth, lDay);
-    if not FDayOfTheWeek.TryGetDowSpecialDay(lYear, lMonth, lTarget) then
-      Exit(False);
-    Exit(lTarget = lDay);
+    Exit(lDay in FDayOfTheWeek.DaysInSpecialField(lYear, lMonth));
   end;
 
   lDow := DayOfTheWeek(aDate) mod 7;
-  Result := (FDayOfTheWeek.NextVal(lDow) = lDow);
+  Result := FDayOfTheWeek.NextVal(lDow) = lDow;
 end;
 
 procedure TCronSchedulePlan.Parse(const CronPlan: string);
@@ -1728,11 +1803,9 @@ begin
   fRange := NIL;
   fNeedsParse := True;
   fNoSpec := False;
-  fDomModifier := TCronDomModifier.cdmNone;
-  fDomValue := 0;
-  fDowModifier := TCronDowModifier.cdwNone;
-  fDowValue := 0;
-  fDowNth := 0;
+  fDomItems := nil;
+  fDowItems := nil;
+  fHasBareDow := False;
 end;
 
 constructor TCronPart.Create;
@@ -1826,7 +1899,7 @@ end;
 
 function TCronPart.HasSpecial: Boolean;
 begin
-  Result := (fDomModifier <> TCronDomModifier.cdmNone) or (fDowModifier <> TCronDowModifier.cdwNone);
+  Result := (Length(fDomItems) <> 0) or (Length(fDowItems) <> 0);
 end;
 
 function TCronPart.NormalizeDowValue(const aValue: Integer): Integer;
@@ -1964,7 +2037,36 @@ begin
   Result := True;
 end;
 
-function TCronPart.TryParseSpecialToken(const aToken: string): Boolean;
+procedure TCronPart.AddDomItem(const aModifier: TCronDomModifier; const aValue: Word);
+var
+  lItem: TDomItem;
+  i: Integer;
+begin
+  for lItem in fDomItems do
+    if (lItem.fModifier = aModifier) and (lItem.fValue = aValue) then
+      Exit;
+  i := Length(fDomItems);
+  SetLength(fDomItems, i + 1);
+  fDomItems[i].fModifier := aModifier;
+  fDomItems[i].fValue := aValue;
+end;
+
+procedure TCronPart.AddDowItem(const aModifier: TCronDowModifier; const aValue, aNth: Word);
+var
+  lItem: TDowItem;
+  i: Integer;
+begin
+  for lItem in fDowItems do
+    if (lItem.fModifier = aModifier) and (lItem.fValue = aValue) and (lItem.fNth = aNth) then
+      Exit;
+  i := Length(fDowItems);
+  SetLength(fDowItems, i + 1);
+  fDowItems[i].fModifier := aModifier;
+  fDowItems[i].fValue := aValue;
+  fDowItems[i].fNth := aNth;
+end;
+
+function TCronPart.TryParseSpecialToken(const aToken: string; const aIsList: Boolean): Boolean;
 var
   s: string;
 begin
@@ -1977,6 +2079,8 @@ begin
 
   if s = '?' then
   begin
+    if aIsList then
+      raise Exception.Create('Invalid cron token');
     fNoSpec := True;
     fFullrange := True;
     fRange := NIL;
@@ -2003,18 +2107,16 @@ begin
     raise Exception.Create('Invalid cron token');
   if s = 'L' then
   begin
-    fDomModifier := TCronDomModifier.cdmLastDay;
+    AddDomItem(TCronDomModifier.cdmLastDay, 0);
     Exit(True);
   end;
   if s = 'LW' then
   begin
-    fDomModifier := TCronDomModifier.cdmLastWeekday;
+    AddDomItem(TCronDomModifier.cdmLastWeekday, 0);
     Exit(True);
   end;
   if (Copy(s, 1, 3) = 'LW-') or (Copy(s, 1, 2) = 'L-') then
   begin
-    if Pos(',', FData) > 0 then
-      raise Exception.Create('Invalid cron token');
     if Copy(s, 1, 3) = 'LW-' then
     begin
       lOffset := Copy(s, 4, MaxInt);
@@ -2038,8 +2140,7 @@ begin
     lNum := CronStrToIntDef(lOffset, MaxInt);
     if lNum > cCronMaxLastDayOffset then
       raise Exception.Create('Cron value out of range');
-    fDomModifier := lModifier;
-    fDomValue := lNum;
+    AddDomItem(lModifier, lNum);
     Exit(True);
   end;
   if Pos('-', s) > 0 then
@@ -2049,8 +2150,7 @@ begin
     lNum := CronStrToIntDef(Copy(s, 1, Length(s) - 1), -1);
     if (lNum < FValidFrom) or (lNum > FValidTo) then
       raise Exception.Create('Cron value out of range');
-    fDomModifier := TCronDomModifier.cdmNearestWeekday;
-    fDomValue := lNum;
+    AddDomItem(TCronDomModifier.cdmNearestWeekday, lNum);
     Exit(True);
   end;
   raise Exception.Create('Invalid cron token');
@@ -2089,9 +2189,7 @@ begin
     lNth := CronStrToIntDef(lRight, 0);
     if (lNth < 1) or (lNth > 5) then
       raise Exception.Create('Invalid cron token');
-    fDowModifier := TCronDowModifier.cdwNthWeekday;
-    fDowValue := lNum;
-    fDowNth := lNth;
+    AddDowItem(TCronDowModifier.cdwNthWeekday, lNum, lNth);
     Exit(True);
   end;
 
@@ -2104,13 +2202,16 @@ begin
     lNum := NormalizeDowValue(lNum);
     if (lNum < FValidFrom) or (lNum > FValidTo) then
       raise Exception.Create('Cron value out of range');
-    fDowModifier := TCronDowModifier.cdwLastWeekday;
-    fDowValue := lNum;
+    AddDowItem(TCronDowModifier.cdwLastWeekday, lNum, 0);
     Exit(True);
   end;
 
   if s = 'L' then
-    raise Exception.Create('Invalid cron token');
+  begin
+    Add2Range(6); // Internal weekday numbering uses 6 for Saturday in every dialect.
+    fHasBareDow := True;
+    Exit(True);
+  end;
 end;
 
 function TCronPart.GetLastDayOfMonth(const aYear, aMonth: Word): Word;
@@ -2210,42 +2311,105 @@ begin
   Result := aDay >= 1;
 end;
 
-function TCronPart.TryGetDomSpecialDay(const aYear, aMonth: Word; out aDay: Word): Boolean;
+function TCronPart.TryGetDomSpecialDay(const aYear, aMonth: Word;
+  const aItem: TDomItem; out aDay: Word): Boolean;
 var
   lLast: Word;
 begin
   Result := False;
-  case fDomModifier of
+  case aItem.fModifier of
     TCronDomModifier.cdmLastDay, TCronDomModifier.cdmLastDayNearestWeekday:
       begin
         lLast := GetLastDayOfMonth(aYear, aMonth);
-        if fDomValue >= lLast then Exit;
-        if fDomModifier = TCronDomModifier.cdmLastDay then
+        if aItem.fValue >= lLast then Exit;
+        if aItem.fModifier = TCronDomModifier.cdmLastDay then
         begin
-          aDay := lLast - fDomValue;
+          aDay := lLast - aItem.fValue;
           Result := True;
         end else
-          Result := GetNearestWeekdayTo(aYear, aMonth, lLast - fDomValue, aDay);
+          Result := GetNearestWeekdayTo(aYear, aMonth, lLast - aItem.fValue, aDay);
       end;
     TCronDomModifier.cdmLastWeekday:
-      Result := GetLastWeekdayOffsetOfMonth(aYear, aMonth, fDomValue, aDay);
+      Result := GetLastWeekdayOffsetOfMonth(aYear, aMonth, aItem.fValue, aDay);
     TCronDomModifier.cdmNearestWeekday:
-      Result := GetNearestWeekdayTo(aYear, aMonth, fDomValue, aDay);
+      Result := GetNearestWeekdayTo(aYear, aMonth, aItem.fValue, aDay);
   else
     Result := False;
   end;
 end;
 
-function TCronPart.TryGetDowSpecialDay(const aYear, aMonth: Word; out aDay: Word): Boolean;
+function TCronPart.TryGetDowSpecialDay(const aYear, aMonth: Word;
+  const aItem: TDowItem; out aDay: Word): Boolean;
 begin
-  case fDowModifier of
+  case aItem.fModifier of
     TCronDowModifier.cdwLastWeekday:
-      Result := GetLastDowOfMonth(aYear, aMonth, fDowValue, aDay);
+      Result := GetLastDowOfMonth(aYear, aMonth, aItem.fValue, aDay);
     TCronDowModifier.cdwNthWeekday:
-      Result := GetNthWeekdayOfMonth(aYear, aMonth, fDowValue, fDowNth, aDay);
+      Result := GetNthWeekdayOfMonth(aYear, aMonth, aItem.fValue, aItem.fNth, aDay);
   else
     Result := False;
   end;
+end;
+
+function TCronPart.DaysInSpecialField(const aYear, aMonth: Word): TMonthDays;
+var
+  lDom: TDomItem;
+  lDow: TDowItem;
+  lDay, lLast, lFirstDow: Word;
+  i: Integer;
+begin
+  Result := [];
+  if fPartKind = ckDayOfTheMonth then
+  begin
+    for lDom in fDomItems do
+      if TryGetDomSpecialDay(aYear, aMonth, lDom, lDay) then
+        Include(Result, lDay);
+    if FCount > 0 then
+    begin
+      lLast := GetLastDayOfMonth(aYear, aMonth);
+      for i := 0 to FCount - 1 do
+        if fRange[i] <= lLast then
+          Include(Result, fRange[i]);
+    end;
+  end else begin
+    for lDow in fDowItems do
+      if TryGetDowSpecialDay(aYear, aMonth, lDow, lDay) then
+        Include(Result, lDay);
+    if FCount > 0 then
+    begin
+      lLast := GetLastDayOfMonth(aYear, aMonth);
+      lFirstDow := DayOfTheWeek(EncodeDate(aYear, aMonth, 1)) mod 7;
+      for i := 0 to FCount - 1 do
+      begin
+        lDay := 1 + (7 + fRange[i] - lFirstDow) mod 7;
+        while lDay <= lLast do
+        begin
+          Include(Result, lDay);
+          Inc(lDay, 7);
+        end;
+      end;
+    end;
+  end;
+end;
+
+function TCronPart.PushSpecialDay(var aDate: TDateTime): Boolean;
+var
+  lYear, lMonth, lDay: Word;
+  lDays: TMonthDays;
+  d: Integer;
+begin
+  DecodeDate(aDate, lYear, lMonth, lDay);
+  lDays := DaysInSpecialField(lYear, lMonth);
+  for d := lDay to 31 do
+    if d in lDays then
+    begin
+      if d = lDay then
+        Exit(True);
+      aDate := EncodeDate(lYear, lMonth, d);
+      Exit(fPartKind = ckDayOfTheMonth);
+    end;
+  aDate := IncMonth(EncodeDate(lYear, lMonth, 1));
+  Result := False;
 end;
 
 function TCronPart.GetFullrange: boolean;
@@ -2372,26 +2536,100 @@ begin
   Result := True;
 end;
 
-function TCronPart.DescribeDomSpecial: string;
+function TCronPart.DescribeDomItem(const aItem: TDomItem; const aInList: Boolean): string;
 begin
-  case fDomModifier of
+  case aItem.fModifier of
     TCronDomModifier.cdmLastDay:
-      if fDomValue = 0 then Result := 'the last day'
-      else if fDomValue = 1 then Result := 'the last day minus 1 day'
-      else Result := Format(cDescribeLastDayMinusDays, [fDomValue]);
+      if aItem.fValue = 0 then Result := 'the last day'
+      else if aItem.fValue = 1 then Result := 'the last day minus 1 day'
+      else Result := Format(cDescribeLastDayMinusDays, [aItem.fValue]);
     TCronDomModifier.cdmLastWeekday:
-      if fDomValue = 0 then Result := 'the last weekday'
-      else if fDomValue = 1 then Result := 'the last weekday minus 1 weekday'
-      else Result := Format(cDescribeLastWeekdayMinusWeekdays, [fDomValue]);
+      if aItem.fValue = 0 then Result := 'the last weekday'
+      else if aItem.fValue = 1 then Result := 'the last weekday minus 1 weekday'
+      else Result := Format(cDescribeLastWeekdayMinusWeekdays, [aItem.fValue]);
     TCronDomModifier.cdmLastDayNearestWeekday:
-      if fDomValue = 0 then Result := 'the nearest weekday to the last day'
-      else if fDomValue = 1 then Result := 'the nearest weekday to the last day minus 1 day'
-      else Result := Format(cDescribeLastDayNearestMinusDays, [fDomValue]);
+      if aItem.fValue = 0 then Result := 'the nearest weekday to the last day'
+      else if aItem.fValue = 1 then Result := 'the nearest weekday to the last day minus 1 day'
+      else Result := Format(cDescribeLastDayNearestMinusDays, [aItem.fValue]);
     TCronDomModifier.cdmNearestWeekday:
-      Result := Format('the nearest weekday to %d', [fDomValue]);
+      if aInList then
+        Result := Format(cDescribeNearestDay, [aItem.fValue])
+      else
+        Result := Format('the nearest weekday to %d', [aItem.fValue]);
   else
     Result := '';
   end;
+end;
+
+function TCronPart.DescribeDomSpecial: string;
+begin
+  if Length(fDomItems) = 0 then
+    Exit('');
+  Result := DescribeDomItem(fDomItems[0], False);
+end;
+
+function TCronPart.HasModifierList: Boolean;
+begin
+  Result := HasSpecial and (Pos(',', FData) > 0);
+end;
+
+function TCronPart.DescribeDays(const aAsCondition: Boolean): string;
+var
+  lDom: TDomItem;
+  lDow: TDowItem;
+  lText, lWeekdayFormat, lMonthRelativeFormat, lJoiner: string;
+  lValues: TArray<string>;
+  i, lCount: Integer;
+
+  procedure Add(const aText: string);
+  begin
+    lValues[lCount] := aText;
+    Inc(lCount);
+  end;
+
+begin
+  Result := '';
+  if IsAny then
+    Exit;
+
+  lJoiner := cDescribeListAnd;
+  if aAsCondition then
+    lJoiner := cDescribeListOr;
+  SetLength(lValues, FCount + Length(fDomItems) + Length(fDowItems));
+  lCount := 0;
+  if fPartKind = ckDayOfTheMonth then
+  begin
+    for i := 0 to FCount - 1 do
+      Add(Format(cDescribeDay, [fRange[i]]));
+    for lDom in fDomItems do
+      Add(DescribeDomItem(lDom, True));
+  end else begin
+    if aAsCondition then
+    begin
+      lWeekdayFormat := cDescribeConditionWeekday;
+      lMonthRelativeFormat := cDescribeConditionMonthRelativeDay;
+    end else begin
+      lWeekdayFormat := cDescribeWeeklyDay;
+      lMonthRelativeFormat := cDescribeMonthRelativeDay;
+    end;
+    for i := 0 to FCount - 1 do
+      Add(Format(lWeekdayFormat, [FormatDowName(fRange[i])]));
+    for lDow in fDowItems do
+    begin
+      if lDow.fModifier = TCronDowModifier.cdwLastWeekday then
+        lText := Format(cDescribeLastNamedWeekday, [FormatDowName(lDow.fValue)])
+      else
+        lText := Format(cDescribeOrdinalWeekday, [cDescribeOrdinals[lDow.fNth], FormatDowName(lDow.fValue)]);
+      Add(Format(lMonthRelativeFormat, [lText]));
+    end;
+  end;
+
+  Result := lValues[0];
+  for i := 1 to lCount - 1 do
+    if i = lCount - 1 then
+      Result := Result + lJoiner + lValues[i]
+    else
+      Result := Result + cDescribeListComma + lValues[i];
 end;
 
 procedure TCronPart.Parse;
@@ -2399,7 +2637,7 @@ var
   x: integer;
   l: TArray<string>;
   lToken: string;
-  lHasSpecial: Boolean;
+  lIsList: Boolean;
 begin
   Clear;
 
@@ -2423,40 +2661,24 @@ begin
       raise Exception.Create('Invalid cron token');
 
     l := CronSplitChar(FData, ',');
-    begin
-      if Length(l) > 1 then
-        for x := 0 to Length(l) - 1 do
-          if Trim(l[x]) = '*' then
-            raise Exception.Create('Invalid cron token');
-      lHasSpecial := False;
-      for x := 0 to Length(l) - 1 do
-      begin
-        lToken := Trim(l[x]);
-        if lToken = '' then
+    lIsList := Length(l) > 1;
+    if lIsList then
+      for x := 0 to High(l) do
+        if Trim(l[x]) = '*' then
           raise Exception.Create('Invalid cron token');
-        if TryParseSpecialToken(lToken) then
-        begin
-          if (Length(l) > 1) or lHasSpecial then
-            raise Exception.Create('Invalid cron token');
-          lHasSpecial := True;
-        end;
-      end;
 
-      if lHasSpecial then
-        Exit;
-
-      for x := 0 to Length(l) - 1 do
-      begin
-        if l[x] = '*' then
-        begin
-          fFullrange := True;
-          fRange := NIL;
-          FCount := 0;
-        end
-        else
-          ParsePart(l[x]);
-      end;
+    for x := 0 to High(l) do
+    begin
+      lToken := Trim(l[x]);
+      if lToken = '' then
+        raise Exception.Create('Invalid cron token');
+      if TryParseSpecialToken(lToken, lIsList) then
+        l[x] := '';
     end;
+
+    for lToken in l do
+      if lToken <> '' then
+        ParsePart(lToken);
   end;
 end;
 
@@ -2567,36 +2789,13 @@ end;
 function TCronPart.PushDayOfMonth(var NextDate: TDateTime): boolean;
 var
   dc, v, i: word;
-  lYear, lMonth, lDay: Word;
-  lTarget: Word;
 begin
   Result := True;
   if fNoSpec then
     Exit(True);
 
-  if fDomModifier <> TCronDomModifier.cdmNone then
-  begin
-    DecodeDate(NextDate, lYear, lMonth, lDay);
-    if not TryGetDomSpecialDay(lYear, lMonth, lTarget) then
-    begin
-      NextDate := EncodeDateTime(lYear, lMonth, 1, 0, 0, 0, 0);
-      NextDate := IncMonth(NextDate);
-      Result := False;
-      Exit;
-    end;
-
-    if lTarget < lDay then
-    begin
-      NextDate := EncodeDateTime(lYear, lMonth, 1, 0, 0, 0, 0);
-      NextDate := IncMonth(NextDate);
-      Result := False;
-      Exit;
-    end;
-
-    if lTarget > lDay then
-      NextDate := EncodeDateTime(lYear, lMonth, lTarget, 0, 0, 0, 0);
-    Exit;
-  end;
+  if HasSpecial then
+    Exit(PushSpecialDay(NextDate));
 
   if not Fullrange then
   begin
@@ -2626,42 +2825,14 @@ end;
 function TCronPart.PushDayOfWeek(var NextDate: TDateTime): boolean;
 var
   v, i: word;
-  lYear, lMonth, lDay: Word;
-  lTarget: Word;
   lStamp: TTimeStamp;
 begin
   Result := True;
   if fNoSpec then
     Exit(True);
 
-  if fDowModifier <> TCronDowModifier.cdwNone then
-  begin
-    DecodeDate(NextDate, lYear, lMonth, lDay);
-    if not TryGetDowSpecialDay(lYear, lMonth, lTarget) then
-    begin
-      NextDate := EncodeDateTime(lYear, lMonth, 1, 0, 0, 0, 0);
-      NextDate := IncMonth(NextDate);
-      Result := False;
-      Exit;
-    end;
-
-    if lTarget < lDay then
-    begin
-      NextDate := EncodeDateTime(lYear, lMonth, 1, 0, 0, 0, 0);
-      NextDate := IncMonth(NextDate);
-      Result := False;
-      Exit;
-    end;
-
-    if lTarget > lDay then
-    begin
-      Result := False;
-      NextDate := EncodeDateTime(lYear, lMonth, lTarget, 0, 0, 0, 0);
-      Exit;
-    end;
-
-    Exit(True);
-  end;
+  if HasSpecial then
+    Exit(PushSpecialDay(NextDate));
 
   if not Fullrange then
   begin
