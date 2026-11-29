@@ -43,6 +43,9 @@ type
     procedure GeneratedModifierListDescriptions;
 
     [Test]
+    procedure LegacyDescriptionOmissions;
+
+    [Test]
     procedure ModifierListOracle;
 
     [Test]
@@ -283,7 +286,7 @@ begin
           'At ' + lTime + ' in Feb on day 15 and day 16' + lConnector + lDow);
         Check(lComplexPrefix + '5,LW-2 APR MON#5,L', 'At ' + lComplexTime +
           ' in Apr on day 5 and the last weekday minus 2 weekdays' + lConnector + lComplexDow);
-        Check(lPrefix + '* FEB MON,SAT', 'Custom schedule');
+        Check(lPrefix + '* FEB MON,SAT', 'At ' + lTime + ' in Feb on every Mon and every Sat');
       end;
     finally
       lPlan.Free;
@@ -291,6 +294,230 @@ begin
   end;
   Assert.AreEqual('', lFailures);
 end;
+
+// Decode the English time clause independently of the formatter, then compare
+// its value sets with the fields selected by the parsed plan.
+procedure CheckDescribedTime(const aPlan: TCronSchedulePlan; const aText, aExpr: string);
+type
+  TValues = set of 0..59;
+var
+  lHours, lMinutes, lSeconds, lCadence: TValues;
+  lClause, lToken, lUnit: string;
+  lStart, lStep, lLast, i: Integer;
+  lSecondSuffix: Boolean;
+
+  function TakeBefore(var s: string; const aDelimiter: string): string;
+  var
+    p: Integer;
+  begin
+    p := Pos(aDelimiter, s);
+    if p = 0 then
+    begin
+      Result := s;
+      s := '';
+    end else begin
+      Result := Copy(s, 1, p - 1);
+      Delete(s, 1, p - 1 + Length(aDelimiter));
+    end;
+  end;
+
+  function Number(const s: string; const aMax: Integer): Integer;
+  begin
+    Result := StrToIntDef(s, -1);
+    Assert.IsTrue((Result >= 0) and (Result <= aMax), aExpr + ' invalid time in ' + aText);
+  end;
+
+  function Values(const s: string; const aMax: Integer): TValues;
+  var
+    lValue: string;
+  begin
+    if s = 'any' then
+      Exit([0..aMax]);
+    Result := [];
+    for lValue in s.Split([',']) do
+      Include(Result, Number(lValue, aMax));
+  end;
+
+  function SelectedValues(const aPart: TCronPart; const aMax: Integer): TValues;
+  var
+    lValues: TWordArray;
+    lValue: Word;
+  begin
+    if aPart.IsAny then
+      Exit([0..aMax]);
+    Assert.IsTrue(aPart.GetValues(lValues), aExpr + ' missing time field');
+    Result := [];
+    for lValue in lValues do
+      Include(Result, lValue);
+  end;
+
+  procedure CheckField(const aPart: TCronPart; const aClaim: TValues; const aMax: Integer;
+    const aName: string);
+  var
+    lExpected: TValues;
+    lValue: Word;
+  begin
+    lExpected := SelectedValues(aPart, aMax);
+    for lValue := 0 to aMax do
+      if (lValue in aClaim) <> (lValue in lExpected) then
+        Assert.Fail(Format('%s: "%s" claims %s=%d is %s; selected=%s',
+          [aExpr, aText, aName, lValue, BoolToStr(lValue in aClaim, True), BoolToStr(lValue in lExpected, True)]));
+  end;
+
+  procedure CheckClockList(const aClause: string);
+  var
+    lClaimed: array[0..23, 0..59] of TValues;
+    lParts, lTimes: TArray<string>;
+    lTime, lList: string;
+    h, m, s, lCount: Integer;
+    lSelectedHours, lSelectedMinutes, lSelectedSeconds: TValues;
+  begin
+    FillChar(lClaimed, SizeOf(lClaimed), 0);
+    lList := StringReplace(aClause, ' and ', ', ', [rfReplaceAll]);
+    lTimes := lList.Split([',']);
+    for lTime in lTimes do
+    begin
+      lParts := Trim(lTime).Split([':']);
+      Assert.IsTrue((Length(lParts) = 2) or (Length(lParts) = 3), aText);
+      h := Number(lParts[0], 23);
+      m := Number(lParts[1], 59);
+      s := 0;
+      if Length(lParts) = 3 then
+        s := Number(lParts[2], 59)
+      else
+        Assert.IsTrue(aPlan.Dialect <> cdQuartzSecondsFirst, aExpr + ' missing seconds: ' + aText);
+      Include(lClaimed[h, m], s);
+    end;
+
+    lSelectedHours := SelectedValues(aPlan.Hour, 23);
+    lSelectedMinutes := SelectedValues(aPlan.Minute, 59);
+    lSelectedSeconds := SelectedValues(aPlan.Second, 59);
+    lCount := 0;
+    for h in lSelectedHours do
+      for m in lSelectedMinutes do
+        for s in lSelectedSeconds do
+        begin
+          if not (s in lClaimed[h, m]) then
+            Assert.Fail(Format('%s: "%s" omits selected clock %.2d:%.2d:%.2d', [aExpr, aText, h, m, s]));
+          Inc(lCount);
+        end;
+    Assert.IsTrue(lCount = Length(lTimes), aExpr + ' extra or repeated clock in ' + aText);
+  end;
+
+begin
+  lHours := [];
+  lMinutes := [];
+  lSeconds := [];
+  if aText.StartsWith('At ') then
+  begin
+    lClause := Copy(aText, 4, MaxInt);
+    // Scope and day clauses follow the complete time slot.
+    i := Pos(' every day', lClause);
+    if i > 0 then SetLength(lClause, i - 1);
+    i := Pos(' in ', lClause);
+    if i > 0 then SetLength(lClause, i - 1);
+    i := Pos(' on ', lClause);
+    if i > 0 then SetLength(lClause, i - 1);
+  end else if aText.StartsWith('Every ') and (Pos(' at ', aText) > 0) and
+    (Pos(' at second ', aText) = 0) and (Pos(' starting at ', aText) = 0) then
+    lClause := Copy(aText, Pos(' at ', aText) + 4, MaxInt)
+  else
+    lClause := aText;
+
+  if lClause.StartsWith('Every ') then
+  begin
+    Delete(lClause, 1, Length('Every '));
+    lSecondSuffix := lClause.EndsWith(' at second 00');
+    if lSecondSuffix then
+      SetLength(lClause, Length(lClause) - Length(' at second 00'));
+    lToken := TakeBefore(lClause, ' ');
+    lStep := StrToIntDef(lToken, 0);
+    if lStep > 0 then
+      lUnit := TakeBefore(lClause, ' ')
+    else begin
+      lStep := 1;
+      lUnit := lToken;
+    end;
+    lLast := 59;
+    if (lUnit = 'hour') or (lUnit = 'hours') then
+      lLast := 23;
+    lStart := 0;
+    if lClause <> '' then
+    begin
+      if lUnit = 'seconds' then lToken := 'starting at '
+      else if lUnit = 'minutes' then lToken := 'starting at minute '
+      else lToken := 'starting at hour ';
+      Assert.IsTrue(lClause.StartsWith(lToken), aText);
+      lStart := Number(Copy(lClause, Length(lToken) + 1, MaxInt), lLast);
+    end;
+    lCadence := [];
+    i := lStart;
+    while i <= lLast do
+    begin
+      Include(lCadence, i);
+      Inc(i, lStep);
+    end;
+    lHours := [0..23];
+    lMinutes := [0..59];
+    lSeconds := [0];
+    if (lUnit = 'second') or (lUnit = 'seconds') then
+      lSeconds := lCadence
+    else begin
+      Assert.IsTrue((aPlan.Dialect <> cdQuartzSecondsFirst) or lSecondSuffix, aExpr + ' missing seconds: ' + aText);
+      if (lUnit = 'minute') or (lUnit = 'minutes') then
+        lMinutes := lCadence
+      else begin
+        Assert.IsTrue((lUnit = 'hour') or (lUnit = 'hours'), aText);
+        lHours := lCadence;
+        lMinutes := [0];
+      end;
+    end;
+  end else if lClause.StartsWith('hours ') then
+  begin
+    Delete(lClause, 1, Length('hours '));
+    Assert.IsTrue(Pos(', minutes ', lClause) > 0, aText);
+    lHours := Values(TakeBefore(lClause, ', minutes '), 23);
+    lMinutes := Values(TakeBefore(lClause, ', seconds '), 59);
+    if lClause <> '' then
+      lSeconds := Values(lClause, 59)
+    else begin
+      Assert.IsTrue(aPlan.Dialect <> cdQuartzSecondsFirst, aExpr + ' missing seconds: ' + aText);
+      lSeconds := [0];
+    end;
+  end else begin
+    CheckClockList(lClause);
+    Exit;
+  end;
+  CheckField(aPlan.Hour, lHours, 23, 'hour');
+  CheckField(aPlan.Minute, lMinutes, 59, 'minute');
+  CheckField(aPlan.Second, lSeconds, 59, 'second');
+end;
+
+procedure CheckGeneratedTimeFields(const aPlan: TCronSchedulePlan);
+const
+  cHours: array[0..7] of string = ('*', '0', '8', '8-10', '8-14/2', '6,19', '3/5', '21-23');
+  cMinutes: array[0..8] of string = ('*', '0', '7', '55-59', '50-54/2', '12,47', '*/5', '3/5', '1-7/2');
+  cSeconds: array[0..7] of string = ('0', '*', '7', '55-59', '20-24/2', '0,5', '*/5', '3/5');
+var
+  lHour, lMinute, lSecond, lExpr: string;
+begin
+  for lHour in cHours do
+    for lMinute in cMinutes do
+      for lSecond in cSeconds do
+      begin
+        if (aPlan.Dialect = cdStandard) and (lSecond <> '0') then
+          Continue;
+        lExpr := lMinute + ' ' + lHour + ' * * *';
+        case aPlan.Dialect of
+          cdStandard: ;
+          cdMaxCron: lExpr := lExpr + ' * ' + lSecond;
+          cdQuartzSecondsFirst: lExpr := lSecond + ' ' + lExpr;
+        end;
+        aPlan.Parse(lExpr);
+        CheckDescribedTime(aPlan, aPlan.Describe, lExpr);
+      end;
+end;
+
 
 procedure TTestScheduleNext.GeneratedModifierListDescriptions;
 const
@@ -320,7 +547,7 @@ var
   lExpr, lPrefix, lTimeText, lScope, lText, lFailures: string;
   lTexts: array[TMaxCronDayMatchMode] of string;
   lMonth, lDom, lDow, lTime, lYear, lMinute, lSecond, lRow, lFailureCount: Integer;
-  lBothDays, lBaseRejected: Boolean;
+  lBothDays, lBaseRejected, lCheckDayModes: Boolean;
 
   procedure Expect(const aCondition: Boolean; const aProperty: string);
   begin
@@ -332,9 +559,9 @@ var
         [cDialects[lDialect], cModes[lMode], lExpr, aProperty, lText]);
   end;
 
-  procedure CheckComposition;
+  function ExpectedComposition(const aLegacyFallback: Boolean): string;
   var
-    lDayClause, lExpected: string;
+    lDayClause, lClock: string;
   begin
     if lBothDays then
     begin
@@ -345,7 +572,61 @@ var
     end else
       lDayClause := cDomClauses[lDom] + cDowClauses[lDow];
 
-    lExpected := 'At ' + lTimeText + lScope + ' on ' + lDayClause;
+    lClock := lTimeText;
+    if aLegacyFallback and (lTime <> 0) then
+    begin
+      if lDialect = cdQuartzSecondsFirst then
+        lClock := Format('08:10:%.2d, 08:40:%.2d, 10:10:%.2d and 10:40:%.2d',
+          [lSecond, lSecond, lSecond, lSecond])
+      else
+        lClock := '08:10, 08:40, 10:10 and 10:40';
+    end;
+    if (lDom = 0) and (lDow = 0) then
+      Result := 'At ' + lClock + ' every day' + lScope
+    else
+      Result := 'At ' + lClock + lScope + ' on ' + lDayClause;
+  end;
+
+  function ExpectedLegacyText: string;
+  begin
+    if (lTime <> 0) or (lYear <> 0) then
+      Exit('');
+    if (lDom = 0) and (lMonth = 0) and (lDow = 0) then
+      Exit('Every day at ' + lTimeText);
+    if (lDom = 0) and (lMonth = 0) and (lDow = 1) then
+      Exit('Every week on Mon,Thu at ' + lTimeText);
+    if (lDom = 1) and (lMonth = 0) and (lDow = 0) then
+      Exit('Every month on day 15 at ' + lTimeText);
+    if (lDom = 1) and (lMonth = 1) and (lDow = 0) then
+      Exit('Every year on Feb 15 at ' + lTimeText);
+    Result := '';
+  end;
+
+  procedure CheckAcceptedRow;
+  var
+    lOld, lExpected: string;
+    lNeedsChange: Boolean;
+  begin
+    // Column 5 holds the old text. A sixth column records an approved correction.
+    lOld := lColumns[4];
+    if lOld = 'Custom schedule' then
+    begin
+      lExpected := ExpectedComposition(True);
+      lNeedsChange := True;
+      lCheckDayModes := True;
+    end else begin
+      lExpected := ExpectedLegacyText;
+      Expect(lExpected <> '', 'no expected faithful legacy wording');
+      lNeedsChange := (lDialect = cdQuartzSecondsFirst) and (lSecond = 0) and
+        (lOld + ':00' = lExpected);
+      Expect(lNeedsChange or (lOld = lExpected), 'old text differs for a reason other than omitted Quartz seconds');
+    end;
+    Expect(lNeedsChange = (lColumns.Count = 6), 'fixture correction must match the old omission');
+    if lColumns.Count = 6 then
+    begin
+      Expect(lColumns[5] <> lOld, 'fixture correction must change the old text');
+      Expect(lColumns[5] = lExpected, 'fixture correction differs from expected wording');
+    end;
     Expect(lText = lExpected, 'expected "' + lExpected + '"');
   end;
 
@@ -367,6 +648,7 @@ var
     lRowMode: TMaxCronDayMatchMode;
   begin
     lBothDays := (lDom > 0) and (lDow > 0);
+    lCheckDayModes := False;
     lPlan.Parse(lExpr);
     for lRowMode := Low(TMaxCronDayMatchMode) to High(TMaxCronDayMatchMode) do
     begin
@@ -376,27 +658,30 @@ var
       Assert.IsTrue(lRow < lFixture.Count, 'Missing fixture row for ' + lExpr);
       lColumns.DelimitedText := lFixture[lRow];
       Inc(lRow);
-      Assert.AreEqual(5, lColumns.Count, lExpr);
+      Assert.IsTrue((lColumns.Count = 5) or (lColumns.Count = 6), lExpr);
       Assert.AreEqual(cDialects[lDialect], lColumns[0], lExpr);
       Assert.AreEqual(cModes[lMode], lColumns[1], lExpr);
       Assert.AreEqual(lExpr, lColumns[2], 'Fixture expression at line ' + IntToStr(lRow));
 
       lPlan.DayMatchMode := lMode;
       lText := lPlan.Describe;
+      CheckDescribedTime(lPlan, lText, lExpr);
       lTexts[lMode] := lText;
       if lMode = dmDefault then
         lBaseRejected := lColumns[3] = 'REJECTED';
       Assert.IsTrue(lBaseRejected = (lColumns[3] = 'REJECTED'), 'Base parse status differs by mode: ' + lExpr);
       if lColumns[3] = 'OK' then
-        Expect(lText = lColumns[4], 'base text differs from "' + lColumns[4] + '"')
+        CheckAcceptedRow
       else
       begin
         Assert.AreEqual('REJECTED', lColumns[3], lExpr);
+        Assert.AreEqual(5, lColumns.Count, lExpr);
         Assert.AreEqual('', lColumns[4], lExpr);
-        CheckComposition;
+        Expect(lText = ExpectedComposition(False), 'expected "' + ExpectedComposition(False) + '"');
+        lCheckDayModes := True;
       end;
     end;
-    if lBaseRejected then
+    if lCheckDayModes then
     begin
       Expect(lTexts[dmDefault] = lTexts[dmAnd], 'default and AND text differ');
       Expect((lTexts[dmAnd] <> lTexts[dmOr]) = lBothDays, 'AND/OR text distinction');
@@ -420,6 +705,7 @@ begin
       lPlan := TCronSchedulePlan.Create;
       try
         lPlan.Dialect := lDialect;
+        CheckGeneratedTimeFields(lPlan);
         for lMonth := Low(cMonths) to High(cMonths) do
           for lDom := Low(cDoms) to High(cDoms) do
             for lDow := Low(cDows) to High(cDows) do
@@ -471,6 +757,90 @@ begin
     lColumns.Free;
     lFixture.Free;
   end;
+end;
+
+procedure TTestScheduleNext.LegacyDescriptionOmissions;
+var
+  lPlan: TCronSchedulePlan;
+  lDialect: TMaxCronDialect;
+  lPrefix, lTime, lFailures, lText: string;
+
+  procedure Check(const aExpr, aExpected: string; const aMode: TMaxCronDayMatchMode = dmAnd);
+  begin
+    lPlan.DayMatchMode := aMode;
+    lPlan.Parse(aExpr);
+    lText := lPlan.Describe;
+    if lText <> aExpected then
+      lFailures := lFailures + sLineBreak + Format('Dialect %d mode %d, %s: expected "%s", got "%s"',
+        [Ord(lPlan.Dialect), Ord(aMode), aExpr, aExpected, lText]);
+  end;
+
+  procedure SetTime(const aMinute, aSecond: Integer);
+  begin
+    lPrefix := Format('%d 9 ', [aMinute]);
+    lTime := Format('09:%.2d', [aMinute]);
+    if lDialect = cdQuartzSecondsFirst then
+    begin
+      lPrefix := Format('%d ', [aSecond]) + lPrefix;
+      lTime := lTime + Format(':%.2d', [aSecond]);
+    end;
+  end;
+
+begin
+  lFailures := '';
+  for lDialect := Low(TMaxCronDialect) to High(TMaxCronDialect) do
+  begin
+    lPlan := TCronSchedulePlan.Create;
+    try
+      lPlan.Dialect := lDialect;
+      SetTime(20, 34);
+      Check(lPrefix + '11,23 * *', 'At ' + lTime + ' on day 11 and day 23');
+      SetTime(1, 17);
+      Check(lPrefix + '11,23 FEB,SEP MON,THU',
+        'At ' + lTime + ' in Feb,Sep on day 11 and day 23, but only when it is a Mon or a Thu');
+      SetTime(15, 0);
+      Check(lPrefix + '11,23 FEB,SEP MON#2',
+        'At ' + lTime + ' in Feb,Sep on day 11 and day 23, and also on the second Mon of each month', dmOr);
+      SetTime(48, 0);
+      Check(lPrefix + '11,23 * FRIL',
+        'At ' + lTime + ' on day 11 and day 23, but only when it is the last Fri of the month');
+
+      case lDialect of
+        cdStandard:
+          begin
+            Check('0 9 * * *', 'Every day at 09:00');
+            Check('*/5 * * * *', 'Every 5 minutes');
+            Check('0 8-10 * * *', 'At 08:00, 09:00 and 10:00 every day');
+            Check('12,47 6,19 * * *', 'At 06:12, 06:47, 19:12 and 19:47 every day');
+          end;
+        cdQuartzSecondsFirst:
+          begin
+            Check('0 0 9 * * *', 'Every day at 09:00:00');
+            Check('0 0 9 * * MON', 'Every week on Mon at 09:00:00');
+            Check('0 0 9 15 * *', 'Every month on day 15 at 09:00:00');
+            Check('0 0 9 15 FEB *', 'Every year on Feb 15 at 09:00:00');
+            Check('0 55-59 * * * *', 'At hours any, minutes 55,56,57,58,59, seconds 0 every day');
+            Check('0 50-54/2 * * * *', 'At hours any, minutes 50,52,54, seconds 0 every day');
+            Check('20-24/2 * * * * *', 'At hours any, minutes any, seconds 20,22,24 every day');
+            Check('0 0 8-10 * * *', 'At 08:00:00, 09:00:00 and 10:00:00 every day');
+            Check('0,5 0 1-3 * * *', 'At 01:00:00, 01:00:05, 02:00:00, 02:00:05, 03:00:00 and 03:00:05 every day');
+            Check('0 */5 * * * *', 'Every 5 minutes at second 00');
+            Check('0 0 */2 * * *', 'Every 2 hours at second 00');
+          end;
+        cdMaxCron:
+          begin
+            Check('10,40 8-10/2 * * * * 5,35', 'At hours 8,10, minutes 10,40, seconds 5,35 every day');
+            Check('0 9 * * *', 'Every day at 09:00');
+            Check('*/5 * * * *', 'Every 5 minutes');
+            Check('0 8-10 * * *', 'At 08:00, 09:00 and 10:00 every day');
+            Check('12,47 6,19 * * *', 'At 06:12, 06:47, 19:12 and 19:47 every day');
+          end;
+      end;
+    finally
+      lPlan.Free;
+    end;
+  end;
+  Assert.AreEqual('', lFailures);
 end;
 
 procedure TTestScheduleNext.ModifierListOracle;

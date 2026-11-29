@@ -509,10 +509,10 @@ end;
 
 procedure TTestCronParsing.Describe_SyntaxAdditions;
 begin
-  AssertDescription('0 22-2 * * *', 'Custom schedule');
+  AssertDescription('0 22-2 * * *', 'At 00:00, 01:00, 02:00, 22:00 and 23:00 every day');
   AssertDescription('30-0/30 * * * *', 'Every 30 minutes');
   AssertDescription('0 8 * * FRI-MON', 'Every week on Sun,Mon,Fri,Sat at 08:00');
-  AssertDescription('0 9 * NOV-FEB *', 'Custom schedule');
+  AssertDescription('0 9 * NOV-FEB *', 'At 09:00 every day in Jan,Feb,Nov,Dec');
   AssertDescription('0 8 * * 4-2/2', 'Every week on Mon,Thu,Sat at 08:00');
   AssertDescription('0 8 * * 1-7/4', 'Every week on Mon,Fri at 08:00');
   AssertDescription('0 10 L-2 * *', 'Every month on the last day minus 2 days at 10:00');

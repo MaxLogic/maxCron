@@ -764,7 +764,11 @@ validity windows are not applied.
 
 ### Human-readable descriptions
 
-We can generate a basic, deterministic description for logging or UI:
+Use `Describe` to generate a schedule description for logging or UI.
+It includes the time and any month, year, or day restrictions. Quartz
+descriptions show seconds even when they are zero. Bounded intervals name the
+selected values. Short combinations of explicit hours and minutes can read
+as clock times, such as "At 06:12, 06:47, 19:12 and 19:47 every day".
 
 ```delphi
 var

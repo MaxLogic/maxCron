@@ -165,6 +165,7 @@ type
     function PushSpecialDay(var aDate: TDateTime): Boolean;
     function DescribeDomItem(const aItem: TDomItem; const aInList: Boolean): string;
     function HasModifierList: Boolean;
+    function TryDescribeCadence(out aStart, aStep: Word): Boolean;
     function DescribeDays(const aAsCondition: Boolean): string;
 
     function PushYear(var NextDate: TDateTime): boolean;
@@ -231,8 +232,8 @@ type
     procedure SetYear(const Value: TCronPart);
     procedure SetDialect(const Value: TmaxCronDialect);
     function UsesDayOr: Boolean;
-    function DescribeTimeText: string;
-    function DescribeComposed: string;
+    function DescribeTimeText(const aPreserveFieldList: Boolean): string;
+    function DescribeComposed(const aPreserveFieldList: Boolean): string;
     function PushDomDow(var NextDate: TDateTime): boolean;
     procedure ApplyDialectToParts;
     function HasPossibleDayOfMonth: Boolean;
@@ -330,11 +331,17 @@ const
   cDescribeListOr = ' or ';
   cDescribeConditionWeekday = 'a %s';
   cDescribeConditionMonthRelativeDay = '%s of the month';
+  cDescribeComposedDaily = 'At %0:s every day%1:s';
   cDescribeComposedDays = 'At %0:s%1:s on %2:s';
   cDescribeComposedAnd = 'At %0:s%1:s on %2:s, but only when it is %3:s';
   cDescribeComposedOr = 'At %0:s%1:s on %2:s, and also on %3:s';
   cDescribeIn = ' in %s';
-  cDescribeTimeFields = 'hours %s, minutes %s, seconds %s';
+  cDescribeClockLists: array[2..6] of string = (
+    '%0:s and %1:s', '%0:s, %1:s and %2:s', '%0:s, %1:s, %2:s and %3:s',
+    '%0:s, %1:s, %2:s, %3:s and %4:s', '%0:s, %1:s, %2:s, %3:s, %4:s and %5:s');
+  cDescribeTimeFields = 'hours %0:s, minutes %1:s, seconds %2:s';
+  cDescribeTimeFieldsWithoutSeconds = 'hours %0:s, minutes %1:s';
+  cDescribeZeroSecondSuffix = ' at second 00';
   cDescribeAnyValue = 'any';
   cDescribeLastDayNearestMinusDays = 'the nearest weekday to the last day minus %d days';
 
@@ -1417,9 +1424,36 @@ begin
   Result := (fDayMatchMode = dmOr) and not FDayOfTheMonth.Fullrange and not FDayOfTheWeek.Fullrange;
 end;
 
-function TCronSchedulePlan.DescribeTimeText: string;
+function TCronSchedulePlan.DescribeTimeText(const aPreserveFieldList: Boolean): string;
 var
   lHour, lMinute, lSecond: Word;
+
+  function ShortClockList: string;
+  var
+    lHours, lMinutes, lSeconds: TWordArray;
+    lClocks: array[0..High(cDescribeClockLists) - 1] of string;
+    h, m, s: Word;
+    lCount: Integer;
+    lShowSeconds: Boolean;
+  begin
+    Result := '';
+    if not Hour.GetValues(lHours) or not Minute.GetValues(lMinutes) or not Second.GetValues(lSeconds) then
+      Exit;
+    lCount := Length(lHours) * Length(lMinutes) * Length(lSeconds);
+    if (lCount < Low(cDescribeClockLists)) or (lCount > High(cDescribeClockLists)) then
+      Exit;
+    lShowSeconds := (fDialect = cdQuartzSecondsFirst) or (Length(lSeconds) > 1) or (lSeconds[0] <> 0);
+    lCount := 0;
+    for h in lHours do
+      for m in lMinutes do
+        for s in lSeconds do
+        begin
+          lClocks[lCount] := FormatTime(h, m, s, lShowSeconds);
+          Inc(lCount);
+        end;
+    Result := Format(cDescribeClockLists[lCount],
+      [lClocks[0], lClocks[1], lClocks[2], lClocks[3], lClocks[4], lClocks[5]]);
+  end;
 
   function TimeFieldValues(const aPart: TCronPart): string;
   var
@@ -1435,16 +1469,25 @@ begin
   if Hour.TryGetSingleValue(lHour) and Minute.TryGetSingleValue(lMinute) and
     Second.TryGetSingleValue(lSecond) then
     Exit(FormatTime(lHour, lMinute, lSecond, (lSecond <> 0) or (fDialect = cdQuartzSecondsFirst)));
+  if not aPreserveFieldList then
+  begin
+    Result := ShortClockList;
+    if Result <> '' then
+      Exit;
+  end;
+  if not aPreserveFieldList and (fDialect <> cdQuartzSecondsFirst) and
+    Second.TryGetSingleValue(lSecond) and (lSecond = 0) then
+    Exit(Format(cDescribeTimeFieldsWithoutSeconds, [TimeFieldValues(Hour), TimeFieldValues(Minute)]));
   Result := Format(cDescribeTimeFields, [TimeFieldValues(Hour), TimeFieldValues(Minute), TimeFieldValues(Second)]);
 end;
 
-function TCronSchedulePlan.DescribeComposed: string;
+function TCronSchedulePlan.DescribeComposed(const aPreserveFieldList: Boolean): string;
 var
   lTime, lScope: string;
   lValues: TWordArray;
   lDom, lDow: Boolean;
 begin
-  lTime := DescribeTimeText;
+  lTime := DescribeTimeText(aPreserveFieldList);
   lScope := '';
   if Month.GetValues(lValues) then
     lScope := Format(cDescribeIn, [JoinValues(lValues, ckMonth)]);
@@ -1463,8 +1506,10 @@ begin
         [lTime, lScope, Day_of_the_Month.DescribeDays(False), Day_of_the_Week.DescribeDays(True)]);
   end else if lDom then
     Result := Format(cDescribeComposedDays, [lTime, lScope, Day_of_the_Month.DescribeDays(False)])
+  else if lDow then
+    Result := Format(cDescribeComposedDays, [lTime, lScope, Day_of_the_Week.DescribeDays(False)])
   else
-    Result := Format(cDescribeComposedDays, [lTime, lScope, Day_of_the_Week.DescribeDays(False)]);
+    Result := Format(cDescribeComposedDaily, [lTime, lScope]);
 end;
 
 function TCronSchedulePlan.Describe: string;
@@ -1483,10 +1528,10 @@ var
   lHasYear: Boolean;
   lTime: string;
   lYearSuffix: string;
+  lSecondSuffix: string;
   lValues: TWordArray;
   lStepStart: Word;
   lStep: Word;
-  lStepFull: Boolean;
   lDomText: string;
 begin
   lHasHour := Hour.TryGetSingleValue(lHour);
@@ -1500,7 +1545,11 @@ begin
   if lHasYear then
     lYearSuffix := ' in ' + CronIntToStr(lYear);
 
-  if Second.TryGetStep(lStepStart, lStep, lStepFull) and (lStep > 0) and
+  lSecondSuffix := '';
+  if fDialect = cdQuartzSecondsFirst then
+    lSecondSuffix := cDescribeZeroSecondSuffix;
+
+  if Second.TryDescribeCadence(lStepStart, lStep) and
     (Minute.IsAny) and (Hour.IsAny) and (Day_of_the_Month.IsAny) and (Month.IsAny) and
     (Day_of_the_Week.IsAny) and (Year.IsAny) then
   begin
@@ -1511,49 +1560,44 @@ begin
     Exit(Format('Every %d seconds starting at %d%s', [lStep, lStepStart, lYearSuffix]));
   end;
 
-  if Minute.TryGetStep(lStepStart, lStep, lStepFull) and (lStep > 0) and
+  if Minute.TryDescribeCadence(lStepStart, lStep) and
     (Hour.IsAny) and (Day_of_the_Month.IsAny) and (Month.IsAny) and (Day_of_the_Week.IsAny) and
     (Year.IsAny) and lHasSecond then
   begin
     if lSecond = 0 then
     begin
       if lStep = 1 then
-        Exit('Every minute' + lYearSuffix);
+        Exit('Every minute' + lSecondSuffix + lYearSuffix);
       if lStepStart = 0 then
-        Exit(Format('Every %d minutes%s', [lStep, lYearSuffix]));
-      Exit(Format('Every %d minutes starting at minute %d%s', [lStep, lStepStart, lYearSuffix]));
+        Exit(Format('Every %d minutes%s', [lStep, lSecondSuffix + lYearSuffix]));
+      Exit(Format('Every %d minutes starting at minute %d%s', [lStep, lStepStart, lSecondSuffix + lYearSuffix]));
     end;
   end;
 
-  if Hour.TryGetStep(lStepStart, lStep, lStepFull) and (lStep > 0) and
+  if Hour.TryDescribeCadence(lStepStart, lStep) and
     (Day_of_the_Month.IsAny) and (Month.IsAny) and (Day_of_the_Week.IsAny) and (Year.IsAny) and
     lHasMinute and lHasSecond then
   begin
     if (lMinute = 0) and (lSecond = 0) then
     begin
       if lStep = 1 then
-        Exit('Every hour' + lYearSuffix);
+        Exit('Every hour' + lSecondSuffix + lYearSuffix);
       if lStepStart = 0 then
-        Exit(Format('Every %d hours%s', [lStep, lYearSuffix]));
-      Exit(Format('Every %d hours starting at hour %d%s', [lStep, lStepStart, lYearSuffix]));
+        Exit(Format('Every %d hours%s', [lStep, lSecondSuffix + lYearSuffix]));
+      Exit(Format('Every %d hours starting at hour %d%s', [lStep, lStepStart, lSecondSuffix + lYearSuffix]));
     end;
   end;
 
   lTime := '';
   if lHasHour and lHasMinute and lHasSecond then
-  begin
-    if lSecond = 0 then
-      lTime := FormatTime(lHour, lMinute, lSecond, False)
-    else
-      lTime := FormatTime(lHour, lMinute, lSecond, True);
-  end;
+    lTime := FormatTime(lHour, lMinute, lSecond, (fDialect = cdQuartzSecondsFirst) or (lSecond <> 0));
 
   if (lTime <> '') and (Day_of_the_Month.IsAny) and (Month.IsAny) and (Day_of_the_Week.IsAny) and (Year.IsAny) then
     Exit('Every day at ' + lTime + lYearSuffix);
 
   if Day_of_the_Month.HasModifierList or Day_of_the_Week.HasModifierList or
     Day_of_the_Week.fHasBareDow then
-    Exit(DescribeComposed);
+    Exit(DescribeComposed(True));
 
   if (lTime <> '') and (Day_of_the_Month.IsAny) and (Month.IsAny) and (Year.IsAny) and
     (not Day_of_the_Week.IsAny) and (not Day_of_the_Week.HasSpecialTokens) then
@@ -1580,7 +1624,7 @@ begin
       Exit(Format('Every year on %s %d at %s%s', [FormatMonthName(lMonth), lDom, lTime, lYearSuffix]));
   end;
 
-  Result := 'Custom schedule';
+  Result := DescribeComposed(False);
 end;
 
 function TCronSchedulePlan.PushDomDow(var NextDate: TDateTime): boolean;
@@ -2516,6 +2560,18 @@ begin
     aCoversFullRange := ((FValidTo - FValidFrom) div aStep + 1) = FCount;
 
   Result := True;
+end;
+
+function TCronPart.TryDescribeCadence(out aStart, aStep: Word): Boolean;
+var
+  lFull: Boolean;
+begin
+  Result := TryGetStep(aStart, aStep, lFull) and (aStep > 0);
+  if Result and not lFull then
+    // The step-one phrase has no starting offset. Other steps name their
+    // start and imply every remaining value up to the field maximum.
+    Result := ((aStep > 1) or (aStart = FValidFrom)) and
+      (FCount = (FValidTo - aStart) div aStep + 1);
 end;
 
 function TCronPart.GetValues(out aValues: TWordArray): Boolean;
