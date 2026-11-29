@@ -37,7 +37,7 @@ git clone --recursive https://github.com/MaxLogic/maxCron.git
 Add the repository folder to your project's unit search path, or add these units
 to the project:
 
-- `maxCron.pas`, `maxCron.Plan.pas`
+- `maxCron.pas`, `maxCron.Plan.pas`, `maxCron.Holidays.pas`
 - `maxCron.Internal.DeadlineQueue.pas`, `maxCron.Internal.Platform.pas`,
   `maxCron.Internal.Text.pas`, `maxCron.Internal.TimeZone.pas`,
   `maxCron.Internal.TZif.pas`
@@ -593,6 +593,53 @@ a host-zone change on the next scheduler pass. On Linux, LOCAL picks up a
 host-zone change on the first use after the one-second recheck interval has
 elapsed, and uses cached TZif rules until then. UTC, fixed-offset and named occurrences retain
 their UTC dues. Interval deadlines remain monotonic.
+
+### Holiday calendars
+
+Use `maxCron.Holidays` to build an immutable calendar from rules, a built-in
+profile, or all-day events in an iCalendar file. Create a calendar once and
+share it across threads. `IsHoliday` checks the date portion of a wall-clock
+value. `GetHolidays` returns unique dates and names in ascending order over an
+inclusive range. Calendars cover 1900 through 3000.
+
+```delphi
+uses maxCron.Holidays;
+
+// Nationwide Germany plus selected regional holidays.
+lCalendar := TMaxCronHolidays.FromRules('DE-BY', Concat(
+  TMaxCronHolidays.ProfileRules('DE'),
+  [TMaxCronHolidayRule.Fixed(1, 6, 'Epiphany'),
+   TMaxCronHolidayRule.Easter(60, 'Corpus Christi'),
+   TMaxCronHolidayRule.Fixed(11, 1, 'All Saints'' Day')]));
+```
+
+The built-in profiles are scheduling aids. Check applicable legal sources
+when using them for compliance or adding regional rules. Historical coverage
+starts in 1990 for `PL` (Poland), 1995 for `DE` (nationwide Germany), and 1986
+for `US-FED` (nationwide US federal holidays). The rules also generate dates
+before those years, with incomplete historical coverage. US fixed-date
+holidays include the actual day and the observed weekday when applicable.
+
+Rule constructors cover fixed dates, one-off dates, Gregorian Easter offsets,
+and the nth or last weekday of a month. `WithYears` sets the effective years,
+`WithDays` sets the consecutive day count, and `WithObservance` can add a
+Friday for a Saturday holiday or a Monday for a Sunday holiday.
+`OneOff` requires a year from 1900 through 3000.
+
+Expansion starts at most one year before the 1900–3000 calendar window.
+Earlier rule anchors are omitted. For example, Easter 1898 plus 365 days
+with a 366-day span does not appear on January 1, 1900. Calendar expansion
+allows up to 4,194,304 UTF-16 code units of distinct holiday names, including
+combined names for overlapping holidays.
+
+`TMaxCronHolidays.FromIcsFile('office', lFileName)` imports a UTF-8 iCalendar
+file. Use `FromIcs` for text. Imports accept all-day dates and annual
+recurrences on the same month and day, with optional `COUNT` or `UNTIL` and
+date-only `EXDATE` exceptions. A `DTEND` date is exclusive. VTIMEZONE blocks
+are skipped. Timed events and other recurrence patterns are rejected.
+`TryParseIcs` and `TryParseIcsFile` return rules that you can combine with a
+profile or custom rules before calling `FromRules`. Errors return an empty
+rule array and a diagnostic, with the physical line number for text errors.
 
 ### Business calendar exclusions
 

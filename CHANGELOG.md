@@ -5,6 +5,7 @@ All notable user-visible changes to this project will be documented in this file
 ## [Unreleased]
 
 ### Added
+- Immutable holiday calendars in `maxCron.Holidays`, with custom rules, PL, nationwide DE and US-FED profiles, and import of all-day iCalendar events, including from Unicode file paths.
 - Linux support: Delphi 12 Linux64 and FPC trunk 3.3.1 on x86_64, and FPC trunk 3.3.1 on aarch64. LOCAL comes from TZif data (`TZ`, then `/etc/localtime`). FPC programs must list `cthreads` first.
 - FPC trunk 3.3.1 support on Windows x64, with Unicode-safe text handling and LOCAL from Windows rules. Tested with FPC trunk `47b02384`.
 - `TimeZoneId` accepts IANA names such as `GMT`, `Europe/Warsaw`, `America/New_York` and `Australia/Sydney`. On Windows 8 and later they resolve through the OS time zone database and a built-in Unicode CLDR 49 name and alias table, so no data files are needed. `MAXCRON_TZDIR` selects TZif data on any platform; other platforms also use `TZDIR` or `/usr/share/zoneinfo`. Named zones apply spring/fall policies, preserve aliases and reject leap-second files. Dense schedules across 30-minute and two-hour shifts use bounded period-range searches.

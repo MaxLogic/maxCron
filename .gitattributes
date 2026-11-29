@@ -24,3 +24,4 @@
 tests/data/tzif/** binary
 tests/data/tzif/README.md text
 tests/data/tzif-fat/** binary
+tests/data/holidays/ics/*.ics -text

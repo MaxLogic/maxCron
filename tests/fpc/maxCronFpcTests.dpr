@@ -20,6 +20,7 @@ uses
   TestEnvironment in '../unit/TestEnvironment.pas',
   TestFpcShims in 'TestFpcShims.pas',
   TestHashJitter in '..\unit\TestHashJitter.pas',
+  TestHolidays in '..\unit\TestHolidays.pas',
   TestIntervalPlan in '..\unit\TestIntervalPlan.pas',
   {$IFDEF MSWINDOWS}
   TestLocalZoneOs in '..\unit\TestLocalZoneOs.pas',

@@ -203,6 +203,7 @@
         <DCCReference Include="..\maxCron.Internal.Text.pas"/>
         <DCCReference Include="..\maxCron.Internal.TimeZone.pas"/>
         <DCCReference Include="..\maxCron.Internal.TZif.pas"/>
+        <DCCReference Include="..\maxCron.Holidays.pas"/>
         <DCCReference Include="..\maxCron.Plan.pas"/>
         <DCCReference Include="unit\TestCronTextParity.pas"/>
         <DCCReference Include="unit\TestLocalZoneOs.pas"/>
@@ -231,6 +232,7 @@
         <DCCReference Include="unit\TestCronInvalidCorpus.pas"/>
         <DCCReference Include="unit\TestCronParsing.pas"/>
         <DCCReference Include="unit\TestCronUtilsCorpus.pas"/>
+        <DCCReference Include="unit\TestHolidays.pas"/>
         <DCCReference Include="unit\TestExecutionLimit.pas"/>
         <DCCReference Include="unit\TestInvokeModes.pas"/>
         <DCCReference Include="unit\TestLifecycle.pas"/>

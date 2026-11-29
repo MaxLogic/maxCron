@@ -1,6 +1,4 @@
 ﻿# Native test roster; regenerate explicitly with tests/Export-TestRosters.ps1.
-# SHA256 build-and-run-tests.bat 7feaa6e06c8efd9f1ae2d9904db2fb41cc32f615be387e0795b50abb2f7306f6
-# SHA256 build-and-run-tests.sh 72bd1d379b774bf963dba89213483101ef1a998e962632aa496a2fec6fceb72b
 # SHA256 build-and-run-tests-fpc.bat 978209579ee9f290bba04c4daa963008adf790104ae3ff73be74ca7b8b89d733
 # SHA256 build-and-run-tests-fpc.sh d233d4e03e547fb7eac2d28b66c1c82bf0797cd45b76375a27d02ae5574a0042
 # SHA256 build-and-run-tests-linux.sh c54552671202e175283ca401df53a0cc3b088ff8804e897132d9004716cea8f7
@@ -8,6 +6,8 @@
 # SHA256 build-and-run-tests-long.sh 487b78ef93f6cbed197e48dcc2d14736c64c33d01329914d24b9242df250d3fe
 # SHA256 build-and-run-tests-stress.bat eba078776d92336cc41a8bdc33b59603cf86b31799123e31adfe100b79b2cb8d
 # SHA256 build-and-run-tests-stress.sh dad901741330bfd990784da9be732de344070dc9fe944afd9b7cebb88ddccf41
+# SHA256 build-and-run-tests.bat 7feaa6e06c8efd9f1ae2d9904db2fb41cc32f615be387e0795b50abb2f7306f6
+# SHA256 build-and-run-tests.sh 72bd1d379b774bf963dba89213483101ef1a998e962632aa496a2fec6fceb72b
 # SHA256 maxCron.inc 14058025c3363d1666ed33384914e7044713ecf2c711e9a5cbc6f218fe7ae8af
 # SHA256 maxCron.Internal.TimeZoneNames.inc a7b2a3a92fae219595920f86868fb96a7b0e27d4d74f77556f1b975a23098d92
 # SHA256 tests/Build-DelphiLinux64.Tests.ps1 a1ede4a519cc7f7afd8f867a0ac26971d7e1a447dfedc2bda6a411735f278777
@@ -19,6 +19,15 @@
 # SHA256 tests/data/footer-model.bin.z 162ce1b5b9117263a691c68e4e1e2e4163232e24815320ca5f38ed95ef214d57
 # SHA256 tests/data/footer-reference.md d4c0e86828fbb01ca30171a6b267e6e8c834afa5f9a9b16f1e6291fbcb53d10d
 # SHA256 tests/data/generate-footer-reference.py a0b25b8189d6455141f8aa56b7e2c02a9beb764a639e3f7c62bb7c4ced7666a7
+# SHA256 tests/data/holidays/DE.txt 6055bbdf93513b5cece214c4586e9806f1b0f0ada5cf8fce00df6509e2fb04ac
+# SHA256 tests/data/holidays/easter-1900-3000.txt 71a16a623b808416e4c9df5b2c5588e860405a1ce34c9e0ce755d68124b47821
+# SHA256 tests/data/holidays/generate-holiday-fixtures.py 7cda99c7b99779722e89d2d13c3c343198d75035703d8e851a1329b9f183f4e1
+# SHA256 tests/data/holidays/ics/invalid-utf8.ics 6023d5be77bae25247c29884a39e088ce73b951ef6599d7255bb5ec7fc706732
+# SHA256 tests/data/holidays/ics/timed.ics 546fc674373f6a1d36d320fc03db7de675740268f85ad85caf7f7bf96f136bda
+# SHA256 tests/data/holidays/ics/yearly-bom-crlf.ics e336a99620ac1d35bf2d468e18800e8697372ad5cfe83cea716adae5d9b2ff15
+# SHA256 tests/data/holidays/PL.txt dfa494ee51b5b1fb96dc6928ad88cdc5b37b61b3ebc0a75d81dc7a743631a773
+# SHA256 tests/data/holidays/US-FED.txt 488b1f95a3962d4bb158c2cb59ba7d00b810354b787220d6239d307b68fa66b6
+# SHA256 tests/data/tzif-fat/Europe/Warsaw e7050a2f7950af1c6a88901dab0f223a773cd03ef274835e7a6447c4dd6625aa
 # SHA256 tests/data/tzif/America/New_York d7f2206b3a45989fc9ad63d558922532fa7352280d5f87176bf1db79cb1d1fa9
 # SHA256 tests/data/tzif/America/Sao_Paulo fa2ceb222f065c0289f3997ff0c54ba05a74a599b4522870fa86a96e24e18891
 # SHA256 tests/data/tzif/Antarctica/Troll b38cf417fb8acf1ddb88a8c4cef1f06f9eb5df65d1b3a211db67c2420956e462
@@ -532,7 +541,6 @@
 # SHA256 tests/data/tzif/Synthetic/Version4 27f1feb1602820c452149148dba2f9f7cd4b3ef369863298644a0c64e55b3eae
 # SHA256 tests/data/tzif/Synthetic/Version5 b36660c69b3bb3aadd8ec8895c7c88be9aac9f7cdd2c32e88b2a9651ab5ad242
 # SHA256 tests/data/tzif/US/Eastern d7f2206b3a45989fc9ad63d558922532fa7352280d5f87176bf1db79cb1d1fa9
-# SHA256 tests/data/tzif-fat/Europe/Warsaw e7050a2f7950af1c6a88901dab0f223a773cd03ef274835e7a6447c4dd6625aa
 # SHA256 tests/Export-LongTestNames.ps1 b0b900b3b86dcd7765e7cc70917c7a6f78c8b8479a1753efe09367190ca928a5
 # SHA256 tests/Export-TestRosters.ps1 7259e0e61478a8c7ca1163c228a8c5585f57d34ed127a1a5e5ad9efb5aa9a376
 # SHA256 tests/fpc/AutoFree.pas a29b153720e814d07ad137de7646f472266150e18cd89f4650cbbe1617de9c1b
@@ -541,11 +549,11 @@
 # SHA256 tests/fpc/DUnitX.TestFramework.pas d1ec30ca3f6851bd97376d4100928efe90dc2b3ab3609f94a5619681a26836d4
 # SHA256 tests/fpc/Export-DelphiTestNames.ps1 82c1c2256ce299ca071945f750502305d8d8335da6f6cf2d4e56f2078cf7988f
 # SHA256 tests/fpc/FpcGate.Tests.ps1 5e26333380286fe73506a8aad125662d200759ee9a39c9fe066449244773c4d1
-# SHA256 tests/fpc/maxCronFpcCompileCheck.dpr 18d0e86fec82330e2a1b1508210072f59542387bc081fefbf5764a3acbe2c806
-# SHA256 tests/fpc/maxCronFpcRegistryGen.dpr d5a5bdac92b8d16e7bff0141c02723d0c5e8e9afa0b4c02bf581ee67c974c5cf
+# SHA256 tests/fpc/maxCronFpcCompileCheck.dpr 9b8006e71dadce7fc2b3869f30a01fed34e25d6ee7cd24b3acf01d41af902abd
+# SHA256 tests/fpc/maxCronFpcRegistryGen.dpr 14e7e3b759d69e8df2036de4d36bdaa555535bb3baba0f1c887d3081d3f337bf
 # SHA256 tests/fpc/maxCronFpcSmoke.dpr 0123296b64045fc8e61155bac111c33db21e0f4fdad950f809dddf981b7bdf4d
 # SHA256 tests/fpc/maxCronFpcTestRunner.pas ec358fa71df1c4a7614c45d8cf81871d8e15b13f69408520f776cb17be26a5e0
-# SHA256 tests/fpc/maxCronFpcTests.dpr 406662597e4eefd3330a78ed800dbc86fdd037cbe25176261d864da9aeea6656
+# SHA256 tests/fpc/maxCronFpcTests.dpr bc715fd3e7bb0b4139ddefe1e7e5e7768182a06cf910a06f7e807c37aee8ba9c
 # SHA256 tests/fpc/Run-FpcGate.ps1 93b28e864718b2df168af52265535f298dbd6f621451abf700d9b52ff0dc4553
 # SHA256 tests/fpc/TestFpcShims.pas 99b3b3aba7fe74c9b6497acffe921d858609bd855d2768108d4288dd187e4b1e
 # SHA256 tests/linux/Build-DelphiLinux64.ps1 5f7be2b2579618dda9f32de5b0973d22c6576f35ed4285b987e89c9587c05581
@@ -582,6 +590,7 @@
 # SHA256 tests/unit/TestHashJitter.pas af78cf00637b4c8dcdc11c46d31005365b1a717bb78515f2d12d84281b6e140c
 # SHA256 tests/unit/TestHeavyStress.pas 1f64b6dda50ee8f68e88cd806dbe5c591dd4ce7c51d2b53739732ea4c4045730
 # SHA256 tests/unit/TestHeavyStressMixed.pas f110f6c4540eb3f4076ae97bbac855b23224d9eda19bf57a2fbf4312f6b80f2c
+# SHA256 tests/unit/TestHolidays.pas 47d520a58e0fffd77532077d1ccd40b0dbbab9a148fec1a0665ad82e5219d0be
 # SHA256 tests/unit/TestIntervalEvents.pas 35658c92adaf7de2a754425542d3572beb91e9238474b46ae15f94fe1aa7a8b6
 # SHA256 tests/unit/TestIntervalPlan.pas 3a4f2b28cb70d4a31f8ca6167d611aef7298d501c975f0a5335458f286f74daf
 # SHA256 tests/unit/TestIntervalTiming.pas 142dbb62c0ae24c7634826468e089c3cf9f2b58530409e92fd8434f66d782a22
@@ -752,6 +761,59 @@ FpcLong::TestHashJitter.TTestHashJitter.HashToken_LargeSteps_AllFields.year-quar
 FpcLong::TestHashJitter.TTestHashJitter.HashToken_LargeSteps_AllFields.year-standard
 FpcLong::TestHashJitter.TTestHashJitter.HashToken_SingleValue_UsesSeed
 FpcLong::TestHashJitter.TTestHashJitter.HashToken_StepRange_StartsFromSeededValue
+FpcLong::TestHolidays.TTestHolidays.Calendar_ConcurrentReads
+FpcLong::TestHolidays.TTestHolidays.Easter_KnownAnchors
+FpcLong::TestHolidays.TTestHolidays.Easter_MatchesReferenceTable
+FpcLong::TestHolidays.TTestHolidays.Easter_OutOfRange_Raises
+FpcLong::TestHolidays.TTestHolidays.GetHolidays_InclusiveSortedClamped
+FpcLong::TestHolidays.TTestHolidays.GetHolidays_ReversedEmpty
+FpcLong::TestHolidays.TTestHolidays.Ics_AlarmAndTodoIgnored
+FpcLong::TestHolidays.TTestHolidays.Ics_CancelledSkipped
+FpcLong::TestHolidays.TTestHolidays.Ics_CountAndUntil
+FpcLong::TestHolidays.TTestHolidays.Ics_CountFeb29
+FpcLong::TestHolidays.TTestHolidays.Ics_DtEndNotAfterStart_Rejected
+FpcLong::TestHolidays.TTestHolidays.Ics_Duration_RDate_RecurrenceId_Rejected
+FpcLong::TestHolidays.TTestHolidays.Ics_Empty_Ok
+FpcLong::TestHolidays.TTestHolidays.Ics_ExdateNonMatchingIgnored
+FpcLong::TestHolidays.TTestHolidays.Ics_ExdateSplitsYears
+FpcLong::TestHolidays.TTestHolidays.Ics_Limits_Rejected
+FpcLong::TestHolidays.TTestHolidays.Ics_MalformedContentLines_Rejected
+FpcLong::TestHolidays.TTestHolidays.Ics_MultiDayExclusiveEnd
+FpcLong::TestHolidays.TTestHolidays.Ics_OverlappingLongNames_Shared
+FpcLong::TestHolidays.TTestHolidays.Ics_SpanOver366_Rejected
+FpcLong::TestHolidays.TTestHolidays.Ics_Structure_Rejected
+FpcLong::TestHolidays.TTestHolidays.Ics_SummaryEscapes
+FpcLong::TestHolidays.TTestHolidays.Ics_TimedEvent_Rejected
+FpcLong::TestHolidays.TTestHolidays.Ics_UnfoldingCrlfLfTab
+FpcLong::TestHolidays.TTestHolidays.Ics_UnsupportedRRuleParts_Rejected
+FpcLong::TestHolidays.TTestHolidays.Ics_VTimeZone_Skipped
+FpcLong::TestHolidays.TTestHolidays.Ics_YearlyRRule_EveryYear
+FpcLong::TestHolidays.TTestHolidays.IcsFile_BomUtf8Names
+FpcLong::TestHolidays.TTestHolidays.IcsFile_InvalidUtf8_Rejected
+FpcLong::TestHolidays.TTestHolidays.IcsFile_Missing_TryFalse
+FpcLong::TestHolidays.TTestHolidays.IcsFile_Timed_Rejected
+FpcLong::TestHolidays.TTestHolidays.IcsFile_TooLarge_Rejected
+FpcLong::TestHolidays.TTestHolidays.IcsFile_UnicodePath
+FpcLong::TestHolidays.TTestHolidays.Profile_DE_CoincidingNamesJoined
+FpcLong::TestHolidays.TTestHolidays.Profile_DE_MatchesReference
+FpcLong::TestHolidays.TTestHolidays.Profile_NameCaseInsensitive_IdCanonical
+FpcLong::TestHolidays.TTestHolidays.Profile_PL_ChristmasEve2025
+FpcLong::TestHolidays.TTestHolidays.Profile_PL_Epiphany2011
+FpcLong::TestHolidays.TTestHolidays.Profile_PL_MatchesReference
+FpcLong::TestHolidays.TTestHolidays.Profile_Unknown_Raises
+FpcLong::TestHolidays.TTestHolidays.Profile_USFED_Juneteenth2021Observed
+FpcLong::TestHolidays.TTestHolidays.Profile_USFED_MatchesReference
+FpcLong::TestHolidays.TTestHolidays.Profile_USFED_NewYearObservedPreviousYear
+FpcLong::TestHolidays.TTestHolidays.Profile_USFED_ThanksgivingFourthThursday
+FpcLong::TestHolidays.TTestHolidays.Rules_AggregateNameStorage_TooLarge
+FpcLong::TestHolidays.TTestHolidays.Rules_DurationCrossesYearEnd
+FpcLong::TestHolidays.TTestHolidays.Rules_EmptyId_Raises
+FpcLong::TestHolidays.TTestHolidays.Rules_Feb29LeapYearsOnly
+FpcLong::TestHolidays.TTestHolidays.Rules_FifthWeekdayMissingSkipped
+FpcLong::TestHolidays.TTestHolidays.Rules_FixedOneOffEasterNthLast
+FpcLong::TestHolidays.TTestHolidays.Rules_Invalid_Raises
+FpcLong::TestHolidays.TTestHolidays.Rules_TooManyDays_Raises
+FpcLong::TestHolidays.TTestHolidays.Rules_WindowBoundaries
 FpcLong::TestIntervalPlan.TTestIntervalPlan.FormatDescribeAndGeneratedRoundTrips
 FpcLong::TestIntervalPlan.TTestIntervalPlan.GrammarTables
 FpcLong::TestLocalOverlap.TTestLocalOverlap.ClockHookAndGap
