@@ -8,6 +8,9 @@ uses
   DUnitX.TestFramework in 'DUnitX.TestFramework.pas',
   maxCronFpcTestRunner in 'maxCronFpcTestRunner.pas',
   TestCalendarTimeZone in '..\unit\TestCalendarTimeZone.pas',
+  TestChildMain in '../unit/TestChildMain.pas',
+  TestChildProcess in '../unit/TestChildProcess.pas',
+  TestCoordinationMultiProcess in '..\unit\TestCoordinationMultiProcess.pas',
   TestCronFuzzOracle in '..\unit\TestCronFuzzOracle.pas',
   TestCronInstant in '..\unit\TestCronInstant.pas',
   TestCronInvalidCorpus in '..\unit\TestCronInvalidCorpus.pas',
@@ -49,6 +52,11 @@ uses
 {$I maxCronFpcRegistry.inc}
 
 begin
+  if IsTestChildMode then
+  begin
+    ExitCode := RunTestChild;
+    Exit;
+  end;
   try
     {$IFDEF MAXCRON_LONG_TESTS}
     BeginRoster({$IFDEF LINUX}'FpcLinuxLong'{$ELSE}'FpcLong'{$ENDIF});

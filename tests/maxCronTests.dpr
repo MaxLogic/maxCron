@@ -49,6 +49,9 @@ uses
   TestCronInvalidCorpus in 'unit\TestCronInvalidCorpus.pas',
   TestCronParsing in 'unit\TestCronParsing.pas',
   TestCronUtilsCorpus in 'unit\TestCronUtilsCorpus.pas',
+  TestChildMain in 'unit\TestChildMain.pas',
+  TestChildProcess in 'unit\TestChildProcess.pas',
+  TestCoordinationMultiProcess in 'unit\TestCoordinationMultiProcess.pas',
   TestFileRunCoordinator in 'unit\TestFileRunCoordinator.pas',
   TestHolidays in 'unit\TestHolidays.pas',
   TestRunCoordination in 'unit\TestRunCoordination.pas',
@@ -85,6 +88,11 @@ var
   Runner: ITestRunner;
   Results: IRunResults;
 begin
+  if IsTestChildMode then
+  begin
+    ExitCode := RunTestChild;
+    Exit;
+  end;
   ReportMemoryLeaksOnShutdown := True;
   try
     {$IFDEF MAXCRON_LONG_TESTS}
@@ -120,6 +128,7 @@ begin
     TDUnitX.RegisterTestFixture(TTestCronInvalidCorpus);
     TDUnitX.RegisterTestFixture(TTestCronParsing);
     TDUnitX.RegisterTestFixture(TTestCronUtilsCorpus);
+    TDUnitX.RegisterTestFixture(TTestCoordinationMultiProcess);
     TDUnitX.RegisterTestFixture(TTestFileRunCoordinator);
     TDUnitX.RegisterTestFixture(TTestHolidays);
     TDUnitX.RegisterTestFixture(TTestRunCoordination);

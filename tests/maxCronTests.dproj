@@ -234,6 +234,9 @@
         <DCCReference Include="unit\TestCronInvalidCorpus.pas"/>
         <DCCReference Include="unit\TestCronParsing.pas"/>
         <DCCReference Include="unit\TestCronUtilsCorpus.pas"/>
+        <DCCReference Include="unit\TestChildMain.pas"/>
+        <DCCReference Include="unit\TestChildProcess.pas"/>
+        <DCCReference Include="unit\TestCoordinationMultiProcess.pas"/>
         <DCCReference Include="unit\TestFileRunCoordinator.pas"/>
         <DCCReference Include="unit\TestHolidays.pas"/>
         <DCCReference Include="unit\TestRunCoordination.pas"/>

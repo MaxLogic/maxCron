@@ -226,6 +226,10 @@ check_fpc arm-no-qemu 2 '^LINUX GATE FAILED reason=configuration .*qemu-aarch64'
 cat > "$scratch/host-bin/qemu-aarch64" <<'EOF'
 #!/bin/bash
 [[ $1 == -L && -f $2/lib/ld-linux-aarch64.so.1 ]] || exit 99
+[[ ${MAXCRON_TEST_QEMU:-} == "$0" && ${MAXCRON_TEST_QEMU_SYSROOT:-} == "$2" ]] || {
+    printf 'qemu stub missing child emulator environment\n' >&2
+    exit 98
+}
 shift 2
 printf 'qemu stub ran %s\n' "$1"
 exec "$@"

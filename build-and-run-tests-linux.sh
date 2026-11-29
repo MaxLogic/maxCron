@@ -321,6 +321,9 @@ for i in "${!entries[@]}"; do
     diagnostics="$work/run.stderr.log"
     checks="$work/verify.log"
     run_env=("${child_env[@]}")
+    if [[ $lane == fpc-aarch64 ]]; then
+        run_env+=("MAXCRON_TEST_QEMU=$qemu" "MAXCRON_TEST_QEMU_SYSROOT=$sysroot")
+    fi
     heap=
     case "$entry" in
         FpcLinux|FpcLinuxLong|FpcSmokeHeap)
