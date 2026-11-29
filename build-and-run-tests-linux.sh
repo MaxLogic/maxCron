@@ -318,6 +318,7 @@ for i in "${!entries[@]}"; do
     entry=${manifests[i]}
     work="$run/${entries[i]}"
     log="$work/run.log"
+    diagnostics="$work/run.stderr.log"
     checks="$work/verify.log"
     run_env=("${child_env[@]}")
     heap=
@@ -328,9 +329,11 @@ for i in "${!entries[@]}"; do
             ;;
     esac
     (cd -- "$work" && "${run_env[@]}" timeout --kill-after=30 \
-        "${time_override:-${limits[i]}}" "${emulator[@]}" "./${programs[i]}") > "$log" 2>&1
+        "${time_override:-${limits[i]}}" "${emulator[@]}" "./${programs[i]}") > "$log" 2> "$diagnostics"
     rc=$?
     cat -- "$log" || fail_gate 3 log "Cannot read $log"
+    cat -- "$diagnostics" >&2 || fail_gate 3 log "Cannot read $diagnostics"
+    # Parse stdout alone so stderr writes cannot split buffered roster records.
     # DUnitX emits ANSI CSI sequences even with redirected output.
     sed -E $'s|\033\\[[0-?]*[ -/]*[@-~]||g' "$log" > "$checks" ||
         fail_gate 3 log "Cannot normalize the runner output for $entry"

@@ -68,7 +68,13 @@ make_stub() {
             if [[ $scenario == renamed && $n == 1 ]]; then
                 line=TestRenamed.Fixture.Method
             fi
-            printf 'printf "%%s\\n" %q\n' "ROSTER_TEST $line"
+            if [[ $scenario == split-stderr && $n == 1 ]]; then
+                printf 'printf "%%s" %q\n' "ROSTER_TEST "
+                printf 'printf "%%s\\n" %q >&2\n' 'GLIBC_LOCAL cases=23 checks=4034310 mismatches=0'
+                printf 'printf "%%s\\n" %q\n' "$line"
+            else
+                printf 'printf "%%s\\n" %q\n' "ROSTER_TEST $line"
+            fi
         done
     } > "$path"
     chmod +x -- "$path"
@@ -169,6 +175,13 @@ check_fpc heap-leak 1 '^LINUX GATE FAILED reason=heap .*FpcSmokeHeap' "${fpc_pre
 make_stub "$scratch/smoke-heaptrc/maxCronFpcSmoke" FpcSmokeHeap pass
 write_heap_summary "$scratch/smoke-heaptrc/maxCronFpcSmoke" 0
 check_fpc pass 0 '^ROSTER_GATE_VERIFIED FpcLinuxGate [1-9][0-9]*$' "${fpc_prebuilt[@]}"
+make_stub "$scratch/tests/maxCronFpcTests" FpcLinux split-stderr
+write_heap_summary "$scratch/tests/maxCronFpcTests" 0
+check_fpc split-stderr 0 '^ROSTER_GATE_VERIFIED FpcLinuxGate [1-9][0-9]*$' "${fpc_prebuilt[@]}"
+if ! grep -Fq 'GLIBC_LOCAL cases=23 checks=4034310 mismatches=0' "$scratch/fpc-split-stderr.log"; then
+    printf 'FAIL fpc-split-stderr did not retain the stderr diagnostic\n' >&2
+    ((failures += 1))
+fi
 make_stub "$scratch/tests/maxCronFpcTests" FpcLinux duplicate
 check_fpc duplicate 5 '^ROSTER_REJECTED reason=duplicate ' "${fpc_prebuilt[@]}"
 make_stub "$scratch/tests/maxCronFpcTests" FpcLinux renamed

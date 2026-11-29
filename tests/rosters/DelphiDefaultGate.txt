@@ -1,7 +1,7 @@
 ﻿# Native test roster; regenerate explicitly with tests/Export-TestRosters.ps1.
 # SHA256 build-and-run-tests-fpc.bat 978209579ee9f290bba04c4daa963008adf790104ae3ff73be74ca7b8b89d733
 # SHA256 build-and-run-tests-fpc.sh d233d4e03e547fb7eac2d28b66c1c82bf0797cd45b76375a27d02ae5574a0042
-# SHA256 build-and-run-tests-linux.sh c54552671202e175283ca401df53a0cc3b088ff8804e897132d9004716cea8f7
+# SHA256 build-and-run-tests-linux.sh 79ed118348146deeaf5b1dd3414ccb51a073457ada7bd4b1d04f188c7320fbf3
 # SHA256 build-and-run-tests-long.bat 8de6264594576a9e6a98388134324985aa0b5df90f4ca54d5310efc49011fec7
 # SHA256 build-and-run-tests-long.sh 487b78ef93f6cbed197e48dcc2d14736c64c33d01329914d24b9242df250d3fe
 # SHA256 build-and-run-tests-stress.bat eba078776d92336cc41a8bdc33b59603cf86b31799123e31adfe100b79b2cb8d
