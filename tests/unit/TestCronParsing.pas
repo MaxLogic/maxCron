@@ -7,11 +7,11 @@ uses
   {$IFDEF FPC}
   SysUtils,
   DUnitX.TestFramework,
-  maxCron, maxCron.Internal.Text
+  maxCron, maxCron.Internal.Text, maxCron.Plan
   {$ELSE}
   System.SysUtils,
   DUnitX.TestFramework,
-  maxCron, maxCron.Internal.Text
+  maxCron, maxCron.Internal.Text, maxCron.Plan
   {$ENDIF};
 
 type
@@ -107,9 +107,384 @@ type
     [Test] procedure Parse_MonthEndOffsets_LaterFieldDiagnostics;
     [Test] procedure Parse_MonthEndOffsets;
     [Test] procedure Describe_SyntaxAdditions;
+    [Test] procedure Union_WhitespaceAndComment;
+    [Test] procedure Union_EmptyOrMalformedSegment_ExistingMessages;
+    [Test] procedure Union_ExecutionLimitRules;
+    [Test] procedure Union_RebootRejected;
+    [Test] procedure Union_IntervalRejected;
+    [Test] procedure ExceptPlan_RejectionsAndAtomicity;
+    [Test] procedure ExceptPlan_SegmentLimit;
+    [Test] procedure Union_HashSeedSharedWithExcept;
+    [Test] procedure Union_DialectChangeReparsesBoth;
   end;
 
 implementation
+
+
+procedure TTestCronParsing.Union_WhitespaceAndComment;
+var
+  lSegments: TArray<string>;
+  lPlan: TCronSchedulePlan;
+begin
+  lSegments := maxCron.Plan.SplitCronPlanUnion(' 0 9 * * MON#2 |'#9'@daily # | ignored');
+  Assert.AreEqual(2, Integer(Length(lSegments)));
+  Assert.AreEqual('0 9 * * MON#2', lSegments[0]);
+  Assert.AreEqual('@daily', lSegments[1]);
+  lSegments := maxCron.Plan.SplitCronPlanUnion('|0 9 * * *||');
+  Assert.AreEqual(4, Integer(Length(lSegments)));
+  Assert.AreEqual('', lSegments[0]);
+  Assert.AreEqual('', lSegments[2]);
+  Assert.AreEqual('', lSegments[3]);
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Parse('0 9 * * *|@daily # | @reboot');
+    Assert.AreEqual('Any of: Every day at 09:00; Every day at 00:00', lPlan.Describe);
+    Assert.AreEqual('9', lPlan.Hour.Data);
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronParsing.Union_EmptyOrMalformedSegment_ExistingMessages;
+const
+  cValid: array[TMaxCronDialect] of string = ('0 9 * * *', '0 9 * * *', '0 0 9 * * ?');
+  cInvalid: array[TMaxCronDialect] of string = ('60 9 * * *', '60 9 * * *', '60 0 9 * * ?');
+var
+  lPlan: TCronSchedulePlan;
+  lDialect: TMaxCronDialect;
+  lGood, lBad: string;
+
+  function ParseError(const aText: string): string;
+  begin
+    Result := '';
+    try
+      lPlan.Parse(aText);
+    except
+      on E: Exception do
+      begin
+        Assert.IsTrue(E.ClassType = Exception, aText);
+        Result := E.Message;
+      end;
+    end;
+    Assert.IsTrue(Result <> '', 'Expected a parse error for "' + aText + '"');
+  end;
+
+begin
+  for lDialect := Low(TMaxCronDialect) to High(TMaxCronDialect) do
+  begin
+    lPlan := TCronSchedulePlan.Create;
+    try
+      lPlan.Dialect := lDialect;
+      lGood := cValid[lDialect];
+      lBad := cInvalid[lDialect];
+      Assert.AreEqual(ParseError(''), ParseError(lGood + '|'));
+      Assert.AreEqual(ParseError(''), ParseError('|' + lGood));
+      Assert.AreEqual(ParseError(''), ParseError(lGood + '||' + lGood));
+      Assert.AreEqual(ParseError(lBad), ParseError(lGood + '|' + lBad));
+      Assert.AreEqual(ParseError(lBad), ParseError(lBad + '|' + lGood));
+    finally
+      lPlan.Free;
+    end;
+  end;
+end;
+
+procedure TTestCronParsing.Union_ExecutionLimitRules;
+var
+  lPlan: TCronSchedulePlan;
+  lMessage: string;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lMessage := '';
+    try
+      lPlan.Parse('0 9 * * * * 0 5 | 0 10 * * * * 0 6');
+    except
+      on E: Exception do
+        lMessage := E.Message;
+    end;
+    Assert.AreEqual('Cron plan segments have different execution limits', lMessage);
+    lPlan.Parse('0 9 * * * * 0 5 | 0 10 * * *');
+    Assert.AreEqual<LongWord>(5, lPlan.ExecutionLimit);
+    lPlan.Parse('0 10 * * * | 0 9 * * * * 0 5 | 0 11 * * * * 0 5');
+    Assert.AreEqual<LongWord>(5, lPlan.ExecutionLimit);
+    lPlan.Parse('0 10 * * *');
+    Assert.AreEqual<LongWord>(0, lPlan.ExecutionLimit);
+    Assert.AreEqual('Every day at 10:00', lPlan.Describe);
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronParsing.Union_RebootRejected;
+var
+  lPlan: TCronSchedulePlan;
+
+  procedure Check(const aText: string);
+  var
+    lMessage: string;
+  begin
+    lMessage := '';
+    try
+      lPlan.Parse(aText);
+    except
+      on E: Exception do
+        lMessage := E.Message;
+    end;
+    Assert.AreEqual('@reboot cannot be combined with other cron plans', lMessage, aText);
+  end;
+
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    Check('@ReBoot | @daily');
+    Check('@daily | @REBOOT');
+    lPlan.Parse('@reboot');
+    Assert.AreEqual<LongWord>(1, lPlan.ExecutionLimit);
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronParsing.Union_IntervalRejected;
+  procedure Check(const aText: string);
+  var
+    lPlan: maxCron.Plan.TCronIntervalPlan;
+    lError: string;
+  begin
+    Assert.IsTrue(maxCron.Plan.IsCronIntervalPlan(aText), aText);
+    Assert.IsFalse(maxCron.Plan.TryParseCronIntervalPlan(aText, lPlan, lError), aText);
+    Assert.AreEqual('Invalid interval plan', lError, aText);
+  end;
+begin
+  Check('@every 1h|@daily');
+  Check('@daily | @every 1h');
+end;
+
+procedure TTestCronParsing.ExceptPlan_RejectionsAndAtomicity;
+var
+  lPlan: TCronSchedulePlan;
+
+  procedure Check(const aText, aExpected: string);
+  var
+    lMessage: string;
+  begin
+    lMessage := '';
+    try
+      lPlan.ExceptPlan := aText;
+    except
+      on E: Exception do
+        lMessage := E.Message;
+    end;
+    Assert.AreEqual(aExpected, lMessage, aText);
+    Assert.AreEqual('0 9 1 * *', lPlan.ExceptPlan, aText);
+  end;
+
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Parse('0 9 * * *');
+    lPlan.ExceptPlan := '0 9 1 * *';
+    Check('0 9 * * * | 0 9 * * * * 0 2', 'ExceptPlan cannot have an execution limit');
+    Check('@reboot', '@reboot cannot be combined with other cron plans');
+    Check('0 9 * * * | @reboot', '@reboot cannot be combined with other cron plans');
+    Check('0 9 * * * | ', 'Cron plan must have at least 5 fields');
+    Check('60 9 * * *', 'Cron value out of range');
+    Assert.AreEqual('Every day at 09:00. Except: Every month on day 1 at 09:00', lPlan.Describe);
+    lPlan.Clear;
+    Assert.AreEqual('0 9 1 * *', lPlan.ExceptPlan);
+    lPlan.Parse('0 9 * * *');
+    Assert.AreEqual('Every day at 09:00. Except: Every month on day 1 at 09:00', lPlan.Describe);
+    lPlan.ExceptPlan := '  '#9;
+    Assert.AreEqual('Every day at 09:00', lPlan.Describe);
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronParsing.ExceptPlan_SegmentLimit;
+const
+  cMessage = 'A cron plan with ExceptPlan can have at most 12 segments in total';
+  cIncluded = '* * * * 0-2 * * | * * * * 2-4 * * | * * * * 4-6 * * | * * * * 6,0 * *';
+  cEven = '* * * * * * */2';
+  cOdd = '* * * * * * 1-59/2';
+var
+  lPlan: TCronSchedulePlan;
+  lAccepted, lMany, lUnique, lSplit, lOldPlan: string;
+  lBase: TDateTime;
+  i: Integer;
+
+  procedure AddSegment(var aText: string; const aSegment: string);
+  begin
+    if aText <> '' then
+      aText := aText + ' | ';
+    aText := aText + aSegment;
+  end;
+
+  function BitRanges(const aLow, aHigh, aBit: Integer): string;
+  var
+    lWidth, lStart, lEnd: Integer;
+  begin
+    Result := '';
+    lWidth := 1 shl aBit;
+    lStart := aLow + lWidth;
+    while lStart <= aHigh do
+    begin
+      lEnd := lStart + lWidth - 1;
+      if lEnd > aHigh then
+        lEnd := aHigh;
+      if Result <> '' then
+        Result := Result + ',';
+      Result := Result + IntToStr(lStart);
+      if lEnd > lStart then
+        Result := Result + '-' + IntToStr(lEnd);
+      Inc(lStart, 2 * lWidth);
+    end;
+  end;
+
+  procedure AddReviewBranch(const aCalendar: string; const aIndex: Integer);
+  begin
+    AddSegment(lUnique, '* * ' + aCalendar + ' 0-10');
+    AddSegment(lSplit, '* * ' + aCalendar + ' ' + IntToStr(aIndex + 3));
+  end;
+
+  procedure CheckNext(const aExpected: TDateTime);
+  var
+    lNext: TDateTime;
+  begin
+    Assert.IsTrue(lPlan.FindNextScheduleDate(lBase, lNext));
+    Assert.AreEqual(CronDateTimeToMs(aExpected), CronDateTimeToMs(lNext));
+  end;
+
+  procedure Reject(const aText, aCase: string; const aParse: Boolean;
+    const aNext: TDateTime);
+  var
+    lExcept, lPlanDescription, lMessage: string;
+  begin
+    lExcept := lPlan.ExceptPlan;
+    lPlanDescription := lPlan.Describe;
+    lMessage := '';
+    try
+      if aParse then
+        lPlan.Parse(aText)
+      else
+        lPlan.ExceptPlan := aText;
+    except
+      on E: Exception do
+        lMessage := E.Message;
+    end;
+    Assert.AreEqual(cMessage, lMessage, aCase);
+    Assert.AreEqual(lExcept, lPlan.ExceptPlan, aCase);
+    Assert.AreEqual(lPlanDescription, lPlan.Describe, aCase);
+    CheckNext(aNext);
+  end;
+
+begin
+  lBase := EncodeDate(2028, 2, 1);
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Parse('0 9 * * *');
+    lAccepted := '';
+    for i := 1 to 11 do
+      AddSegment(lAccepted, Format('0 9 %d * *', [i]));
+    lPlan.ExceptPlan := lAccepted;
+    Assert.AreEqual(lAccepted, lPlan.ExceptPlan);
+    CheckNext(lBase + 11 + EncodeTime(9, 0, 0, 0));
+    Reject(lAccepted + ' | 0 9 12 * *', '1 + 12 segments', False,
+      lBase + 11 + EncodeTime(9, 0, 0, 0));
+    Reject('a | b', 'Parse checks the limit before parsing any segment', True,
+      lBase + 11 + EncodeTime(9, 0, 0, 0));
+    // Changing dialect reparses the retained plan text.
+    lOldPlan := lPlan.Describe;
+    lPlan.Dialect := cdStandard;
+    Assert.AreEqual(lOldPlan, lPlan.Describe);
+    CheckNext(lBase + 11 + EncodeTime(9, 0, 0, 0));
+
+    lPlan.ExceptPlan := '';
+    lPlan.Dialect := cdMaxCron;
+    lPlan.Parse('* * * * * * *');
+    for i := 0 to 4 do
+      AddReviewBranch(BitRanges(1, 31, i) + ' * * *', i);
+    for i := 0 to 3 do
+      AddReviewBranch('* ' + BitRanges(1, 12, i) + ' * *', i + 5);
+    for i := 0 to 10 do
+      AddReviewBranch('* * * ' + BitRanges(1900, 3000, i), i + 9);
+    AddSegment(lUnique, cEven);
+    AddSegment(lUnique, cOdd);
+    AddSegment(lSplit, '* * 1-15 * * * */2');
+    AddSegment(lSplit, '* * 1-15 * * * 1-59/2');
+    AddSegment(lSplit, '* * 16-31 * * * */2');
+    AddSegment(lSplit, '* * 16-31 * * * 1-59/2');
+    Reject(lUnique, '22 exclusions', False, lBase + EncodeTime(0, 0, 1, 0));
+    Reject(lSplit, '24 exclusions', False, lBase + EncodeTime(0, 0, 1, 0));
+
+    lPlan.Parse(cIncluded);
+    lMany := '* 0-11 * * * * * | * 12-23 * * * * *';
+    for i := 1 to 31 do
+      AddSegment(lMany, Format('* * %d * * * *', [i]));
+    for i := 1 to 12 do
+      AddSegment(lMany, Format('* * * %d * * *', [i]));
+    Reject(lMany, '4 + 45 segments', False, lBase + EncodeTime(0, 0, 1, 0));
+
+    lMany := '';
+    for i := 0 to 12 do
+      AddSegment(lMany, Format('%d 9 * * *', [i]));
+    lPlan.Parse(lMany);
+    CheckNext(lBase + EncodeTime(9, 0, 0, 0));
+    Reject('0 9 * * *', '13 included segments and an exclusion', False,
+      lBase + EncodeTime(9, 0, 0, 0));
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronParsing.Union_HashSeedSharedWithExcept;
+var
+  lPlan: TCronSchedulePlan;
+  lBase, lNext: TDateTime;
+  h, m, s, ms: Word;
+  lDates: TDates;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lBase := EncodeDate(2028, 2, 29);
+    lPlan.HashSeed := 'initial-seed';
+    lPlan.ExceptPlan := 'H 9 * * *';
+    lPlan.HashSeed := 'plan-union-seed';
+    lPlan.Parse('H 8 * * * | H 9 * * * | H 9 * * *');
+    Assert.AreEqual(1, lPlan.GetOccurrencesBetween(lBase, lBase + 1, lDates));
+    Assert.IsTrue(lPlan.FindNextScheduleDate(lBase, lNext));
+    Assert.AreEqual(maxCron.Plan.CronDateTimeToMs(lDates[0]), maxCron.Plan.CronDateTimeToMs(lNext));
+    DecodeTime(lNext, h, m, s, ms);
+    Assert.AreEqual(8, Integer(h));
+    lPlan.ExceptPlan := '';
+    Assert.AreEqual(2, lPlan.GetOccurrencesBetween(lBase, lBase + 1, lDates));
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronParsing.Union_DialectChangeReparsesBoth;
+var
+  lPlan: TCronSchedulePlan;
+  lBase, lNext: TDateTime;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lBase := EncodeDate(2028, 2, 29);
+    lPlan.ExceptPlan := '1 0 * * * *';
+    lPlan.Dialect := cdQuartzSecondsFirst;
+    lPlan.Parse('0 5 * * * * | 1,2 0 * * * *');
+    Assert.IsTrue(lPlan.FindNextScheduleDate(lBase, lNext));
+    Assert.AreEqual(maxCron.Plan.CronDateTimeToMs(lBase + EncodeTime(0, 0, 2, 0)),
+      maxCron.Plan.CronDateTimeToMs(lNext));
+    lPlan.Dialect := cdMaxCron;
+    Assert.IsTrue(lPlan.FindNextScheduleDate(lBase, lNext));
+    Assert.AreEqual(maxCron.Plan.CronDateTimeToMs(lBase + EncodeTime(0, 2, 0, 0)),
+      maxCron.Plan.CronDateTimeToMs(lNext));
+  finally
+    lPlan.Free;
+  end;
+end;
 
 procedure TTestCronParsing.Parse_LargeSteps_AllFieldPaths(const aField, aDialect: Integer);
 const

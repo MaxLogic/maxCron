@@ -349,6 +349,22 @@ For standard cron-like behavior in tools, we should set `DayMatchMode := dmOr`.
 
 When we change `DayMatchMode` on an enabled event, or change scheduler `DefaultDayMatchMode` for enabled `dmDefault` events, maxCron recalculates `NextSchedule` immediately.
 
+### Combining cron schedules
+
+Separate plans with a pipe (`|`) to select occurrences from any segment. For
+example, `0 9 * * 1-5 | 0 11 * * 6,0` selects weekdays at 09:00 and weekends
+at 11:00. If several segments select the same time, that occurrence appears once.
+
+Every segment uses the same dialect. Year and seconds are set independently in
+each segment and use that dialect's defaults when omitted. The execution limit
+applies to the combined schedule. Any nonzero limit sets it, and all nonzero
+limits must agree. Hashed fields share one seed, so identical `H` tokens in
+the same field resolve identically. Use `H(range)` to vary a segment.
+
+Whitespace around the pipe is optional. A trailing comment ends the entire plan.
+Each segment must be a valid cron plan. `@reboot` must stand alone, and interval
+plans cannot be combined with a pipe.
+
 ## Interval events
 
 Use `AddInterval('poll', 100, Callback)` or `Add('poll', '@every 100ms', Callback)`
@@ -690,6 +706,34 @@ begin
 end;
 ```
 
+To edit or serialize a union with `TPlan`, call `SplitCronPlanUnion` first.
+Assign each returned segment to its own `TPlan.Text` and join the resulting
+texts with `' | '`. `TCronSchedulePlan` field properties such as `Minute`
+and `parts[]` refer to the first segment.
+
+### Excluding occurrences from plan queries
+
+Set `TCronSchedulePlan.ExceptPlan` to one cron plan or a pipe-separated union.
+Every matching occurrence is removed from next, previous, range and count
+queries. For example, parse `0 9 * * *` and assign `0 9 1 * *` to
+`ExceptPlan` to select 09:00 daily except on the first day of each month.
+
+When ExceptPlan is set, the plan and ExceptPlan together can have at most 12
+segments (`cCronExceptPlanMaxSegments`). Assigning a longer ExceptPlan, or
+parsing a longer plan while ExceptPlan is set, raises
+`A cron plan with ExceptPlan can have at most 12 segments in total` and keeps
+the previous texts. Segments that differ in one field can be merged into a
+list: `0 9 25 12 * | 0 9 26 12 *` becomes `0 9 25,26 12 *`. For long date
+lists, use the event's date exclusions. The limit bounds every Next, Previous
+and Count query: each distinct combination of active segments is evaluated
+once, and 12 segments allow at most 4,095 such combinations. Plans without
+ExceptPlan have no segment limit.
+
+The exclusion shares the plan's dialect, day match mode and hash seed.
+It accepts neither `@reboot` nor a nonzero execution limit. A blank value
+clears the exclusion. An invalid assignment raises and preserves the previous
+value. `Clear` keeps the exclusion when it clears the current schedule.
+
 ### Upcoming occurrences
 
 We can fetch the next N fire times from a parsed plan:
@@ -786,6 +830,9 @@ begin
   end;
 end;
 ```
+
+A union's description starts with "Any of:" and lists each segment in text
+order. An exclusion adds ". Except:" followed by its description.
 
 ## Scheduler lifecycle
 

@@ -18,6 +18,13 @@ type
   [TestFixture]
   TTestCronQuery = class
   public
+    [Test] procedure Union_RangeAndCountNoDuplicates;
+    [Test] procedure UnionExcept_PreviousRangeCount;
+    [Test] procedure UnionExceptOracle;
+    [Test] procedure UnionExcept_DayMatchChange;
+    [Test] procedure UnionExcept_DomainBoundaries;
+    [Test] procedure ExceptPlan_RangeEmitsTwoKeys;
+    [Test] procedure ExceptPlan_RangeVisitsOnlyNonzeroWords;
     [Test] procedure MidnightRangeRegressions;
     [Test] procedure PreviousExamples;
     [Test] procedure DomainAndExhaustion;
@@ -41,6 +48,389 @@ end;
 function Serial(const aDate: TDateTime): Int64;
 begin
   Result := CronFloorDiv(CronDateTimeToMs(aDate), 1000) + Int64(DateDelta) * 86400;
+end;
+
+
+procedure TTestCronQuery.Union_RangeAndCountNoDuplicates;
+var
+  lPlan: TCronSchedulePlan;
+  lDates: TDates;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Parse('0 * * * * | 0 9 * * *');
+    Assert.AreEqual(2, lPlan.GetOccurrencesBetween(Stamp('2028-02-29 08:00'),
+      Stamp('2028-02-29 10:00'), lDates));
+    Assert.AreEqual(Serial(Stamp('2028-02-29 08:00')), Serial(lDates[0]));
+    Assert.AreEqual(Serial(Stamp('2028-02-29 09:00')), Serial(lDates[1]));
+    Assert.AreEqual(2, lPlan.CountBetween(Stamp('2028-02-29 08:00'), Stamp('2028-02-29 10:00')));
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronQuery.UnionExcept_PreviousRangeCount;
+var
+  lPlan: TCronSchedulePlan;
+  lDates: TDates;
+  lDate, lCursor, lStart, lEnd: TDateTime;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Dialect := cdQuartzSecondsFirst;
+    lPlan.Parse('0,17,59 59 23 * * ? | 0,17 0 0 * * ?');
+    lPlan.ExceptPlan := '17 59 23 * * ? | 0 0 0 1 * ?';
+    lStart := Stamp('2026-12-31 23:59:00.001');
+    lEnd := Stamp('2027-01-01 00:00:17.001');
+    Assert.AreEqual(2, lPlan.GetOccurrencesBetween(lStart, lEnd, lDates));
+    Assert.AreEqual(Serial(Stamp('2026-12-31 23:59:59')), Serial(lDates[0]));
+    Assert.AreEqual(Serial(Stamp('2027-01-01 00:00:17')), Serial(lDates[1]));
+    Assert.AreEqual(1, lPlan.CountBetween(lStart, lEnd, 1));
+    Assert.IsTrue(lPlan.HasOccurrenceBetween(lStart, lEnd));
+    Assert.IsFalse(lPlan.HasOccurrenceBetween(Stamp('2027-01-01'), Stamp('2027-01-01 00:00:17')));
+    Assert.IsTrue(lPlan.FindPreviousScheduleDate(lEnd, lDate));
+    Assert.AreEqual(Serial(lDates[1]), Serial(lDate));
+    lCursor := lDate;
+    Assert.IsTrue(lPlan.FindPreviousScheduleDate(lCursor, lDate));
+    Assert.AreEqual(Serial(lDates[0]), Serial(lDate));
+    Assert.IsFalse(lPlan.FindNextScheduleDate(lStart, lDate, 0, Stamp('2026-12-31 23:59:58.999')));
+    Assert.IsTrue(lPlan.FindNextScheduleDate(lStart, lDate, Stamp('2027-01-01 00:00:17'), lEnd));
+    Assert.AreEqual(Serial(lDates[1]), Serial(lDate));
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronQuery.UnionExcept_DayMatchChange;
+var
+  lPlan: TCronSchedulePlan;
+  lDate, lStart, lEnd: TDateTime;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lStart := Stamp('2026-11-29');
+    lEnd := Stamp('2026-12-03');
+    lPlan.Parse('0 9 1 * MON | 0 11 1 * MON');
+    lPlan.ExceptPlan := '0 9 1 * MON';
+    Assert.AreEqual(0, lPlan.CountBetween(lStart, lEnd));
+    lPlan.DayMatchMode := dmOr;
+    Assert.AreEqual(2, lPlan.CountBetween(lStart, lEnd));
+    Assert.IsTrue(lPlan.FindNextScheduleDate(lStart, lDate, 0, lEnd));
+    Assert.AreEqual(Serial(Stamp('2026-11-30 11:00')), Serial(lDate));
+    lPlan.DayMatchMode := dmDefault;
+    Assert.AreEqual(0, lPlan.CountBetween(lStart, lEnd));
+    lPlan.Parse('0 9 1 * MON | 0 9 1 * TUE');
+    lPlan.ExceptPlan := '0 9 1 * MON,TUE';
+    Assert.AreEqual(0, lPlan.CountBetween(lStart, lEnd));
+    lPlan.DayMatchMode := dmOr;
+    Assert.AreEqual(0, lPlan.CountBetween(lStart, lEnd));
+    // AND field-wise subset cannot be reused in OR mode when a wildcard
+    // suppresses the OR on only one side.
+    lPlan.Parse('0 9 1 * MON | 0 11 1 * MON');
+    lPlan.DayMatchMode := dmAnd;
+    lPlan.ExceptPlan := '0 9 1 * * | 0 11 1 * *';
+    Assert.AreEqual(0, lPlan.CountBetween(lStart, lEnd));
+    lPlan.DayMatchMode := dmOr;
+    Assert.AreEqual(2, lPlan.CountBetween(lStart, lEnd));
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronQuery.UnionExcept_DomainBoundaries;
+var
+  lPlan: TCronSchedulePlan;
+  lDate, lCursor: TDateTime;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Parse('0 0 1 1 * 1900 | 59 23 31 12 * 3000 59');
+    lPlan.ExceptPlan := '0 0 1 1 * 1900';
+    Assert.IsTrue(lPlan.FindNextScheduleDate(Stamp('1900-01-01'), lDate));
+    Assert.AreEqual(Serial(Stamp('3000-12-31 23:59:59')), Serial(lDate));
+    lCursor := lDate;
+    Assert.IsFalse(lPlan.FindNextScheduleDate(lCursor, lDate));
+    Assert.IsTrue(lPlan.FindPreviousScheduleDate(Stamp('3001-01-01'), lDate));
+    Assert.AreEqual(Serial(Stamp('3000-12-31 23:59:59')), Serial(lDate));
+    lCursor := lDate;
+    Assert.IsFalse(lPlan.FindPreviousScheduleDate(lCursor, lDate));
+    Assert.AreEqual(1, lPlan.CountBetween(Stamp('1900-01-01'), Stamp('3001-01-01')));
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronQuery.ExceptPlan_RangeEmitsTwoKeys;
+var
+  lPlan: TCronSchedulePlan;
+  lDates: TDates;
+  lStart, lEnd, lDay: TDateTime;
+  lIndex: Integer;
+begin
+  lStart := CronMsToDateTime(3913228800000);
+  lEnd := CronMsToDateTime(3923596800000);
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Dialect := cdMaxCron;
+    lPlan.DayMatchMode := dmAnd;
+    lPlan.HashSeed := 'seed';
+    lPlan.Parse('0 0 * * * * 0,1');
+    lPlan.ExceptPlan := '0 0 * * 1,3,5 * 1';
+    Assert.AreEqual(188, lPlan.GetOccurrencesBetween(lStart, lEnd, lDates, 100000));
+    Assert.AreEqual(188, Integer(Length(lDates)));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(4, lPlan.DayMaskBuildCountForTests, 'Range bitmap builds');
+    Assert.AreEqual(2, lPlan.ExclusionKeyCountForTests, 'Range keys');
+    {$ENDIF}
+    lIndex := 0;
+    lDay := lStart;
+    while lDay < lEnd do
+    begin
+      Assert.AreEqual(Serial(lDay), Serial(lDates[lIndex]));
+      Inc(lIndex);
+      if not (DayOfWeek(lDay) in [2, 4, 6]) then
+      begin
+        Assert.AreEqual(Serial(lDay + EncodeTime(0, 0, 1, 0)), Serial(lDates[lIndex]));
+        Inc(lIndex);
+      end;
+      lDay := IncDay(lDay);
+    end;
+    Assert.AreEqual(188, lIndex);
+    Assert.AreEqual(188, lPlan.CountBetween(lStart, lEnd));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(2, lPlan.DayMaskBuildCountForTests, 'Count bitmap builds');
+    Assert.AreEqual(2, lPlan.ExclusionKeyCountForTests, 'Count keys');
+    {$ENDIF}
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronQuery.ExceptPlan_RangeVisitsOnlyNonzeroWords;
+const
+  cExpectedCount = 804264;
+var
+  lPlan: TCronSchedulePlan;
+  lDates: TDates;
+  lStart, lEnd: TDateTime;
+begin
+  lStart := EncodeDate(1900, 1, 1);
+  lEnd := EncodeDate(3001, 1, 1);
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Dialect := cdMaxCron;
+    lPlan.DayMatchMode := dmAnd;
+    lPlan.HashSeed := 'review-seed';
+    lPlan.Parse('0 0 * * * * 0 | 59 23 * * * * 59');
+    lPlan.ExceptPlan := '0 12 * * * * 0';
+    Assert.AreEqual(cExpectedCount, lPlan.GetOccurrencesBetween(lStart, lEnd, lDates, MaxInt));
+    Assert.AreEqual(cExpectedCount, Integer(Length(lDates)));
+    Assert.AreEqual(Serial(lStart), Serial(lDates[0]));
+    Assert.AreEqual(Serial(lStart + EncodeTime(23, 59, 59, 0)), Serial(lDates[1]));
+    Assert.AreEqual(Serial(lStart + 1), Serial(lDates[2]));
+    Assert.AreEqual(Serial(lEnd - 1 + EncodeTime(23, 59, 59, 0)), Serial(lDates[High(lDates)]));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(Int64(cExpectedCount), lPlan.EmissionWordVisitsForTests, 'Range emission word visits');
+    {$ENDIF}
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestCronQuery.UnionExceptOracle;
+type
+  TBranch = record
+    fHour, fMinute, fSecond, fDay, fWeekday, fMonth, fYear: Integer;
+  end;
+  TBranches = array of TBranch;
+var
+  lPlan: TCronSchedulePlan;
+  lBase, lExcept: TBranches;
+  lDialect: TMaxCronDialect;
+  lMode: TMaxCronDayMatchMode;
+  lSeed: Cardinal;
+  lText, lExceptText, lCase: string;
+  lStart, lEnd, lActual: TDateTime;
+  lExpected: TArray<Int64>;
+  lDates: TDates;
+  lDay, lFirst, lLast, ls: Int64;
+  i, j, k, h, m, s, lIndex: Integer;
+  lYear, lMonth, lDom, lDow: Word;
+  lBaseActive, lExceptActive: array[0..3] of Boolean;
+
+  function Pick(const aCount: Cardinal): Integer;
+  begin
+    lSeed := Cardinal((UInt64(lSeed) * 1664525 + 1013904223) and $FFFFFFFF);
+    Result := (lSeed shr 16) mod aCount;
+  end;
+
+  procedure Generate(var aBranches: TBranches; const aCount: Integer);
+  var
+    n: Integer;
+  begin
+    SetLength(aBranches, aCount);
+    for n := 0 to High(aBranches) do
+    begin
+      aBranches[n].fHour := Pick(4) * 7;
+      aBranches[n].fMinute := Pick(3) * 17;
+      aBranches[n].fSecond := 0;
+      if lDialect <> cdStandard then
+        aBranches[n].fSecond := Pick(3) * 17;
+      aBranches[n].fDay := Pick(4);
+      if aBranches[n].fDay = 3 then
+        aBranches[n].fDay := 29;
+      aBranches[n].fWeekday := Pick(8) - 1;
+      aBranches[n].fMonth := Pick(3);
+      if aBranches[n].fMonth = 1 then
+        aBranches[n].fMonth := 12;
+      aBranches[n].fYear := 0;
+      if (lDialect <> cdStandard) and (Pick(3) = 0) then
+        aBranches[n].fYear := YearOf(lStart) + Pick(2);
+    end;
+  end;
+
+  function Field(const aValue, aAny: Integer): string;
+  begin
+    if aValue = aAny then
+      Exit('*');
+    Result := IntToStr(aValue);
+  end;
+
+  function BuildText(const aBranches: TBranches): string;
+  var
+    lBranch: TBranch;
+    lClock, lDays, lBranchText: string;
+  begin
+    Result := '';
+    for lBranch in aBranches do
+    begin
+      lClock := Format('%d %d ', [lBranch.fMinute, lBranch.fHour]);
+      lDays := Field(lBranch.fDay, 0) + ' ' + Field(lBranch.fMonth, 0) + ' ';
+      if lDialect = cdQuartzSecondsFirst then
+      begin
+        if lBranch.fWeekday < 0 then
+          lDays := lDays + '?'
+        else
+          lDays := lDays + IntToStr(lBranch.fWeekday + 1);
+        lBranchText := IntToStr(lBranch.fSecond) + ' ' + lClock + lDays + ' ' + Field(lBranch.fYear, 0);
+      end else begin
+        lBranchText := lClock + lDays + Field(lBranch.fWeekday, -1);
+        if lDialect = cdMaxCron then
+          lBranchText := lBranchText + ' ' + Field(lBranch.fYear, 0) + ' ' + IntToStr(lBranch.fSecond);
+      end;
+      if Result <> '' then
+        Result := Result + ' | ';
+      Result := Result + lBranchText;
+    end;
+  end;
+
+  function MatchesDay(const aBranch: TBranch): Boolean;
+  var
+    lDomMatch, lDowMatch: Boolean;
+  begin
+    if ((aBranch.fYear <> 0) and (aBranch.fYear <> lYear)) or
+       ((aBranch.fMonth <> 0) and (aBranch.fMonth <> lMonth)) then
+      Exit(False);
+    lDomMatch := (aBranch.fDay = 0) or (aBranch.fDay = lDom);
+    lDowMatch := (aBranch.fWeekday < 0) or (aBranch.fWeekday = lDow);
+    if (lMode = dmOr) and (aBranch.fDay <> 0) and (aBranch.fWeekday >= 0) then
+      Result := lDomMatch or lDowMatch
+    else
+      Result := lDomMatch and lDowMatch;
+  end;
+
+  function MatchesSecond(const aBranches: TBranches; const aActive: array of Boolean): Boolean;
+  var
+    n: Integer;
+  begin
+    for n := 0 to High(aBranches) do
+      if aActive[n] and (aBranches[n].fHour = h) and (aBranches[n].fMinute = m) and
+        (aBranches[n].fSecond = s) then
+        Exit(True);
+    Result := False;
+  end;
+
+begin
+  lSeed := 114;
+  lPlan := nil;
+  try
+    for lDialect := Low(TMaxCronDialect) to High(TMaxCronDialect) do
+    begin
+      FreeAndNil(lPlan);
+      lPlan := TCronSchedulePlan.Create;
+      lPlan.Dialect := lDialect;
+      for i := 0 to 99 do
+      begin
+        if Odd(i) then
+          lStart := EncodeDate(2020 + i mod 13, 2, 14)
+        else
+          lStart := EncodeDate(2019 + i mod 13, 12, 14);
+        lEnd := lStart + 40;
+        lFirst := Trunc(lStart);
+        lLast := Trunc(lEnd) - 1;
+        lMode := TMaxCronDayMatchMode(i mod 3);
+        Generate(lBase, 1 + Pick(4));
+        Generate(lExcept, Pick(4));
+        if i mod 10 = 0 then
+          lExcept := Copy(lBase)
+        else if (i mod 10 = 1) and (Length(lExcept) <> 0) then
+        begin
+          lExcept[0] := lBase[0];
+          lExcept[0].fDay := 1;
+        end;
+        lText := BuildText(lBase);
+        lExceptText := BuildText(lExcept);
+        lCase := Format('dialect %d case %d mode %d: %s except %s', [Ord(lDialect), i, Ord(lMode), lText, lExceptText]);
+        lPlan.DayMatchMode := lMode;
+        lPlan.Parse(lText);
+        lPlan.ExceptPlan := lExceptText;
+        SetLength(lExpected, Length(lBase) * 40);
+        lIndex := 0;
+        for lDay := lFirst to lLast do
+        begin
+          DecodeDate(lDay, lYear, lMonth, lDom);
+          lDow := DayOfWeek(lDay) - 1;
+          for j := 0 to High(lBase) do
+            lBaseActive[j] := MatchesDay(lBase[j]);
+          for j := 0 to High(lExcept) do
+            lExceptActive[j] := MatchesDay(lExcept[j]);
+          for k := 0 to 1439 do
+          begin
+            h := k div 60;
+            m := k mod 60;
+            // All generated seconds are 0, 17 or 34. Other seconds cannot match.
+            for j := 0 to 2 do
+            begin
+              s := j * 17;
+              if MatchesSecond(lBase, lBaseActive) and not MatchesSecond(lExcept, lExceptActive) then
+              begin
+                ls := lDay * 86400 + k * 60 + s;
+                lExpected[lIndex] := ls;
+                Inc(lIndex);
+              end;
+            end;
+          end;
+        end;
+        Assert.AreEqual(lIndex, lPlan.GetOccurrencesBetween(lStart, lEnd, lDates), lCase);
+        for j := 0 to lIndex - 1 do
+          Assert.AreEqual(lExpected[j], CronDateTimeToMs(lDates[j]) div 1000, lCase);
+        Assert.AreEqual(lIndex, lPlan.GetNextOccurrences(lIndex + 1, CronSecondToDateTime(lFirst * 86400 - 1),
+          lDates, 0, CronSecondToDateTime((lLast + 1) * 86400 - 1)), lCase);
+        for j := 0 to lIndex - 1 do
+          Assert.AreEqual(lExpected[j], CronDateTimeToMs(lDates[j]) div 1000, lCase);
+        for j := lIndex - 1 downto 0 do
+        begin
+          Assert.IsTrue(lPlan.FindPreviousScheduleDate(lEnd, lActual), lCase);
+          Assert.AreEqual(lExpected[j], CronDateTimeToMs(lActual) div 1000, lCase);
+          lEnd := lActual;
+        end;
+        if lPlan.FindPreviousScheduleDate(lEnd, lActual) then
+          Assert.IsTrue(CronDateTimeToMs(lActual) < CronDateTimeToMs(lStart), lCase);
+      end;
+    end;
+  finally
+    lPlan.Free;
+  end;
 end;
 
 procedure TTestCronQuery.PreviousExamples;

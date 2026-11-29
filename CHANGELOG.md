@@ -5,6 +5,7 @@ All notable user-visible changes to this project will be documented in this file
 ## [Unreleased]
 
 ### Added
+- Cron plan text supports pipe-separated unions with one occurrence per matching time. `TCronSchedulePlan.ExceptPlan` removes matching occurrences from plan queries. `Describe` lists union branches and exclusions, and `SplitCronPlanUnion` exposes segments for editing with `TPlan`. When ExceptPlan is set, the plan and ExceptPlan together can have at most 12 segments (`cCronExceptPlanMaxSegments`).
 - Immutable holiday calendars in `maxCron.Holidays`, with custom rules, PL, nationwide DE and US-FED profiles, and import of all-day iCalendar events, including from Unicode file paths.
 - Day-of-month and day-of-week fields accept comma lists of modifiers and regular values in every dialect. Bare day-of-week `L` selects Saturday. Descriptions for these forms give the time, month and year limits, and day rules. They distinguish a weekday condition in AND mode from an additional set of days in OR mode.
 - Linux support: Delphi 12 Linux64 and FPC trunk 3.3.1 on x86_64, and FPC trunk 3.3.1 on aarch64. LOCAL comes from TZif data (`TZ`, then `/etc/localtime`). FPC programs must list `cthreads` first.

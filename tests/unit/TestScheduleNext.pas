@@ -7,11 +7,11 @@ uses
   {$IFDEF FPC}
   Classes, DateUtils, SysUtils,
   DUnitX.TestFramework,
-  maxCron
+  maxCron, maxCron.Plan
   {$ELSE}
   System.Classes, System.DateUtils, System.SysUtils,
   DUnitX.TestFramework,
-  maxCron
+  maxCron, maxCron.Plan
   {$ENDIF};
 
 type
@@ -20,6 +20,7 @@ type
   private
     function FindRepoRootDir: string;
     procedure AssertNext(const aExpr: string; const aBase, aExpected: TDateTime);
+    procedure AssertCoveredCombinations(const aIncluded, aExcluded: string; const aExpected: Integer);
   public
     [Test]
     procedure Next_SecondDefaultsToZero;
@@ -110,9 +111,320 @@ type
 
     [Test]
     procedure Next_GetNextOccurrences_InvalidPlan;
+    [Test] procedure Union_WeekdayWeekendExample;
+    [Test] procedure Union_NoDuplicateOccurrence;
+    [Test] procedure ExceptPlan_DailyExceptFirst;
+    [Test] procedure ExceptPlan_CoversAll_FastPath;
+    [Test] procedure ExceptPlan_CoversAll_BoundedWalk;
+    [Test] procedure ExceptPlan_Memoizes28Combinations;
+    [Test] procedure ExceptPlan_LimitParity;
+    [Test] procedure ExceptPlan_LimitCalendarCoverage;
+    [Test] procedure ExceptPlan_LimitMaxKeysCount;
+    [Test] procedure Describe_UnionAndExcept;
   end;
 
 implementation
+
+
+procedure TTestScheduleNext.Union_WeekdayWeekendExample;
+var
+  lPlan: TCronSchedulePlan;
+  lDates: TDates;
+  lMonday: TDateTime;
+  i, h: Integer;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lMonday := EncodeDate(2026, 11, 30);
+    lPlan.Parse('0 9 * * 1-5 | 0 11 * * 6,0');
+    Assert.AreEqual(7, lPlan.GetNextOccurrences(7, lMonday, lDates));
+    for i := 0 to 6 do
+    begin
+      h := 9;
+      if i >= 5 then
+        h := 11;
+      Assert.AreEqual(maxCron.Plan.CronDateTimeToMs(lMonday + i + EncodeTime(h, 0, 0, 0)),
+        maxCron.Plan.CronDateTimeToMs(lDates[i]));
+    end;
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestScheduleNext.Union_NoDuplicateOccurrence;
+var
+  lPlan: TCronSchedulePlan;
+  lDates: TDates;
+  lBase: TDateTime;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lBase := EncodeDateTime(2028, 2, 29, 8, 59, 59, 0);
+    lPlan.Parse('0 * * * * | 0 9 * * *');
+    Assert.AreEqual(2, lPlan.GetNextOccurrences(2, lBase, lDates));
+    Assert.AreEqual(maxCron.Plan.CronDateTimeToMs(IncSecond(lBase)), maxCron.Plan.CronDateTimeToMs(lDates[0]));
+    Assert.AreEqual(maxCron.Plan.CronDateTimeToMs(IncSecond(lBase, 3601)), maxCron.Plan.CronDateTimeToMs(lDates[1]));
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestScheduleNext.ExceptPlan_DailyExceptFirst;
+var
+  lPlan: TCronSchedulePlan;
+  lNext: TDateTime;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Parse('0 9 * * *');
+    lPlan.ExceptPlan := '0 9 1 * *';
+    Assert.IsTrue(lPlan.FindNextScheduleDate(EncodeDate(2028, 3, 1), lNext));
+    Assert.AreEqual(maxCron.Plan.CronDateTimeToMs(EncodeDateTime(2028, 3, 2, 9, 0, 0, 0)),
+      maxCron.Plan.CronDateTimeToMs(lNext));
+    Assert.IsTrue(lPlan.FindPreviousScheduleDate(EncodeDate(2028, 3, 2), lNext));
+    Assert.AreEqual(maxCron.Plan.CronDateTimeToMs(EncodeDateTime(2028, 2, 29, 9, 0, 0, 0)),
+      maxCron.Plan.CronDateTimeToMs(lNext));
+    // A positive ValidTo still bounds the search when it rounds to zero milliseconds.
+    Assert.IsFalse(lPlan.FindNextScheduleDate(EncodeDate(2028, 3, 1), lNext, 0, 1E-12),
+      'A positive ValidTo is a bound');
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestScheduleNext.ExceptPlan_CoversAll_FastPath;
+var
+  lPlan: TCronSchedulePlan;
+  lDate: TDateTime;
+  lOldHour: TCronPart;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Parse('0 9 * * *');
+    lPlan.ExceptPlan := '* 9 * * *';
+    Assert.IsFalse(lPlan.FindNextScheduleDate(EncodeDate(2028, 2, 29), lDate));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(0, lPlan.DayMaskBuildCountForTests, 'Next should use the coverage shortcut');
+    {$ENDIF}
+    lPlan.Hour.Data := '10';
+    Assert.IsTrue(lPlan.FindNextScheduleDate(EncodeDate(2028, 2, 29), lDate));
+    Assert.AreEqual(maxCron.Plan.CronDateTimeToMs(EncodeDateTime(2028, 2, 29, 10, 0, 0, 0)),
+      maxCron.Plan.CronDateTimeToMs(lDate));
+    lOldHour := lPlan.Hour;
+    lPlan.Hour := TCronPart.Create(ckHour);
+    lOldHour.Free;
+    lPlan.Hour.Data := '9';
+    Assert.IsFalse(lPlan.FindPreviousScheduleDate(EncodeDate(2028, 3, 1), lDate));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(0, lPlan.DayMaskBuildCountForTests, 'Previous should use the coverage shortcut');
+    {$ENDIF}
+    Assert.AreEqual(0, lPlan.CountBetween(EncodeDate(2028, 2, 1), EncodeDate(2028, 3, 1)));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(0, lPlan.DayMaskBuildCountForTests, 'Count should use the coverage shortcut');
+    {$ENDIF}
+    lPlan.ExceptPlan := '* * * * *';
+    Assert.IsFalse(lPlan.FindNextScheduleDate(EncodeDate(2028, 2, 29), lDate));
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestScheduleNext.ExceptPlan_CoversAll_BoundedWalk;
+const
+  cIncluded = '* * * * 0-2 * * | * * * * 2-4 * * | * * * * 4-6 * * | * * * * 6,0 * *';
+  cExcluded = '* 0-14 1-15 * * * * | * 0-14 16-31 * * * * | * 15-23 * * 0-4 * * | * 15-23 * * 2-6 * *';
+var
+  lPlan: TCronSchedulePlan;
+  lDate, lBase: TDateTime;
+
+  {$IFDEF MAXCRON_TESTS}
+  procedure AssertBoundedWork(const aQuery: string);
+  const
+    cMaxMaskBuilds = 16;
+  var
+    lBuilds: Integer;
+  begin
+    // Fourteen active branch combinations recur over the full date domain.
+    lBuilds := lPlan.DayMaskBuildCountForTests;
+    Assert.IsTrue((lBuilds > 0) and (lBuilds <= cMaxMaskBuilds),
+      Format('%s built %d day masks, expected 1..%d', [aQuery, lBuilds, cMaxMaskBuilds]));
+  end;
+  {$ENDIF}
+
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lBase := EncodeDate(2026, 1, 1);
+    lPlan.Parse('0 9 * * *');
+    lPlan.ExceptPlan := '0 9 1-15 * * | 0 9 16-31 * *';
+    Assert.IsFalse(lPlan.FindNextScheduleDate(lBase, lDate));
+    Assert.IsFalse(lPlan.FindPreviousScheduleDate(lBase, lDate));
+    Assert.AreEqual(0, lPlan.CountBetween(lBase, EncodeDate(3001, 1, 1)));
+
+    lPlan.Dialect := cdMaxCron;
+    lPlan.DayMatchMode := dmAnd;
+    lPlan.HashSeed := 'review-seed';
+    lPlan.Parse(cIncluded);
+    lPlan.ExceptPlan := cExcluded;
+    lBase := EncodeDate(1900, 1, 1);
+    Assert.IsFalse(lPlan.FindNextScheduleDate(lBase - OneSecond, lDate));
+    {$IFDEF MAXCRON_TESTS}
+    AssertBoundedWork('Next');
+    {$ENDIF}
+    Assert.IsFalse(lPlan.FindPreviousScheduleDate(EncodeDate(3001, 1, 1), lDate));
+    {$IFDEF MAXCRON_TESTS}
+    AssertBoundedWork('Previous');
+    {$ENDIF}
+    Assert.AreEqual(0, lPlan.CountBetween(lBase, EncodeDate(3001, 1, 1)));
+    {$IFDEF MAXCRON_TESTS}
+    AssertBoundedWork('Count');
+    {$ENDIF}
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestScheduleNext.AssertCoveredCombinations(const aIncluded, aExcluded: string;
+  const aExpected: Integer);
+var
+  lPlan: TCronSchedulePlan;
+  lDate, lStart, lEnd: TDateTime;
+  lDates: TDates;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Dialect := cdMaxCron;
+    lPlan.DayMatchMode := dmAnd;
+    lPlan.Parse(aIncluded);
+    lPlan.ExceptPlan := aExcluded;
+    lStart := EncodeDate(1900, 1, 1);
+    lEnd := EncodeDate(3001, 1, 1);
+
+    Assert.IsFalse(lPlan.FindNextScheduleDate(lStart - OneSecond, lDate));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(aExpected, lPlan.DayMaskBuildCountForTests, 'Next bitmap builds');
+    Assert.AreEqual(aExpected, lPlan.ExclusionKeyCountForTests, 'Next keys');
+    {$ENDIF}
+    Assert.IsFalse(lPlan.FindPreviousScheduleDate(lEnd, lDate));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(aExpected, lPlan.DayMaskBuildCountForTests, 'Previous bitmap builds');
+    Assert.AreEqual(aExpected, lPlan.ExclusionKeyCountForTests, 'Previous keys');
+    {$ENDIF}
+    Assert.AreEqual(0, lPlan.CountBetween(lStart, lEnd));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(aExpected, lPlan.DayMaskBuildCountForTests, 'Count bitmap builds');
+    Assert.AreEqual(aExpected, lPlan.ExclusionKeyCountForTests, 'Count keys');
+    {$ENDIF}
+    Assert.AreEqual(0, lPlan.GetOccurrencesBetween(lStart, lEnd, lDates));
+    Assert.AreEqual(0, Integer(Length(lDates)));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(aExpected, lPlan.DayMaskBuildCountForTests, 'Range bitmap builds');
+    Assert.AreEqual(aExpected, lPlan.ExclusionKeyCountForTests, 'Range keys');
+    {$ENDIF}
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestScheduleNext.ExceptPlan_Memoizes28Combinations;
+const
+  cIncluded = '* * * * 0-2 * * | * * * * 2-4 * * | * * * * 4-6 * * | * * * * 6,0 * *';
+  cExcluded = '* 0-11 * * * * * | * 12-23 * * * * * | ' +
+    '* 0-11 1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31 * * * * | ' +
+    '* 12-23 3,4,7,8,11,12,15,16,19,20,23,24,27,28,31 * * * *';
+begin
+  // Every one of the seven weekday signatures occurs with each of the four DOM signatures.
+  AssertCoveredCombinations(cIncluded, cExcluded, 28);
+end;
+
+function ActiveBitValues(const aLow, aHigh, aBit: Integer): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := aLow to aHigh do
+    if ((i - aLow) and (1 shl aBit)) <> 0 then
+    begin
+      if Result <> '' then
+        Result := Result + ',';
+      Result := Result + IntToStr(i);
+    end;
+end;
+
+procedure TTestScheduleNext.ExceptPlan_LimitParity;
+var
+  lExcluded: string;
+  i: Integer;
+begin
+  lExcluded := '* * * * * * */2 | * * * * * * 1-59/2';
+  for i := 0 to 8 do
+    lExcluded := lExcluded + ' | * * * * * ' + ActiveBitValues(1900, 3000, i) + ' 0-10';
+  AssertCoveredCombinations('* * * * * * *', lExcluded, 512);
+end;
+
+procedure TTestScheduleNext.ExceptPlan_LimitCalendarCoverage;
+var
+  lExcluded: string;
+  i: Integer;
+begin
+  lExcluded := '* * 1-15 * * * */2 | * * 1-15 * * * 1-59/2 | ' +
+    '* * 16-31 * * * */2 | * * 16-31 * * * 1-59/2';
+  for i := 0 to 6 do
+    lExcluded := lExcluded + Format(' | * * * * * %s %d', [ActiveBitValues(1900, 3000, i), i + 3]);
+  AssertCoveredCombinations('* * * * * * *', lExcluded, 256);
+end;
+
+procedure TTestScheduleNext.ExceptPlan_LimitMaxKeysCount;
+var
+  lPlan: TCronSchedulePlan;
+  lExcluded: string;
+  lDate, lStart, lEnd: TDateTime;
+  i: Integer;
+begin
+  lExcluded := '* * ' + ActiveBitValues(1, 31, 0) + ' * * * 0-10';
+  for i := 1 to 4 do
+    lExcluded := lExcluded + ' | * * ' + ActiveBitValues(1, 31, i) + ' * * * 0-10';
+  for i := 0 to 5 do
+    lExcluded := lExcluded + ' | * * * * * ' + ActiveBitValues(1900, 3000, i) + ' 0-10';
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Parse('0 0 * * * * *');
+    lPlan.ExceptPlan := lExcluded;
+    lStart := EncodeDate(1900, 1, 1);
+    lEnd := EncodeDate(3001, 1, 1);
+    Assert.AreEqual(19706844, lPlan.CountBetween(lStart, lEnd, MaxInt));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(1984, lPlan.DayMaskBuildCountForTests, 'Count bitmap builds');
+    Assert.AreEqual(1984, lPlan.ExclusionKeyCountForTests, 'Count keys');
+    {$ENDIF}
+    Assert.IsTrue(lPlan.FindNextScheduleDate(lStart - OneSecond, lDate));
+    Assert.AreEqual(CronDateTimeToMs(lStart), CronDateTimeToMs(lDate));
+    {$IFDEF MAXCRON_TESTS}
+    Assert.AreEqual(1, lPlan.DayMaskBuildCountForTests, 'Next bitmap builds');
+    Assert.AreEqual(1, lPlan.ExclusionKeyCountForTests, 'Next keys');
+    {$ENDIF}
+  finally
+    lPlan.Free;
+  end;
+end;
+
+procedure TTestScheduleNext.Describe_UnionAndExcept;
+var
+  lPlan: TCronSchedulePlan;
+begin
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Parse('0 9 * * 1-5 | 0 11 * * 6,0');
+    Assert.AreEqual('Any of: Every week on Mon,Tue,Wed,Thu,Fri at 09:00; Every week on Sun,Sat at 11:00',
+      lPlan.Describe);
+    lPlan.ExceptPlan := '0 9 1 * * | 0 11 L * *';
+    Assert.AreEqual('Any of: Every week on Mon,Tue,Wed,Thu,Fri at 09:00; Every week on Sun,Sat at 11:00' +
+      '. Except: Any of: Every month on day 1 at 09:00; Every month on the last day at 11:00',
+      lPlan.Describe);
+  finally
+    lPlan.Free;
+  end;
+end;
 
 function TTestScheduleNext.FindRepoRootDir: string;
 var
@@ -643,6 +955,48 @@ var
       CronDateTimeToMs(lDate), 'OR with full-range DOM must still wait for Saturday');
   end;
 
+  procedure CheckUnionRow;
+  var
+    lUnion, lOther: TCronSchedulePlan;
+    lOtherExpr, lOtherText, lActual: string;
+    lDescriptions: TArray<string>;
+  begin
+    if lDialect = cdQuartzSecondsFirst then
+    begin
+      lOtherExpr := '17 20 12 7W,LW FEB ?';
+      lOtherText := 'At 12:20:17';
+    end else begin
+      lOtherExpr := '20 12 7W,LW FEB *';
+      lOtherText := 'At 12:20';
+    end;
+    lOtherText := lOtherText + ' in Feb on the weekday nearest day 7 and the last weekday';
+    lUnion := TCronSchedulePlan.Create;
+    lOther := nil;
+    try
+      lOther := TCronSchedulePlan.Create;
+      lOther.Dialect := lDialect;
+      lOther.Parse(lOtherExpr);
+      lUnion.Dialect := lDialect;
+      lUnion.DayMatchMode := lMode;
+      lUnion.Parse(lExpr + ' | ' + lOtherExpr);
+      lUnion.ExceptPlan := lOtherExpr + ' | ' + lExpr;
+      lActual := lUnion.Describe;
+      // The entire composition also checks the label count and each day/scope clause.
+      Assert.AreEqual('Any of: ' + ExpectedComposition(False) + '; ' + lOtherText +
+        '. Except: Any of: ' + lOtherText + '; ' + ExpectedComposition(False), lActual, lExpr);
+      lDescriptions := lActual.Split([';']);
+      CheckDescribedTime(lPlan, Copy(lDescriptions[0], Length('Any of: ') + 1, MaxInt), lExpr);
+      CheckDescribedTime(lOther, Trim(Copy(lDescriptions[1], 1, Pos('. Except: ', lDescriptions[1]) - 1)),
+        lOtherExpr);
+      CheckDescribedTime(lOther, Copy(lDescriptions[1], Pos('Any of: ', lDescriptions[1]) +
+        Length('Any of: '), MaxInt), lOtherExpr);
+      CheckDescribedTime(lPlan, Trim(lDescriptions[2]), lExpr);
+    finally
+      lOther.Free;
+      lUnion.Free;
+    end;
+  end;
+
   procedure CheckRows;
   var
     lRowMode: TMaxCronDayMatchMode;
@@ -678,6 +1032,7 @@ var
         Assert.AreEqual(5, lColumns.Count, lExpr);
         Assert.AreEqual('', lColumns[4], lExpr);
         Expect(lText = ExpectedComposition(False), 'expected "' + ExpectedComposition(False) + '"');
+        CheckUnionRow;
         lCheckDayModes := True;
       end;
     end;

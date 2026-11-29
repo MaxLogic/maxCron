@@ -11,6 +11,11 @@ uses
   {$ENDIF};
 
 const
+  cCronPlanUnionLimitConflict = 'Cron plan segments have different execution limits';
+  cCronPlanUnionReboot = '@reboot cannot be combined with other cron plans';
+  cCronExceptPlanLimit = 'ExceptPlan cannot have an execution limit';
+  cCronExceptPlanMaxSegments = 12;
+  cCronExceptPlanSegmentLimit = 'A cron plan with ExceptPlan can have at most 12 segments in total';
   cIntervalPlanInvalid = 'Invalid interval plan';
   cIntervalPlanOutOfRange = 'Interval plan value out of range';
   cCronUsPerMs = 1000;
@@ -133,6 +138,7 @@ type
     fDowItems: TArray<TDowItem>;
     fDowOneBased: Boolean;
     fHasBareDow: Boolean;
+    fGeneration: Cardinal;
     fHashSeed: string;
 
     procedure Parse;
@@ -161,7 +167,7 @@ type
       out aDay: Word): Boolean;
     function TryGetDowSpecialDay(const aYear, aMonth: Word; const aItem: TDowItem;
       out aDay: Word): Boolean;
-    function DaysInSpecialField(const aYear, aMonth: Word): TMonthDays;
+    function DaysInField(const aYear, aMonth: Word): TMonthDays;
     function PushSpecialDay(var aDate: TDateTime): Boolean;
     function DescribeDomItem(const aItem: TDomItem; const aInList: Boolean): string;
     function HasModifierList: Boolean;
@@ -205,6 +211,12 @@ type
 
   // this is a helper class to calculate and parse the schedule plan
   TCronSchedulePlan = class
+  private type
+    TSegments = TArray<TCronSchedulePlan>;
+    TPartVersion = record
+      fPart: TCronPart;
+      fGeneration: Cardinal;
+    end;
   private
     FSecond: TCronPart;
     FMinute: TCronPart;
@@ -218,6 +230,17 @@ type
     fDialect: TmaxCronDialect;
     fLastPlan: string;
     fHashSeed: string;
+    fSegments, fExceptSegments: TSegments;
+    fExceptPlan: string;
+    fSearchMask: TArray<UInt64>;
+    fFirstWord, fLastWord: Integer;
+    fPartVersions: array[TPartKind] of TPartVersion;
+    fMaskDayMode: TmaxCronDayMatchMode;
+    fCoverageValid, fFullyCovered: Boolean;
+    {$IFDEF MAXCRON_TESTS}
+    fDayMaskBuildCount, fExclusionKeyCount: Integer;
+    fEmissionWordVisits: Int64;
+    {$ENDIF}
 
     function GetParts(PartKind: TPartKind): TCronPart;
     function DomMatchesDate(const aDate: TDateTime): Boolean;
@@ -231,6 +254,27 @@ type
     procedure SetSecond(const Value: TCronPart);
     procedure SetYear(const Value: TCronPart);
     procedure SetDialect(const Value: TmaxCronDialect);
+    procedure SetDayMatchMode(const aValue: TmaxCronDayMatchMode);
+    procedure SetExceptPlan(const aValue: string);
+    procedure ClearParts;
+    procedure ParseSingle(const aPlan: string);
+    function ParseSegment(const aSegment: string): TCronSchedulePlan;
+    class procedure FreeSegments(var aSegments: TSegments); static;
+    function DescribeSingle: string;
+    class function DescribeSegments(const aFirst: TCronSchedulePlan; const aRest: TSegments;
+      const aStartIndex: Integer = 0): string; static;
+    function RefreshSearchMask: Boolean;
+    function StartExclusionQuery: Boolean;
+    procedure RefreshCoverage;
+    function CoversSegment(const aSegment: TCronSchedulePlan): Boolean;
+    function SearchUnion(const aAnchor, aValidTo: TDateTime; const aForward: Boolean;
+      out aDate: TDateTime): Boolean;
+    function SearchUnexcluded(const aAnchor, aValidTo: TDateTime; const aForward: Boolean;
+      out aDate: TDateTime): Boolean;
+    function SingleFindNextFromCandidate(const aCandidate, aValidTo: TDateTime;
+      out aNextDateTime: TDateTime): Boolean;
+    function SingleFindPreviousScheduleDate(const aBaseDate: TDateTime;
+      out aPreviousDateTime: TDateTime): Boolean;
     function UsesDayOr: Boolean;
     function DescribeTimeText(const aPreserveFieldList: Boolean): string;
     function DescribeComposed(const aPreserveFieldList: Boolean): string;
@@ -240,6 +284,8 @@ type
     function FindNextFromCandidate(const aCandidate, aValidTo: TDateTime;
       out aNextDateTime: TDateTime): Boolean;
     function TryFindLastMatchingDay(const aYear, aMonth, aMaxDay: Word; out aDay: Word): Boolean;
+    function CollectUnexcluded(const aLower, aLast: Int64; const aLimit: Integer;
+      const aStore: Boolean; out aDates: TDates): Integer;
     function CollectBetween(const aStart, aEnd: TDateTime; const aLimit: Integer;
       const aStore: Boolean; out aDates: TDates): Integer;
   public
@@ -278,12 +324,24 @@ type
     property Month: TCronPart read FMonth write SetMonth;
     property Day_of_the_Week: TCronPart read FDayOfTheWeek write SetDayOfTheWeek;
     property Year: TCronPart read FYear write SetYear;
+    /// Individual parts select the fields of the first segment.
     property parts[PartKind: TPartKind]: TCronPart read GetParts write SetParts;
     property ExecutionLimit: LongWord read fExecutionLimit;
-    property DayMatchMode: TmaxCronDayMatchMode read fDayMatchMode write fDayMatchMode;
+    property DayMatchMode: TmaxCronDayMatchMode read fDayMatchMode write SetDayMatchMode;
+    {$IFDEF MAXCRON_TESTS}
+    // Number of bitmaps built during the last exclusion query, including any rebuilt for output.
+    property DayMaskBuildCountForTests: Integer read fDayMaskBuildCount;
+    property ExclusionKeyCountForTests: Integer read fExclusionKeyCount;
+    property EmissionWordVisitsForTests: Int64 read fEmissionWordVisits;
+    {$ENDIF}
+    /// Removes occurrences matching any segment of this text. An invalid assignment preserves the previous text.
+    property ExceptPlan: string read fExceptPlan write SetExceptPlan;
     property Dialect: TmaxCronDialect read fDialect write SetDialect;
     property HashSeed: string read fHashSeed write fHashSeed;
   end;
+
+/// Strips the trailing comment, splits at '|' and trims each segment.
+function SplitCronPlanUnion(const aPlan: string): TArray<string>;
 
 /// Floor / ceiling division for aDivisor > 0, including negative aValue.
 function CronFloorDiv(const aValue, aDivisor: Int64): Int64;
@@ -317,6 +375,11 @@ uses
 
 const
   cCronMaxLastDayOffset = 30;
+  cCronMaskWordBits = 64;
+  cCronMaskWords = cCronSecondsPerDay div cCronMaskWordBits;
+  cDescribeAnyOf = 'Any of: %0:s';
+  cDescribeUnionSeparator = '; ';
+  cDescribeExcept = '%0:s. Except: %1:s';
   cDescribeLastDayMinusDays = 'the last day minus %d days';
   cDescribeLastWeekdayMinusWeekdays = 'the last weekday minus %d weekdays';
   cDescribeNearestDay = 'the weekday nearest day %d';
@@ -518,13 +581,50 @@ begin
   Result := TrimRight(Result);
 end;
 
-function IsCronIntervalPlan(const aPlan: string): Boolean;
+function SplitStrippedCronPlan(const aText: string): TArray<string>;
 var
-  s: string;
+  i, lCount, lStart, lIndex: Integer;
 begin
-  s := Trim(StripCronComment(aPlan));
+  lCount := 1;
+  for i := 1 to Length(aText) do
+    if aText[i] = '|' then
+      Inc(lCount);
+  Result := nil;
+  SetLength(Result, lCount);
+  lStart := 1;
+  lIndex := 0;
+  for i := 1 to Length(aText) do
+    if aText[i] = '|' then
+    begin
+      Result[lIndex] := Trim(Copy(aText, lStart, i - lStart));
+      Inc(lIndex);
+      lStart := i + 1;
+    end;
+  Result[lIndex] := Trim(Copy(aText, lStart, MaxInt));
+end;
+
+function SplitCronPlanUnion(const aPlan: string): TArray<string>;
+begin
+  Result := SplitStrippedCronPlan(StripCronComment(aPlan));
+end;
+
+function IsCronIntervalSegment(const s: string): Boolean;
+begin
   Result := CronSameTextAscii(Copy(s, 1, 6), '@every') and
     ((Length(s) = 6) or ((Length(s) > 6) and (s[7] <= ' ')));
+end;
+
+function IsCronIntervalPlan(const aPlan: string): Boolean;
+var
+  s, lSegment: string;
+begin
+  s := Trim(StripCronComment(aPlan));
+  if Pos('|', s) = 0 then
+    Exit(IsCronIntervalSegment(s));
+  for lSegment in SplitStrippedCronPlan(s) do
+    if IsCronIntervalSegment(lSegment) then
+      Exit(True);
+  Result := False;
 end;
 
 function ReadIntervalNumber(const aText: string; var aPosition: Integer;
@@ -576,6 +676,8 @@ begin
   Result := False;
   if not IsCronIntervalPlan(aPlan) then Exit;
   s := CronLowerAscii(Trim(StripCronComment(aPlan)));
+  if Pos('|', s) > 0 then
+    Exit;
   lPosition := 7;
   SkipIntervalWhitespace(s, lPosition);
   if not ReadIntervalNumber(s, lPosition, lValue, lOverflow) then Exit;
@@ -772,7 +874,22 @@ end;
 
 { TCronSchedulePlan }
 
+class procedure TCronSchedulePlan.FreeSegments(var aSegments: TSegments);
+var
+  lSegment: TCronSchedulePlan;
+begin
+  for lSegment in aSegments do
+    lSegment.Free;
+  aSegments := nil;
+end;
+
 procedure TCronSchedulePlan.Clear;
+begin
+  FreeSegments(fSegments);
+  ClearParts;
+end;
+
+procedure TCronSchedulePlan.ClearParts;
 var
   pk: TPartKind;
 begin
@@ -800,6 +917,8 @@ destructor TCronSchedulePlan.Destroy;
 var
   pk: TPartKind;
 begin
+  FreeSegments(fSegments);
+  FreeSegments(fExceptSegments);
   for pk := Low(TPartKind) to High(TPartKind) do
     parts[pk].Free;
   inherited;
@@ -896,7 +1015,7 @@ begin
   Result := True;
 end;
 
-function TCronSchedulePlan.FindNextFromCandidate(const aCandidate, aValidTo: TDateTime;
+function TCronSchedulePlan.SingleFindNextFromCandidate(const aCandidate, aValidTo: TDateTime;
   out aNextDateTime: TDateTime): Boolean;
 var
   lValidToMs: Int64;
@@ -987,6 +1106,736 @@ begin
   Result := CronFloorDiv(CronDateTimeToMs(aDate), cCronMsPerSecond);
 end;
 
+function TCronSchedulePlan.RefreshSearchMask: Boolean;
+var
+  pk: TPartKind;
+  lPart: TCronPart;
+  h, m, s: Word;
+  lHours: set of 0..23;
+  lMinutes, lSeconds: set of 0..59;
+  lSecondOfDay, lWord: Integer;
+begin
+  Result := (Length(fSearchMask) = 0) or (fMaskDayMode <> fDayMatchMode);
+  for pk := Low(TPartKind) to High(TPartKind) do
+  begin
+    lPart := parts[pk];
+    if (fPartVersions[pk].fPart <> lPart) or (fPartVersions[pk].fGeneration <> lPart.fGeneration) then
+      Result := True;
+  end;
+  if not Result then
+    Exit;
+
+  lHours := [];
+  lMinutes := [];
+  lSeconds := [];
+  for h := 0 to 23 do
+    if Hour.NextVal(h) = h then
+      Include(lHours, h);
+  for m := 0 to 59 do
+    if Minute.NextVal(m) = m then
+      Include(lMinutes, m);
+  for s := 0 to 59 do
+    if Second.NextVal(s) = s then
+      Include(lSeconds, s);
+
+  SetLength(fSearchMask, cCronMaskWords);
+  FillChar(fSearchMask[0], cCronMaskWords * SizeOf(UInt64), 0);
+  for h in lHours do
+    for m in lMinutes do
+      for s in lSeconds do
+      begin
+        lSecondOfDay := h * SecsPerHour + m * SecsPerMin + s;
+        lWord := lSecondOfDay div cCronMaskWordBits;
+        fSearchMask[lWord] := fSearchMask[lWord] or (UInt64(1) shl (lSecondOfDay mod cCronMaskWordBits));
+      end;
+  fFirstWord := 0;
+  while (fFirstWord < cCronMaskWords) and (fSearchMask[fFirstWord] = 0) do
+    Inc(fFirstWord);
+  fLastWord := cCronMaskWords - 1;
+  while (fLastWord >= fFirstWord) and (fSearchMask[fLastWord] = 0) do
+    Dec(fLastWord);
+
+  for pk := Low(TPartKind) to High(TPartKind) do
+  begin
+    lPart := parts[pk];
+    fPartVersions[pk].fPart := lPart;
+    fPartVersions[pk].fGeneration := lPart.fGeneration;
+  end;
+  fMaskDayMode := fDayMatchMode;
+end;
+
+function TCronSchedulePlan.CoversSegment(const aSegment: TCronSchedulePlan): Boolean;
+
+  function CoversPart(const aKind: TPartKind; const aLow, aHigh: Word): Boolean;
+  var
+    lIncluded, lExcluded: TCronPart;
+    v: Word;
+  begin
+    lIncluded := aSegment.parts[aKind];
+    lExcluded := parts[aKind];
+    if lExcluded.IsAny then
+      Exit(True);
+    for v := aLow to aHigh do
+      if (lIncluded.NextVal(v) = v) and (lExcluded.NextVal(v) <> v) then
+        Exit(False);
+    Result := True;
+  end;
+
+var
+  i: Integer;
+begin
+  for i := aSegment.fFirstWord to aSegment.fLastWord do
+    if (aSegment.fSearchMask[i] and not fSearchMask[i]) <> 0 then
+      Exit(False);
+  if not CoversPart(ckYear, 1900, 3000) or not CoversPart(ckMonth, 1, 12) then
+    Exit(False);
+  if Day_of_the_Month.IsAny and Day_of_the_Week.IsAny then
+    Exit(True);
+  Result := (fDayMatchMode <> dmOr) and
+    not Day_of_the_Month.HasSpecial and not Day_of_the_Week.HasSpecial and
+    not aSegment.Day_of_the_Month.HasSpecial and not aSegment.Day_of_the_Week.HasSpecial and
+    CoversPart(ckDayOfTheMonth, 1, 31) and CoversPart(ckDayOfTheWeek, 0, 6);
+end;
+
+procedure TCronSchedulePlan.RefreshCoverage;
+var
+  lChanged: Boolean;
+  lSegment: TCronSchedulePlan;
+
+  function IsCovered(const aIncluded: TCronSchedulePlan): Boolean;
+  var
+    lExcluded: TCronSchedulePlan;
+  begin
+    for lExcluded in fExceptSegments do
+      if lExcluded.CoversSegment(aIncluded) then
+        Exit(True);
+    Result := False;
+  end;
+
+begin
+  lChanged := RefreshSearchMask;
+  for lSegment in fSegments do
+    if lSegment.RefreshSearchMask then
+      lChanged := True;
+  for lSegment in fExceptSegments do
+    if lSegment.RefreshSearchMask then
+      lChanged := True;
+  if fCoverageValid and not lChanged then
+    Exit;
+  fFullyCovered := IsCovered(Self);
+  if fFullyCovered then
+    for lSegment in fSegments do
+      if not IsCovered(lSegment) then
+      begin
+        fFullyCovered := False;
+        Break;
+      end;
+  fCoverageValid := True;
+end;
+
+function TCronSchedulePlan.SearchUnion(const aAnchor, aValidTo: TDateTime; const aForward: Boolean;
+  out aDate: TDateTime): Boolean;
+var
+  lSegment: TCronSchedulePlan;
+  lBestMs: Int64;
+  lFound: Boolean;
+
+  procedure Consider(const aSegment: TCronSchedulePlan);
+  var
+    lCandidate: TDateTime;
+    lCandidateMs: Int64;
+  begin
+    if aForward then
+    begin
+      if not aSegment.SingleFindNextFromCandidate(aAnchor, aValidTo, lCandidate) then
+        Exit;
+    end else if not aSegment.SingleFindPreviousScheduleDate(aAnchor, lCandidate) then
+      Exit;
+    lCandidateMs := CronDateTimeToMs(lCandidate);
+    if not lFound or (aForward and (lCandidateMs < lBestMs)) or
+      (not aForward and (lCandidateMs > lBestMs)) then
+    begin
+      lFound := True;
+      lBestMs := lCandidateMs;
+      aDate := lCandidate;
+    end;
+  end;
+
+begin
+  lFound := False;
+  lBestMs := 0;
+  aDate := 0;
+  Consider(Self);
+  for lSegment in fSegments do
+    Consider(lSegment);
+  Result := lFound;
+end;
+
+type
+  TDaySummary = record
+    fFirst, fLast, fCount: Integer;
+  end;
+
+  TEmission = record
+    fDayStart: Int64;
+    fFirst, fLast, fTake, fOffset: Integer;
+    fKey: Word;
+  end;
+
+  TExclusionQuery = class
+  private type
+    TBranch = record
+      fPlan: TCronSchedulePlan;
+      fDays: TCronPart.TMonthDays;
+    end;
+  private
+    {$IFDEF MAXCRON_TESTS}
+    fOwner: TCronSchedulePlan;
+    {$ENDIF}
+    fBranches: TArray<TBranch>;
+    fIncludedCount: Integer;
+    fMonthStart, fMonthEnd: Integer;
+    fIncludedDays: TCronPart.TMonthDays;
+    fKey: Word;
+    fBitmapKey: Integer;
+    fSummaries: TArray<TDaySummary>;
+    fBitmap: array[0..cCronMaskWords - 1] of UInt64;
+    fFirstWord, fLastWord: Integer;
+    fEmissionWords: array[0..cCronMaskWords - 1] of Word;
+    fEmissionWordCount: Integer;
+    procedure PrepareMonth(const aDay: Integer);
+    function BranchActive(const aIndex: Integer): Boolean;
+    procedure EnsureBitmap;
+    function SummarizeBitmap: TDaySummary;
+    function ClippedWord(const aWord, aFirst, aLast: Integer): UInt64;
+  public
+    constructor Create(const aOwner: TCronSchedulePlan);
+    function SelectDay(const aDay: Integer): TDaySummary;
+    function FindSecond(const aSummary: TDaySummary; const aFirst, aLast: Integer;
+      const aForward: Boolean; out aSecond: Integer): Boolean;
+    function CountDay(const aSummary: TDaySummary; const aFirst, aLast: Integer): Integer;
+    procedure AppendDay(const aDayStart: Int64; const aFirst, aLast, aCount: Integer;
+      var aDates: TDates; var aOffset: Integer);
+    procedure WriteEmissions(const aEmissions: TArray<TEmission>; const aCount: Integer;
+      var aDates: TDates);
+  end;
+
+function FirstSetBit(aWord: UInt64): Integer;
+begin
+  Result := 0;
+  if Cardinal(aWord) = 0 then
+  begin
+    Inc(Result, 32);
+    aWord := aWord shr 32;
+  end;
+  if Word(aWord) = 0 then
+  begin
+    Inc(Result, 16);
+    aWord := aWord shr 16;
+  end;
+  if Byte(aWord) = 0 then
+  begin
+    Inc(Result, 8);
+    aWord := aWord shr 8;
+  end;
+  while (aWord and 1) = 0 do
+  begin
+    Inc(Result);
+    aWord := aWord shr 1;
+  end;
+end;
+
+function LastSetBit(aWord: UInt64): Integer;
+begin
+  Result := 0;
+  if (aWord shr 32) <> 0 then
+  begin
+    Inc(Result, 32);
+    aWord := aWord shr 32;
+  end;
+  if (aWord shr 16) <> 0 then
+  begin
+    Inc(Result, 16);
+    aWord := aWord shr 16;
+  end;
+  if (aWord shr 8) <> 0 then
+  begin
+    Inc(Result, 8);
+    aWord := aWord shr 8;
+  end;
+  while aWord > 1 do
+  begin
+    Inc(Result);
+    aWord := aWord shr 1;
+  end;
+end;
+
+function CountSetBits(aWord: UInt64): Integer;
+begin
+  // Add bit counts in parallel within each pair, nibble and byte.
+  aWord := aWord - ((aWord shr 1) and UInt64($5555555555555555));
+  aWord := (aWord and UInt64($3333333333333333)) + ((aWord shr 2) and UInt64($3333333333333333));
+  aWord := (aWord + (aWord shr 4)) and UInt64($0F0F0F0F0F0F0F0F);
+  aWord := aWord + (aWord shr 8);
+  aWord := aWord + (aWord shr 16);
+  aWord := aWord + (aWord shr 32);
+  Result := Integer(aWord and $7F);
+end;
+
+constructor TExclusionQuery.Create(const aOwner: TCronSchedulePlan);
+var
+  i: Integer;
+begin
+  inherited Create;
+  {$IFDEF MAXCRON_TESTS}
+  fOwner := aOwner;
+  {$ENDIF}
+  fIncludedCount := Length(aOwner.fSegments) + 1;
+  SetLength(fBranches, fIncludedCount + Length(aOwner.fExceptSegments));
+  fBranches[0].fPlan := aOwner;
+  for i := 0 to High(aOwner.fSegments) do
+    fBranches[i + 1].fPlan := aOwner.fSegments[i];
+  for i := 0 to High(aOwner.fExceptSegments) do
+    fBranches[i + fIncludedCount].fPlan := aOwner.fExceptSegments[i];
+  Assert(Length(fBranches) <= cCronExceptPlanMaxSegments);
+  SetLength(fSummaries, 1 shl Length(fBranches));
+  for i := 0 to High(fSummaries) do
+    fSummaries[i].fCount := -1;
+  fBitmapKey := -1;
+end;
+
+procedure TExclusionQuery.PrepareMonth(const aDay: Integer);
+var
+  y, m, d: Word;
+  lPlan: TCronSchedulePlan;
+  lDom, lDow: TCronPart.TMonthDays;
+  i: Integer;
+begin
+  DecodeDate(aDay, y, m, d);
+  fMonthStart := aDay - d + 1;
+  fMonthEnd := fMonthStart + DaysInAMonth(y, m) - 1;
+  fIncludedDays := [];
+  for i := 0 to High(fBranches) do
+  begin
+    lPlan := fBranches[i].fPlan;
+    fBranches[i].fDays := [];
+    if (lPlan.fFirstWord > lPlan.fLastWord) or (lPlan.FYear.NextVal(y) <> y) or
+      (lPlan.FMonth.NextVal(m) <> m) then
+      Continue;
+    // Use the same calendar field membership as the single-segment searches.
+    // Evaluate calendar fields once per branch and month, then test the day bit.
+    lDom := lPlan.FDayOfTheMonth.DaysInField(y, m);
+    lDow := lPlan.FDayOfTheWeek.DaysInField(y, m);
+    if lPlan.UsesDayOr then
+      fBranches[i].fDays := lDom + lDow
+    else
+      fBranches[i].fDays := lDom * lDow;
+    if i < fIncludedCount then
+      fIncludedDays := fIncludedDays + fBranches[i].fDays;
+  end;
+end;
+
+function TExclusionQuery.BranchActive(const aIndex: Integer): Boolean;
+begin
+  Result := (fKey and (1 shl aIndex)) <> 0;
+end;
+
+procedure TExclusionQuery.EnsureBitmap;
+var
+  lPlan: TCronSchedulePlan;
+  i, j: Integer;
+begin
+  if fBitmapKey = fKey then
+    Exit;
+  {$IFDEF MAXCRON_TESTS}
+  Inc(fOwner.fDayMaskBuildCount);
+  {$ENDIF}
+  fBitmapKey := fKey;
+  FillChar(fBitmap, SizeOf(fBitmap), 0);
+  fFirstWord := cCronMaskWords;
+  fLastWord := -1;
+  for i := 0 to fIncludedCount - 1 do
+    if BranchActive(i) then
+    begin
+      lPlan := fBranches[i].fPlan;
+      fFirstWord := Min(fFirstWord, lPlan.fFirstWord);
+      fLastWord := Max(fLastWord, lPlan.fLastWord);
+      for j := lPlan.fFirstWord to lPlan.fLastWord do
+        fBitmap[j] := fBitmap[j] or lPlan.fSearchMask[j];
+    end;
+  for i := fIncludedCount to High(fBranches) do
+    if BranchActive(i) then
+    begin
+      lPlan := fBranches[i].fPlan;
+      for j := Max(fFirstWord, lPlan.fFirstWord) to Min(fLastWord, lPlan.fLastWord) do
+        fBitmap[j] := fBitmap[j] and not lPlan.fSearchMask[j];
+    end;
+end;
+
+function TExclusionQuery.SummarizeBitmap: TDaySummary;
+var
+  lWord: UInt64;
+  i, lFirst, lLast: Integer;
+begin
+  Result := Default(TDaySummary);
+  lFirst := -1;
+  lLast := -1;
+  for i := fFirstWord to fLastWord do
+  begin
+    lWord := fBitmap[i];
+    if lWord <> 0 then
+    begin
+      Inc(Result.fCount, CountSetBits(lWord));
+      if lFirst < 0 then
+        lFirst := i;
+      lLast := i;
+    end;
+  end;
+  if lFirst >= 0 then
+  begin
+    Result.fFirst := lFirst * cCronMaskWordBits + FirstSetBit(fBitmap[lFirst]);
+    Result.fLast := lLast * cCronMaskWordBits + LastSetBit(fBitmap[lLast]);
+  end;
+end;
+
+function TExclusionQuery.SelectDay(const aDay: Integer): TDaySummary;
+var
+  lDay, i: Integer;
+begin
+  if (aDay < fMonthStart) or (aDay > fMonthEnd) then
+    PrepareMonth(aDay);
+  lDay := aDay - fMonthStart + 1;
+  if not (lDay in fIncludedDays) then
+    Exit(Default(TDaySummary));
+
+  fKey := 0;
+  for i := 0 to High(fBranches) do
+    if lDay in fBranches[i].fDays then
+      fKey := fKey or (1 shl i);
+  if fSummaries[fKey].fCount = -1 then
+  begin
+    EnsureBitmap;
+    fSummaries[fKey] := SummarizeBitmap;
+    {$IFDEF MAXCRON_TESTS}
+    Inc(fOwner.fExclusionKeyCount);
+    {$ENDIF}
+  end;
+  Result := fSummaries[fKey];
+end;
+
+function TExclusionQuery.ClippedWord(const aWord, aFirst, aLast: Integer): UInt64;
+const
+  cAllBits = not UInt64(0);
+var
+  lBase: Integer;
+begin
+  Result := fBitmap[aWord];
+  lBase := aWord * cCronMaskWordBits;
+  if aFirst > lBase then
+    Result := Result and (cAllBits shl (aFirst - lBase));
+  if aLast < lBase + cCronMaskWordBits - 1 then
+    Result := Result and (cAllBits shr (lBase + cCronMaskWordBits - 1 - aLast));
+end;
+
+function TExclusionQuery.FindSecond(const aSummary: TDaySummary; const aFirst, aLast: Integer;
+  const aForward: Boolean; out aSecond: Integer): Boolean;
+var
+  lWord: UInt64;
+  lFirst, lLast, lStep, i: Integer;
+begin
+  if (aSummary.fCount = 0) or (aSummary.fLast < aFirst) or (aSummary.fFirst > aLast) then
+    Exit(False);
+  if aForward and (aSummary.fFirst >= aFirst) then
+  begin
+    aSecond := aSummary.fFirst;
+    Exit(True);
+  end;
+  if not aForward and (aSummary.fLast <= aLast) then
+  begin
+    aSecond := aSummary.fLast;
+    Exit(True);
+  end;
+
+  EnsureBitmap;
+  lFirst := Max(aFirst, aSummary.fFirst) div cCronMaskWordBits;
+  lLast := Min(aLast, aSummary.fLast) div cCronMaskWordBits;
+  if aForward then
+  begin
+    i := lFirst;
+    lStep := 1;
+  end else begin
+    i := lLast;
+    lStep := -1;
+  end;
+  while (i >= lFirst) and (i <= lLast) do
+  begin
+    lWord := ClippedWord(i, aFirst, aLast);
+    if lWord <> 0 then
+    begin
+      if aForward then
+        aSecond := i * cCronMaskWordBits + FirstSetBit(lWord)
+      else
+        aSecond := i * cCronMaskWordBits + LastSetBit(lWord);
+      Exit(True);
+    end;
+    Inc(i, lStep);
+  end;
+  Result := False;
+end;
+
+function TExclusionQuery.CountDay(const aSummary: TDaySummary; const aFirst, aLast: Integer): Integer;
+var
+  i: Integer;
+begin
+  if (aSummary.fCount = 0) or (aSummary.fLast < aFirst) or (aSummary.fFirst > aLast) then
+    Exit(0);
+  if (aSummary.fFirst >= aFirst) and (aSummary.fLast <= aLast) then
+    Exit(aSummary.fCount);
+
+  EnsureBitmap;
+  Result := 0;
+  for i := Max(aFirst, aSummary.fFirst) div cCronMaskWordBits to
+    Min(aLast, aSummary.fLast) div cCronMaskWordBits do
+    Inc(Result, CountSetBits(ClippedWord(i, aFirst, aLast)));
+end;
+
+procedure TExclusionQuery.AppendDay(const aDayStart: Int64; const aFirst, aLast, aCount: Integer;
+  var aDates: TDates; var aOffset: Integer);
+var
+  lEnd, lFirstWord, lLastWord, i, j: Integer;
+  lWord: UInt64;
+begin
+  lEnd := aOffset + aCount;
+  lFirstWord := aFirst div cCronMaskWordBits;
+  lLastWord := aLast div cCronMaskWordBits;
+  for j := 0 to fEmissionWordCount - 1 do
+  begin
+    i := fEmissionWords[j];
+    if i < lFirstWord then
+      Continue;
+    if i > lLastWord then
+      Break;
+    {$IFDEF MAXCRON_TESTS}
+    Inc(fOwner.fEmissionWordVisits);
+    {$ENDIF}
+    lWord := ClippedWord(i, aFirst, aLast);
+    while lWord <> 0 do
+    begin
+      aDates[aOffset] := CronSecondToDateTime(aDayStart + i * cCronMaskWordBits + FirstSetBit(lWord));
+      Inc(aOffset);
+      if aOffset = lEnd then
+        Exit;
+      lWord := lWord and (lWord - 1);
+    end;
+  end;
+end;
+
+procedure TExclusionQuery.WriteEmissions(const aEmissions: TArray<TEmission>; const aCount: Integer;
+  var aDates: TDates);
+var
+  lOffsets, lByKey: TArray<Integer>;
+  lIndex, lKey, lNext, lOffset, i: Integer;
+  lEmission: TEmission;
+begin
+  // Bucket the days by key. Each day retains its chronological output offset.
+  SetLength(lOffsets, Length(fSummaries));
+  SetLength(lByKey, aCount);
+  for lIndex := 0 to aCount - 1 do
+    Inc(lOffsets[aEmissions[lIndex].fKey]);
+  lNext := 0;
+  for lKey := 0 to High(lOffsets) do
+  begin
+    lOffset := lNext;
+    Inc(lNext, lOffsets[lKey]);
+    lOffsets[lKey] := lOffset;
+  end;
+  for lIndex := 0 to aCount - 1 do
+  begin
+    lKey := aEmissions[lIndex].fKey;
+    lByKey[lOffsets[lKey]] := lIndex;
+    Inc(lOffsets[lKey]);
+  end;
+
+  fBitmapKey := -1;
+  lIndex := 0;
+  for lKey := 0 to High(lOffsets) do
+    if lIndex < lOffsets[lKey] then
+    begin
+      fKey := lKey;
+      EnsureBitmap;
+      fEmissionWordCount := 0;
+      for i := fFirstWord to fLastWord do
+        if fBitmap[i] <> 0 then
+        begin
+          fEmissionWords[fEmissionWordCount] := i;
+          Inc(fEmissionWordCount);
+        end;
+      while lIndex < lOffsets[lKey] do
+      begin
+        lEmission := aEmissions[lByKey[lIndex]];
+        lOffset := lEmission.fOffset;
+        AppendDay(lEmission.fDayStart, lEmission.fFirst, lEmission.fLast, lEmission.fTake,
+          aDates, lOffset);
+        Inc(lIndex);
+      end;
+    end;
+end;
+
+function TCronSchedulePlan.StartExclusionQuery: Boolean;
+begin
+  {$IFDEF MAXCRON_TESTS}
+  fDayMaskBuildCount := 0;
+  fExclusionKeyCount := 0;
+  fEmissionWordVisits := 0;
+  {$ENDIF}
+  RefreshCoverage;
+  Result := not fFullyCovered;
+end;
+
+function TCronSchedulePlan.SearchUnexcluded(const aAnchor, aValidTo: TDateTime; const aForward: Boolean;
+  out aDate: TDateTime): Boolean;
+var
+  lQuery: TExclusionQuery;
+  lSummary: TDaySummary;
+  lFirst, lLast, lStep, lDay, lFirstDay, lLastDay, lSecond: Integer;
+  lDayStart, lLower, lUpper, lAnchorMs: Int64;
+begin
+  aDate := 0;
+  if not StartExclusionQuery then
+    Exit(False);
+  lLower := Trunc(EncodeDate(1900, 1, 1)) * Int64(cCronSecondsPerDay);
+  lUpper := Trunc(EncodeDate(3001, 1, 1)) * Int64(cCronSecondsPerDay) - 1;
+  lAnchorMs := CronDateTimeToMs(aAnchor);
+  if aForward then
+  begin
+    lLower := Max(lLower, CronCeilDiv(lAnchorMs, cCronMsPerSecond));
+    if aValidTo > 0 then
+      lUpper := Min(lUpper, CronFloorDiv(CronDateTimeToMs(aValidTo), cCronMsPerSecond));
+    lStep := 1;
+  end else begin
+    lUpper := Min(lUpper, CronCeilDiv(lAnchorMs, cCronMsPerSecond) - 1);
+    lStep := -1;
+  end;
+  if lUpper < lLower then
+    Exit(False);
+
+  lFirstDay := lLower div cCronSecondsPerDay;
+  lLastDay := lUpper div cCronSecondsPerDay;
+  if aForward then
+    lDay := lFirstDay
+  else
+    lDay := lLastDay;
+  lQuery := TExclusionQuery.Create(Self);
+  try
+    while (lDay >= lFirstDay) and (lDay <= lLastDay) do
+    begin
+      lSummary := lQuery.SelectDay(lDay);
+      if lSummary.fCount <> 0 then
+      begin
+        lDayStart := Int64(lDay) * cCronSecondsPerDay;
+        lFirst := Max(Int64(0), lLower - lDayStart);
+        lLast := Min(Int64(cCronSecondsPerDay - 1), lUpper - lDayStart);
+        if lQuery.FindSecond(lSummary, lFirst, lLast, aForward, lSecond) then
+        begin
+          aDate := CronSecondToDateTime(lDayStart + lSecond);
+          Exit(True);
+        end;
+      end;
+      Inc(lDay, lStep);
+    end;
+  finally
+    lQuery.Free;
+  end;
+  Result := False;
+end;
+
+function TCronSchedulePlan.CollectUnexcluded(const aLower, aLast: Int64; const aLimit: Integer;
+  const aStore: Boolean; out aDates: TDates): Integer;
+var
+  lQuery: TExclusionQuery;
+  lSummary: TDaySummary;
+  lEmissions: TArray<TEmission>;
+  lDayStart: Int64;
+  lDay, lFirst, lLast, lTake, lEmissionCount: Integer;
+begin
+  Result := 0;
+  aDates := nil;
+  if not StartExclusionQuery then
+    Exit;
+  lEmissions := nil;
+  lEmissionCount := 0;
+  lQuery := TExclusionQuery.Create(Self);
+  try
+    for lDay := aLower div cCronSecondsPerDay to aLast div cCronSecondsPerDay do
+    begin
+      lSummary := lQuery.SelectDay(lDay);
+      if lSummary.fCount = 0 then
+        Continue;
+      lDayStart := Int64(lDay) * cCronSecondsPerDay;
+      lFirst := Max(Int64(lSummary.fFirst), aLower - lDayStart);
+      lLast := Min(Int64(lSummary.fLast), aLast - lDayStart);
+      lTake := Min(lQuery.CountDay(lSummary, lFirst, lLast), aLimit - Result);
+      if lTake = 0 then
+        Continue;
+      if aStore then
+      begin
+        if lEmissionCount = Length(lEmissions) then
+          SetLength(lEmissions, Max(64, lEmissionCount * 2));
+        lEmissions[lEmissionCount].fDayStart := lDayStart;
+        lEmissions[lEmissionCount].fFirst := lFirst;
+        lEmissions[lEmissionCount].fLast := lLast;
+        lEmissions[lEmissionCount].fTake := lTake;
+        lEmissions[lEmissionCount].fOffset := Result;
+        lEmissions[lEmissionCount].fKey := lQuery.fKey;
+        Inc(lEmissionCount);
+      end;
+      Inc(Result, lTake);
+      if Result = aLimit then
+        Break;
+    end;
+
+    if aStore then
+    begin
+      SetLength(aDates, Result);
+      if lEmissionCount > 0 then
+        lQuery.WriteEmissions(lEmissions, lEmissionCount, aDates);
+    end;
+  finally
+    lQuery.Free;
+  end;
+end;
+
+
+
+function TCronSchedulePlan.FindNextFromCandidate(const aCandidate, aValidTo: TDateTime;
+  out aNextDateTime: TDateTime): Boolean;
+var
+  lCandidate: TDateTime;
+  lFloorMs: Int64;
+begin
+  if (Length(fSegments) = 0) and (Length(fExceptSegments) = 0) then
+    Exit(SingleFindNextFromCandidate(aCandidate, aValidTo, aNextDateTime));
+
+  lCandidate := aCandidate;
+  lFloorMs := CronDateTimeToMs(EncodeDate(1900, 1, 1));
+  if CronDateTimeToMs(lCandidate) < lFloorMs then
+    lCandidate := CronMsToDateTime(lFloorMs);
+  if Length(fExceptSegments) = 0 then
+    Result := SearchUnion(lCandidate, aValidTo, True, aNextDateTime)
+  else
+    Result := SearchUnexcluded(lCandidate, aValidTo, True, aNextDateTime);
+end;
+
+function TCronSchedulePlan.FindPreviousScheduleDate(const aBaseDate: TDateTime;
+  out aPreviousDateTime: TDateTime): Boolean;
+begin
+  if Length(fExceptSegments) > 0 then
+    Exit(SearchUnexcluded(aBaseDate, 0, False, aPreviousDateTime));
+  if Length(fSegments) > 0 then
+    Exit(SearchUnion(aBaseDate, 0, False, aPreviousDateTime));
+  Result := SingleFindPreviousScheduleDate(aBaseDate, aPreviousDateTime);
+end;
+
 function TCronPart.TryPrevVal(const aValue: Word; out aResult: Word): Boolean;
 var
   i: Integer;
@@ -1018,9 +1867,9 @@ begin
   lDomDays := [];
   lDowDays := [];
   if lDomSpecial then
-    lDomDays := FDayOfTheMonth.DaysInSpecialField(aYear, aMonth);
+    lDomDays := FDayOfTheMonth.DaysInField(aYear, aMonth);
   if lDowSpecial then
-    lDowDays := FDayOfTheWeek.DaysInSpecialField(aYear, aMonth);
+    lDowDays := FDayOfTheWeek.DaysInField(aYear, aMonth);
   lFirstDow := DayOfTheWeek(EncodeDate(aYear, aMonth, 1)) mod 7;
   for d := aMaxDay downto 1 do
   begin
@@ -1042,7 +1891,7 @@ begin
   Result := False;
 end;
 
-function TCronSchedulePlan.FindPreviousScheduleDate(const aBaseDate: TDateTime;
+function TCronSchedulePlan.SingleFindPreviousScheduleDate(const aBaseDate: TDateTime;
   out aPreviousDateTime: TDateTime): Boolean;
 var
   y, mo, d, h, mi, s: Integer;
@@ -1260,6 +2109,8 @@ begin
   lEnd := CronMsToDateTime(lEndMs);
   if lLast < lLower then
     Exit;
+  if Length(fExceptSegments) > 0 then
+    Exit(CollectUnexcluded(lLower, lLast, aLimit, aStore, aDates));
   if not FindNextFromCandidate(lCandidate, lEnd, lNext) then
     Exit;
   lCapacity := 0;
@@ -1512,7 +2363,33 @@ begin
     Result := Format(cDescribeComposedDaily, [lTime, lScope]);
 end;
 
+class function TCronSchedulePlan.DescribeSegments(const aFirst: TCronSchedulePlan;
+  const aRest: TSegments; const aStartIndex: Integer): string;
+var
+  i: Integer;
+begin
+  Result := aFirst.DescribeSingle;
+  if aStartIndex < Length(aRest) then
+  begin
+    for i := aStartIndex to High(aRest) do
+      Result := Result + cDescribeUnionSeparator + aRest[i].DescribeSingle;
+    Result := Format(cDescribeAnyOf, [Result]);
+  end;
+end;
+
 function TCronSchedulePlan.Describe: string;
+var
+  lExcept: string;
+begin
+  Result := DescribeSegments(Self, fSegments);
+  if Length(fExceptSegments) > 0 then
+  begin
+    lExcept := DescribeSegments(fExceptSegments[0], fExceptSegments, 1);
+    Result := Format(cDescribeExcept, [Result, lExcept]);
+  end;
+end;
+
+function TCronSchedulePlan.DescribeSingle: string;
 var
   lHour: Word;
   lMinute: Word;
@@ -1694,7 +2571,7 @@ begin
   if FDayOfTheMonth.HasSpecial then
   begin
     DecodeDate(aDate, lYear, lMonth, lDay);
-    Exit(lDay in FDayOfTheMonth.DaysInSpecialField(lYear, lMonth));
+    Exit(lDay in FDayOfTheMonth.DaysInField(lYear, lMonth));
   end;
 
   lDay := DayOf(aDate);
@@ -1710,23 +2587,121 @@ begin
   if FDayOfTheWeek.HasSpecial then
   begin
     DecodeDate(aDate, lYear, lMonth, lDay);
-    Exit(lDay in FDayOfTheWeek.DaysInSpecialField(lYear, lMonth));
+    Exit(lDay in FDayOfTheWeek.DaysInField(lYear, lMonth));
   end;
 
   lDow := DayOfTheWeek(aDate) mod 7;
   Result := FDayOfTheWeek.NextVal(lDow) = lDow;
 end;
 
+function TCronSchedulePlan.ParseSegment(const aSegment: string): TCronSchedulePlan;
+begin
+  Result := TCronSchedulePlan.Create;
+  try
+    Result.Dialect := fDialect;
+    Result.HashSeed := fHashSeed;
+    Result.DayMatchMode := fDayMatchMode;
+    Result.ParseSingle(aSegment);
+    if CronSameTextAscii(aSegment, '@reboot') then
+      raise Exception.Create(cCronPlanUnionReboot);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+procedure CheckExceptSegmentLimit(const aPlanSegments, aExceptSegments: Integer);
+begin
+  if (aExceptSegments > 0) and (aPlanSegments + aExceptSegments > cCronExceptPlanMaxSegments) then
+    raise Exception.Create(cCronExceptPlanSegmentLimit);
+end;
+
 procedure TCronSchedulePlan.Parse(const CronPlan: string);
+var
+  lTexts: TArray<string>;
+  lNew: TSegments;
+  lSegment: TCronSchedulePlan;
+  lLimit: LongWord;
+  i: Integer;
+begin
+  lTexts := nil;
+  if Pos('|', CronPlan) <> 0 then
+    lTexts := SplitCronPlanUnion(CronPlan);
+  CheckExceptSegmentLimit(Max(1, Length(lTexts)), Length(fExceptSegments));
+  if Length(lTexts) <= 1 then
+  begin
+    ParseSingle(CronPlan);
+    FreeSegments(fSegments);
+  end else begin
+    SetLength(lNew, Length(lTexts) - 1);
+    try
+      for i := 1 to High(lTexts) do
+        lNew[i - 1] := ParseSegment(lTexts[i]);
+      ParseSingle(lTexts[0]);
+      if CronSameTextAscii(lTexts[0], '@reboot') then
+        raise Exception.Create(cCronPlanUnionReboot);
+      lLimit := fExecutionLimit;
+      for lSegment in lNew do
+        if lSegment.ExecutionLimit <> 0 then
+        begin
+          if (lLimit <> 0) and (lLimit <> lSegment.ExecutionLimit) then
+            raise Exception.Create(cCronPlanUnionLimitConflict);
+          lLimit := lSegment.ExecutionLimit;
+        end;
+      fExecutionLimit := lLimit;
+      FreeSegments(fSegments);
+      fSegments := lNew;
+      lNew := nil;
+    finally
+      FreeSegments(lNew);
+    end;
+  end;
+  fCoverageValid := False;
+  fLastPlan := CronPlan;
+  if Length(fExceptSegments) > 0 then
+    SetExceptPlan(fExceptPlan);
+end;
+
+procedure TCronSchedulePlan.SetExceptPlan(const aValue: string);
+var
+  lTexts: TArray<string>;
+  lNew: TSegments;
+  i: Integer;
+begin
+  lNew := nil;
+  if Trim(aValue) <> '' then
+  begin
+    lTexts := SplitCronPlanUnion(aValue);
+    CheckExceptSegmentLimit(1 + Length(fSegments), Length(lTexts));
+    SetLength(lNew, Length(lTexts));
+  end;
+  try
+    for i := 0 to High(lNew) do
+    begin
+      lNew[i] := ParseSegment(lTexts[i]);
+      if lNew[i].ExecutionLimit <> 0 then
+        raise Exception.Create(cCronExceptPlanLimit);
+    end;
+    fExceptPlan := aValue;
+    FreeSegments(fExceptSegments);
+    fExceptSegments := lNew;
+    lNew := nil;
+    fCoverageValid := False;
+  finally
+    FreeSegments(lNew);
+  end;
+end;
+
+procedure TCronSchedulePlan.ParseSingle(const aPlan: string);
 var
   plan: TPlan;
   pk: TPartKind;
   lText: string;
   lNum: Int64;
 begin
-  Clear;
+  ClearParts;
   plan.Dialect := fDialect;
-  plan.text := CronPlan;
+  plan.text := aPlan;
 
   for pk := Low(TPartKind) to High(TPartKind) do
   begin
@@ -1748,36 +2723,41 @@ begin
       raise Exception.Create('Cron value out of range');
     fExecutionLimit := LongWord(lNum);
   end;
-  fLastPlan := CronPlan;
 end;
 
 procedure TCronSchedulePlan.SetDayOfTheMonth(const Value: TCronPart);
 begin
+  fSearchMask := nil;
   FDayOfTheMonth := Value;
 end;
 
 procedure TCronSchedulePlan.SetDayOfTheWeek(const Value: TCronPart);
 begin
+  fSearchMask := nil;
   FDayOfTheWeek := Value;
 end;
 
 procedure TCronSchedulePlan.SetHour(const Value: TCronPart);
 begin
+  fSearchMask := nil;
   FHour := Value;
 end;
 
 procedure TCronSchedulePlan.SetMinute(const Value: TCronPart);
 begin
+  fSearchMask := nil;
   FMinute := Value;
 end;
 
 procedure TCronSchedulePlan.SetMonth(const Value: TCronPart);
 begin
+  fSearchMask := nil;
   FMonth := Value;
 end;
 
 procedure TCronSchedulePlan.SetParts(PartKind: TPartKind; const Value: TCronPart);
 begin
+  fSearchMask := nil;
   case PartKind of
     ckSecond:
       FSecond := Value;
@@ -1798,11 +2778,13 @@ end;
 
 procedure TCronSchedulePlan.SetSecond(const Value: TCronPart);
 begin
+  fSearchMask := nil;
   FSecond := Value;
 end;
 
 procedure TCronSchedulePlan.SetYear(const Value: TCronPart);
 begin
+  fSearchMask := nil;
   FYear := Value;
 end;
 
@@ -1819,7 +2801,20 @@ begin
   fDialect := Value;
   ApplyDialectToParts;
   if fLastPlan <> '' then
-    Parse(fLastPlan);
+    Parse(fLastPlan)
+  else if Length(fExceptSegments) > 0 then
+    SetExceptPlan(fExceptPlan);
+end;
+
+procedure TCronSchedulePlan.SetDayMatchMode(const aValue: TmaxCronDayMatchMode);
+var
+  lSegment: TCronSchedulePlan;
+begin
+  fDayMatchMode := aValue;
+  for lSegment in fSegments do
+    lSegment.fDayMatchMode := aValue;
+  for lSegment in fExceptSegments do
+    lSegment.fDayMatchMode := aValue;
 end;
 
 { TCronPart }
@@ -1842,6 +2837,11 @@ end;
 
 procedure TCronPart.Clear;
 begin
+  // Parse also clears the parsed state before decoding new data.
+  if fGeneration = High(Cardinal) then
+    fGeneration := 0
+  else
+    Inc(fGeneration);
   fFullrange := false;
   FCount := 0;
   fRange := NIL;
@@ -2395,13 +3395,15 @@ begin
   end;
 end;
 
-function TCronPart.DaysInSpecialField(const aYear, aMonth: Word): TMonthDays;
+function TCronPart.DaysInField(const aYear, aMonth: Word): TMonthDays;
 var
   lDom: TDomItem;
   lDow: TDowItem;
   lDay, lLast, lFirstDow: Word;
   i: Integer;
 begin
+  if Fullrange then
+    Exit([1..31]);
   Result := [];
   if fPartKind = ckDayOfTheMonth then
   begin
@@ -2443,7 +3445,7 @@ var
   d: Integer;
 begin
   DecodeDate(aDate, lYear, lMonth, lDay);
-  lDays := DaysInSpecialField(lYear, lMonth);
+  lDays := DaysInField(lYear, lMonth);
   for d := lDay to 31 do
     if d in lDays then
     begin
