@@ -138,6 +138,9 @@ implementation
 {$IF Defined(MSWINDOWS) and not Defined(FPC)}
 uses
   Winapi.Windows;
+{$ELSEIF Defined(POSIX) and not Defined(FPC)}
+uses
+  Posix.Unistd;
 {$ENDIF}
 
 type

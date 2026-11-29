@@ -86,7 +86,8 @@ uses
   Classes, DateUtils, Generics.Collections, Math;
   {$ELSE}
   System.Classes, System.DateUtils, System.Generics.Collections, System.Math
-  {$IFDEF MSWINDOWS}, Winapi.Windows{$ENDIF};
+  {$IFDEF MSWINDOWS}, Winapi.Windows{$ENDIF}
+  {$IFDEF POSIX}, Posix.Unistd{$ENDIF};
   {$ENDIF}
 
 const
