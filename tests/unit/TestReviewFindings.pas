@@ -211,91 +211,93 @@ end;
 procedure TTestReviewFindings.FailedFree_ShouldNotDetachSharedStateDefaults;
 var
   lCron: TmaxCron;
-  lBlockingEvent: IMaxCronEvent;
-  lProbeEvent: IMaxCronEvent;
-  lBlockEntered: TEvent;
-  lBlockGate: TEvent;
-  lFreeDone: TEvent;
-  lProbeFired: TEvent;
-  lWaitRes: TWaitResult;
-  lFreeRaised: Integer;
-  lProbeThreadId: Integer;
+  lBlockingEvent, lDefaultProbe: IMaxCronEvent;
+  lBlockEntered, lBlockGate, lFreeDone: TEvent;
+  lFreeRaised, lCallbackThreadId: Integer;
   lFreeThread: TThread;
+  lNextUtcMs: Int64;
 begin
   lCron := nil;
+  lFreeThread := nil;
   lBlockEntered := TEvent.Create(nil, True, False, '');
   lBlockGate := TEvent.Create(nil, True, False, '');
   lFreeDone := TEvent.Create(nil, True, False, '');
-  lProbeFired := TEvent.Create(nil, True, False, '');
   lFreeRaised := 0;
-  lProbeThreadId := MainThreadID;
+  lCallbackThreadId := MainThreadID;
   try
     lCron := TmaxCron.Create(ctPortable);
     lCron.DefaultInvokeMode := imThread;
+    lCron.DefaultDayMatchMode := dmOr;
+    lDefaultProbe := lCron.Add('DefaultDayProbe');
+    lDefaultProbe.TimeZoneId := 'UTC';
+    lDefaultProbe.EventPlan := '0 0 1 * 1';
+    lDefaultProbe.DayMatchMode := dmAnd;
 
     lBlockingEvent := lCron.Add('BlockWhileFreeing');
     lBlockingEvent.EventPlan := '* * * * * * * 1';
-    lBlockingEvent.InvokeMode := imThread;
+    lBlockingEvent.InvokeMode := imDefault;
     lBlockingEvent.OverlapMode := omSerialize;
     lBlockingEvent.OnScheduleProc :=
       procedure(aSender: IMaxCronEvent)
       begin
+        TInterlocked.Exchange(lCallbackThreadId, TThread.CurrentThread.ThreadID);
         lBlockEntered.SetEvent;
         lBlockGate.WaitFor(3000);
       end;
     lBlockingEvent.Run;
 
     lCron.TickAt(lBlockingEvent.NextSchedule);
-    lWaitRes := lBlockEntered.WaitFor(2000);
-    Assert.AreEqual(TWaitResult.wrSignaled, lWaitRes, 'Blocking callback did not start');
+    Assert.AreEqual(TWaitResult.wrSignaled, lBlockEntered.WaitFor(2000), 'Blocking callback did not start');
+    Assert.IsTrue(Cardinal(TInterlocked.CompareExchange(lCallbackThreadId, 0, 0)) <> MainThreadID,
+      'Existing callback must inherit imThread');
 
     lFreeThread := TThread.CreateAnonymousThread(
       procedure
       begin
         try
           lCron.Free;
+          lCron := nil;
         except
           on Exception do
             TInterlocked.Exchange(lFreeRaised, 1);
         end;
         lFreeDone.SetEvent;
       end);
-    lFreeThread.FreeOnTerminate := True;
+    lFreeThread.FreeOnTerminate := False;
     lFreeThread.Start;
 
-    lWaitRes := lFreeDone.WaitFor(3000);
-    Assert.AreEqual(TWaitResult.wrSignaled, lWaitRes, 'Cross-thread free did not return');
+    Assert.AreEqual(TWaitResult.wrSignaled, lFreeDone.WaitFor(3000), 'Cross-thread free did not return');
     Assert.AreEqual(1, TInterlocked.CompareExchange(lFreeRaised, 0, 0),
       'Expected fail-fast free while callback is active');
+    Assert.WillRaiseWithMessage(procedure begin lCron.Add('DefaultInvokeProbe'); end,
+      Exception, 'Scheduler is shut down');
+
+    // The day after Sunday, November 15 is a Monday, but is not the first of the month.
+    // A detached event falls back to dmAnd when it tries to resolve dmDefault.
+    lDefaultProbe.DayMatchMode := dmDefault;
+    Assert.AreEqual(Ord(fnsFound), FindMaxCronNamedInstantForTests(lDefaultProbe,
+      CronDateTimeToMs(EncodeDate(2026, 11, 15)), lNextUtcMs));
+    Assert.AreEqual(CronDateTimeToMs(EncodeDate(2026, 11, 16)), lNextUtcMs,
+      'Existing event must still resolve the scheduler day-match default');
 
     lBlockGate.SetEvent;
-    CheckSynchronize(250);
-    TThread.Sleep(50);
-
-    lProbeEvent := lCron.Add('DefaultInvokeProbe');
-    lProbeEvent.EventPlan := '* * * * * * * 1';
-    lProbeEvent.InvokeMode := imDefault;
-    lProbeEvent.OnScheduleProc :=
-      procedure(aSender: IMaxCronEvent)
+    Assert.IsTrue(lCron.Shutdown(3000, spWait), 'Released callback must drain');
+    Assert.WillNotRaise(
+      procedure
       begin
-        TInterlocked.Exchange(lProbeThreadId, TThread.CurrentThread.ThreadID);
-        lProbeFired.SetEvent;
-      end;
-    lProbeEvent.Run;
-
-    lCron.TickAt(lProbeEvent.NextSchedule);
-    lWaitRes := lProbeFired.WaitFor(2000);
-    Assert.AreEqual(TWaitResult.wrSignaled, lWaitRes, 'Probe callback did not run');
-    Assert.IsTrue(Cardinal(TInterlocked.CompareExchange(lProbeThreadId, 0, 0)) <> MainThreadID,
-      'Failed free should not detach shared state defaults');
+        lCron.Free;
+        lCron := nil;
+      end, nil, 'Final Free after callback drain must succeed');
   finally
     lBlockGate.SetEvent;
-    lProbeFired.Free;
-    lFreeDone.Free;
-    lBlockGate.Free;
-    lBlockEntered.Free;
-    if lCron <> nil then
+    lFreeThread.Free;
+    try
       lCron.Free;
+    finally
+      lFreeDone.Free;
+      lBlockGate.Free;
+      lBlockEntered.Free;
+    end;
   end;
 end;
 

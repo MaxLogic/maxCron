@@ -5,7 +5,7 @@ interface
 uses
   System.Classes, System.DateUtils, System.Diagnostics, System.SyncObjs, System.SysUtils,
   DUnitX.TestFramework,
-  maxCron;
+  maxCron, TestEnvironment;
 
 type
   [TestFixture]
@@ -36,6 +36,29 @@ type
 
     [Test]
     procedure SerializeChain_DispatchStartFailure_RetriesAfterRollback_Repeated;
+
+    [TestCase('ScanOnce', 'scan,1')]
+    [TestCase('HeapOnce', 'heap,1')]
+    [TestCase('ShadowOnce', 'shadow,1')]
+    [TestCase('ScanRepeated', 'scan,3')]
+    [TestCase('HeapRepeated', 'heap,3')]
+    [TestCase('ShadowRepeated', 'shadow,3')]
+    procedure OtherDueJobsSurviveStartFailure(const aEngine: string; const aFailThrough: Integer);
+
+    [TestCase('Scan', 'scan')]
+    [TestCase('Heap', 'heap')]
+    [TestCase('Shadow', 'shadow')]
+    procedure DueJobStartFailuresAcrossSchedules(const aEngine: string);
+
+    [TestCase('Scan', 'scan')]
+    [TestCase('Heap', 'heap')]
+    [TestCase('Shadow', 'shadow')]
+    procedure AdmissionFailureRecoveryAcrossSchedules(const aEngine: string);
+
+    [TestCase('Serialize', 'False')]
+    [TestCase('Coalesce', 'True')]
+    procedure FollowerPublicationFailurePreservesQueue(const aCoalesce: Boolean);
+
   end;
 
 implementation
@@ -462,5 +485,609 @@ begin
   for lIndex := 1 to 10 do
     RunSerializeChainDispatchStartFailureRetry(imThread);
 end;
+
+
+procedure TTestDispatchStartFailures.OtherDueJobsSurviveStartFailure(const aEngine: string; const aFailThrough: Integer);
+const
+  cFailure = 'injected start failure for the first due job';
+var
+  lCron: TmaxCron;
+  lFirst, lSecond: IMaxCronEvent;
+  lSavedEngine: TTestEnvSnapshot;
+  lStartUs: Int64;
+  lFirstCalls, lSecondCalls, lAttempts: Integer;
+  lSawFailure: Boolean;
+  i: Integer;
+begin
+  lSavedEngine := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  lCron := nil;
+  lFirstCalls := 0;
+  lSecondCalls := 0;
+  lAttempts := 0;
+  lStartUs := CronDateTimeToInstantUs(EncodeDate(2035, 1, 1));
+  try
+    SetTestEnvironmentVariable('MAXCRON_ENGINE', aEngine);
+    SetMaxCronUtcClockHook(
+      function: Int64
+      begin
+        Result := lStartUs;
+      end);
+    lCron := TmaxCron.Create(ctPortable);
+    lFirst := lCron.Add('first', '* * * * * * * 0',
+      procedure(aEvent: IMaxCronEvent)
+      begin
+        Inc(lFirstCalls);
+      end);
+    lSecond := lCron.Add('second', '* * * * * * * 0',
+      procedure(aEvent: IMaxCronEvent)
+      begin
+        Inc(lSecondCalls);
+      end);
+    lFirst.TimeZoneId := 'UTC';
+    lSecond.TimeZoneId := 'UTC';
+    lFirst.InvokeMode := imMainThread;
+    lSecond.InvokeMode := imMainThread;
+    lFirst.OverlapMode := omSkipIfRunning;
+    lSecond.OverlapMode := omSkipIfRunning;
+    lFirst.Run;
+    lSecond.Run;
+
+    for i := 1 to aFailThrough + 2 do
+    begin
+      lAttempts := 0;
+      lSawFailure := False;
+      if i <= aFailThrough then
+        SetMaxCronBeforeDispatchHook(
+          procedure(const aMode: TmaxCronInvokeMode)
+          begin
+            Inc(lAttempts);
+            if lAttempts = 1 then
+              raise EInvalidOp.Create(cFailure);
+          end)
+      else
+        SetMaxCronBeforeDispatchHook(nil);
+
+      try
+        lCron.TickAtUtcUs(lStartUs + Int64(i) * cCronUsPerSecond);
+      except
+        on E: EInvalidOp do
+        begin
+          if E.Message <> cFailure then
+            raise;
+          lSawFailure := True;
+        end;
+      end;
+
+      Assert.AreEqual(i <= aFailThrough, lSawFailure, 'The tick must still report the dispatch-start failure');
+      Assert.AreEqual(i, lSecondCalls, Format('The second job must fire in pass %d', [i]));
+      if i <= aFailThrough then
+      begin
+        Assert.AreEqual(2, lAttempts, 'Both due jobs must be attempted');
+        Assert.AreEqual(0, lFirstCalls, 'A failed start cannot invoke the first job');
+      end else begin
+        Assert.AreEqual(i - aFailThrough, lFirstCalls, 'The first job must remain scheduled after rollback');
+      end;
+    end;
+  finally
+    SetMaxCronBeforeDispatchHook(nil);
+    lCron.Free;
+    SetMaxCronUtcClockHook(nil);
+    RestoreTestEnvironmentVariable(lSavedEngine);
+  end;
+end;
+
+procedure TTestDispatchStartFailures.DueJobStartFailuresAcrossSchedules(const aEngine: string);
+const
+  cSeed = $105A1F2;
+  cJobs = 3;
+  cFailure = 'generated dispatch-start failure';
+var
+  lCron: TmaxCron;
+  lEvents: array[1..cJobs] of IMaxCronEvent;
+  lCalls, lExpectedCalls, lOrder: array[1..cJobs] of Integer;
+  lSavedEngine: TTestEnvSnapshot;
+  lClockUs, lMonoUs: Int64;
+  lRandom: UInt32;
+  lKinds, lIntervalIndex, lFailurePosition, lFailThrough, lPass, lAttempts: Integer;
+  lCallIndex, lOrderCount, lPattern: Integer;
+  lFailedJob: Boolean;
+  lReportedStart: string;
+  lFailures, lCase: string;
+  lCallback: TmaxCronNotifyProc;
+  lFault: TmaxCronBeforeDispatchHook;
+
+  function NextRandom: UInt32;
+  begin
+    lRandom := lRandom xor (lRandom shl 13);
+    lRandom := lRandom xor (lRandom shr 17);
+    lRandom := lRandom xor (lRandom shl 5);
+    Result := lRandom;
+  end;
+
+  function ShouldFail(const aPosition: Integer): Boolean;
+  begin
+    Result := (lPass <= lFailThrough) and
+      ((lFailurePosition = cJobs + 1) or (aPosition = lFailurePosition));
+  end;
+
+  procedure RunCase;
+  var
+    i, lPassIndex, lFirstFailurePosition: Integer;
+  begin
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lClockUs := CronDateTimeToInstantUs(EncodeDate(2035, 1, 1));
+      lMonoUs := 10000000;
+      lOrderCount := 0;
+      lIntervalIndex := Integer(NextRandom mod cJobs) + 1;
+      for i := 1 to cJobs do
+      begin
+        lCalls[i] := 0;
+        lExpectedCalls[i] := 0;
+        if (lKinds = 1) or ((lKinds = 2) and (i = lIntervalIndex)) or
+          ((lKinds = 3) and (i <> lIntervalIndex)) then
+          lEvents[i] := lCron.AddInterval(IntToStr(i), 1000, lCallback)
+        else begin
+          lEvents[i] := lCron.Add(IntToStr(i), '* * * * * * * 0', lCallback);
+          lEvents[i].TimeZoneId := 'UTC';
+        end;
+        lEvents[i].InvokeMode := imMainThread;
+        lEvents[i].OverlapMode := omSkipIfRunning;
+        lEvents[i].Run;
+      end;
+
+      for lPassIndex := 0 to lFailThrough + 2 do
+      begin
+        lPass := lPassIndex;
+        lAttempts := 0;
+        lReportedStart := '';
+        if lPass > 0 then
+          SetMaxCronBeforeDispatchHook(lFault);
+        Inc(lMonoUs, cCronUsPerSecond);
+        Inc(lClockUs, cCronUsPerSecond);
+        try
+          lCron.TickAtUtcUs(lClockUs);
+        except
+          on E: EInvalidOp do
+          begin
+            if not E.Message.StartsWith(cFailure) then
+              raise;
+            lReportedStart := E.Message;
+          end;
+        end;
+
+        if lPass = 0 then
+        begin
+          Assert.AreEqual(cJobs, lOrderCount, lCase + ' warmup count');
+          for i := 1 to cJobs do
+            Assert.AreEqual(1, lCalls[i], lCase + ' warmup per-job count');
+          lExpectedCalls := lCalls;
+          Continue;
+        end;
+
+        lFirstFailurePosition := lFailurePosition;
+        if lFailurePosition = cJobs + 1 then
+          lFirstFailurePosition := 1;
+        if lPass <= lFailThrough then
+          Assert.AreEqual(cFailure + IntToStr(lFirstFailurePosition), lReportedStart, lCase)
+        else
+          Assert.AreEqual('', lReportedStart, lCase);
+        if lAttempts <> cJobs then
+          lFailures := lFailures + Format('%s pass %d attempted %d of %d jobs. ',
+            [lCase, lPass, lAttempts, cJobs]);
+        for i := 1 to cJobs do
+        begin
+          lFailedJob := ShouldFail(i);
+          lCallIndex := lOrder[i];
+          if not lFailedJob then
+            Inc(lExpectedCalls[lCallIndex]);
+          if lCalls[lCallIndex] <> lExpectedCalls[lCallIndex] then
+            lFailures := lFailures + Format('%s pass %d job %d expected %d got %d. ',
+              [lCase, lPass, lCallIndex, lExpectedCalls[lCallIndex], lCalls[lCallIndex]]);
+        end;
+      end;
+    finally
+      SetMaxCronBeforeDispatchHook(nil);
+      lCron.Free;
+    end;
+  end;
+
+begin
+  lCallback :=
+    procedure(aEvent: IMaxCronEvent)
+    begin
+      lCallIndex := Integer(aEvent.Id - lEvents[1].Id + 1);
+      Inc(lCalls[lCallIndex]);
+      if lPass = 0 then
+      begin
+        Inc(lOrderCount);
+        lOrder[lOrderCount] := lCallIndex;
+      end;
+    end;
+  lFault :=
+    procedure(const aMode: TmaxCronInvokeMode)
+    begin
+      Inc(lAttempts);
+      if (lPass <= lFailThrough) and
+        ((lFailurePosition = cJobs + 1) or (lAttempts = lFailurePosition)) then
+        raise EInvalidOp.Create(cFailure + IntToStr(lAttempts));
+    end;
+  lRandom := cSeed;
+  lFailures := '';
+  lSavedEngine := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  try
+    SetTestEnvironmentVariable('MAXCRON_ENGINE', aEngine);
+    SetMaxCronUtcClockHook(
+      function: Int64
+      begin
+        Result := lClockUs;
+      end);
+    SetMaxCronMonotonicClockHook(
+      function: Int64
+      begin
+        Result := lMonoUs;
+      end);
+
+    for lKinds := 0 to 3 do
+      for lFailurePosition := 1 to cJobs + 1 do
+        for lPattern := 0 to 1 do
+        begin
+          lFailThrough := 1;
+          if lPattern = 1 then
+            lFailThrough := 2 + Integer(NextRandom mod 3);
+          lCase := Format('%s seed=%x kinds=%d position=%d duration=%d',
+            [aEngine, cSeed, lKinds, lFailurePosition, lFailThrough]);
+          RunCase;
+        end;
+  finally
+    SetMaxCronMonotonicClockHook(nil);
+    SetMaxCronUtcClockHook(nil);
+    RestoreTestEnvironmentVariable(lSavedEngine);
+  end;
+  Assert.AreEqual('', lFailures);
+end;
+
+type
+  EAdmissionFailure = class(Exception);
+
+  TAdmissionWake = class
+    Previous: TNotifyEvent;
+    procedure Wake(aSender: TObject);
+  end;
+
+threadvar
+  gFailPublishedWake: Boolean;
+  {$IFNDEF FPC}
+  gKeepUnpublishedProc: Boolean;
+  {$ENDIF}
+
+procedure TAdmissionWake.Wake(aSender: TObject);
+begin
+  if gFailPublishedWake then
+  begin
+    gFailPublishedWake := False;
+    raise EAdmissionFailure.Create('published wake');
+  end;
+  if Assigned(Previous) then
+    Previous(aSender);
+end;
+
+function RetainAdmissionMarker(const aMarker: IInterface): TmaxCronDeadLetterProc;
+begin
+  Result :=
+    procedure(aEvent: IMaxCronEvent; const aError: string; const aAttempts: Integer)
+    begin
+      Assert.IsTrue(aMarker <> nil, 'dead-letter handler owns its marker');
+    end;
+end;
+
+procedure TTestDispatchStartFailures.AdmissionFailureRecoveryAcrossSchedules(const aEngine: string);
+const
+  cJobs = 3;
+  cWakeAfterPublish = 5;
+  {$IFNDEF FPC}
+  cRetainedQueue = 6;
+  {$ENDIF}
+var
+  lSavedEngine: TTestEnvSnapshot;
+  lWake: TAdmissionWake;
+  lMarker: TInterfacedObject;
+  lKeepMarker: IInterface;
+  {$IFNDEF FPC}
+  lRetainedProc: TThreadProcedure;
+  {$ENDIF}
+  lUtcUs, lMonoUs: Int64;
+  lLayout, lTarget, lPoint: Integer;
+
+  procedure RunCase;
+  var
+    lCron: TmaxCron;
+    lJobs: array[0..cJobs - 1] of IMaxCronEvent;
+    lCalls: array[0..cJobs - 1] of Integer;
+    lCallback: TmaxCronNotifyProc;
+    lDone: TEvent;
+    lThread: TThread;
+    lCase, lExpectedError, lError: string;
+    lPass, lJob, lKind, lExpected: Integer;
+  begin
+    lCase := Format('%s layout=%d target=%d point=%d', [aEngine, lLayout, lTarget, lPoint]);
+    lUtcUs := CronDateTimeToInstantUs(EncodeDate(2035, 1, 1));
+    lMonoUs := 10000000;
+    lCron := TmaxCron.Create(ctPortable);
+    lDone := TEvent.Create(nil, True, False, '');
+    try
+      lCallback :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          Inc(lCalls[StrToInt(aSender.Name)]);
+        end;
+      for lJob := 0 to cJobs - 1 do
+      begin
+        lCalls[lJob] := 0;
+        lKind := lLayout;
+        if lLayout = 3 then
+          lKind := lJob;
+        case lKind of
+          0:
+            begin
+              lJobs[lJob] := lCron.Add(IntToStr(lJob), '* * * * * * * 0', lCallback);
+              lJobs[lJob].TimeZoneId := 'UTC';
+            end;
+          1: lJobs[lJob] := lCron.AddInterval(IntToStr(lJob), 1000, lCallback, ivFixedDelay);
+          2: lJobs[lJob] := lCron.AddInterval(IntToStr(lJob), 1000, lCallback, ivFixedRate);
+        end;
+        if lJob = lTarget then
+        begin
+          lJobs[lJob].OnDeadLetterProc := RetainAdmissionMarker(lKeepMarker);
+          case lKind of
+            0: lJobs[lJob].EventPlan := '* * * * * * * 2';
+            1: lJobs[lJob].EventPlan := '@every 1s fixed-delay limit 2';
+            2: lJobs[lJob].EventPlan := '@every 1s fixed-rate limit 2';
+          end;
+        end;
+        lJobs[lJob].InvokeMode := imMainThread;
+        lJobs[lJob].OverlapMode := omSerialize;
+        lJobs[lJob].Run;
+      end;
+
+      lExpectedError := 'admission point ' + IntToStr(lPoint);
+      if lPoint >= cWakeAfterPublish then
+        lExpectedError := 'published wake';
+      SetMaxCronAdmissionHook(
+        procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+        begin
+          if aEvent <> lJobs[lTarget] then
+            Exit;
+          if (lPoint >= cWakeAfterPublish) and (aPoint = cCronBeforePublishForTests) then
+          begin
+            gFailPublishedWake := True;
+            {$IFNDEF FPC}
+            gKeepUnpublishedProc := lPoint = cRetainedQueue;
+            {$ENDIF}
+          end else if aPoint = lPoint then
+            raise EAdmissionFailure.Create(lExpectedError);
+        end);
+      for lPass := 1 to 3 do
+      begin
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        if lPass = 1 then
+        begin
+          lThread := TThread.CreateAnonymousThread(
+            procedure
+            begin
+              try
+                try
+                  lCron.TickAtUtcUs(lUtcUs);
+                except
+                  on E: EAdmissionFailure do
+                    lError := E.Message;
+                end;
+              finally
+                lDone.SetEvent;
+              end;
+            end);
+          lThread.FreeOnTerminate := False;
+          try
+            lThread.Start;
+            Assert.IsTrue(lDone.WaitFor(5000) = wrSignaled, lCase + ' dispatch timeout');
+            Assert.AreEqual(lExpectedError, lError, lCase + ' exact propagated failure');
+          finally
+            lThread.Free;
+            SetMaxCronAdmissionHook(nil);
+          end;
+          while CheckSynchronize(0) do
+          begin
+            // Drain every published closure, including the rejected target.
+          end;
+        end else begin
+          lCron.TickAtUtcUs(lUtcUs);
+        end;
+        for lJob := 0 to cJobs - 1 do
+        begin
+          lExpected := lPass;
+          if lJob = lTarget then
+            Dec(lExpected);
+          Assert.AreEqual(lExpected, lCalls[lJob], Format('%s pass=%d job=%d', [lCase, lPass, lJob]));
+          Assert.IsTrue(GetMaxCronCompletedThroughForTests(lJobs[lJob]) = lUtcUs,
+            Format('%s pass=%d job=%d unsettled due', [lCase, lPass, lJob]));
+        end;
+      end;
+    finally
+      SetMaxCronAdmissionHook(nil);
+      lDone.Free;
+      lCron.Free;
+      for lJob := 0 to cJobs - 1 do
+        lJobs[lJob] := nil;
+    end;
+  end;
+
+begin
+  lMarker := TInterfacedObject.Create;
+  lKeepMarker := lMarker;
+  lSavedEngine := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  lWake := TAdmissionWake.Create;
+  lWake.Previous := WakeMainThread;
+  {$IFNDEF FPC}
+  var lPreviousSynchronize := TThread.OnSynchronize;
+  {$ENDIF}
+  try
+    {$IFNDEF FPC}
+    TThread.OnSynchronize :=
+      procedure(aThreadId: TThreadID; var aQueue, aForce: Boolean;
+        var aMethod: TThreadMethod; var aProc: TThreadProcedure)
+      begin
+        if Assigned(lPreviousSynchronize) then
+          lPreviousSynchronize(aThreadId, aQueue, aForce, aMethod, aProc);
+        if gKeepUnpublishedProc and aQueue and aForce then
+        begin
+          // Retain the original procedure without delivering it, as the RTL can
+          // do on allocation failure. Queue a no-op so the RTL frees its record.
+          gKeepUnpublishedProc := False;
+          lRetainedProc := aProc;
+          aProc :=
+            procedure
+            begin
+              // The original callback was never published.
+            end;
+        end;
+      end;
+    {$ENDIF}
+    WakeMainThread := lWake.Wake;
+    SetTestEnvironmentVariable('MAXCRON_ENGINE', aEngine);
+    SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+    SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+    for lLayout := 0 to 3 do
+      for lTarget := 0 to cJobs - 1 do
+        for lPoint := cCronBeforeExecutionForTests to {$IFDEF FPC}cWakeAfterPublish{$ELSE}cRetainedQueue{$ENDIF} do
+        begin
+          RunCase;
+          {$IFNDEF FPC}
+          Assert.IsTrue(Assigned(lRetainedProc) = (lPoint = cRetainedQueue), 'retained RTL procedure');
+          {$ENDIF}
+          Assert.AreEqual(1, lMarker.RefCount, Format('%s layout=%d target=%d point=%d retained event',
+            [aEngine, lLayout, lTarget, lPoint]));
+          {$IFNDEF FPC}
+          lRetainedProc := nil;
+          {$ENDIF}
+        end;
+  finally
+    {$IFNDEF FPC}
+    TThread.OnSynchronize := lPreviousSynchronize;
+    lRetainedProc := nil;
+    {$ENDIF}
+    WakeMainThread := lWake.Previous;
+    SetMaxCronMonotonicClockHook(nil);
+    SetMaxCronUtcClockHook(nil);
+    RestoreTestEnvironmentVariable(lSavedEngine);
+    lWake.Free;
+  end;
+end;
+
+
+procedure TTestDispatchStartFailures.FollowerPublicationFailurePreservesQueue(const aCoalesce: Boolean);
+var
+  lCron: TmaxCron;
+  lJob, lPeer: IMaxCronEvent;
+  lEntered, lRelease, lDrained: TEvent;
+  lCalls, lPeerCalls: Integer;
+  lStartUs, lUtcUs: Int64;
+  lOrder: string;
+  lRaised: Boolean;
+  i: Integer;
+begin
+  lStartUs := CronDateTimeToInstantUs(EncodeDate(2035, 1, 1));
+  lUtcUs := lStartUs;
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  lCron := TmaxCron.Create(ctPortable);
+  lEntered := TEvent.Create(nil, True, False, '');
+  lRelease := TEvent.Create(nil, True, False, '');
+  lDrained := TEvent.Create(nil, True, False, '');
+  try
+    lCalls := 0;
+    lPeerCalls := 0;
+    lJob := lCron.Add('serialized', '* * * * * * * 5',
+      procedure(aSender: IMaxCronEvent)
+      var
+        lDueUs, lMonoUs: Int64;
+      begin
+        if CurrentMaxCronOccurrenceForTests(lDueUs, lMonoUs) then
+          lOrder := lOrder + IntToStr((lDueUs - lStartUs) div cCronUsPerSecond);
+        Inc(lCalls);
+        if lCalls = 1 then
+        begin
+          lEntered.SetEvent;
+          lRelease.WaitFor(5000);
+        end;
+        if lCalls in [3, 5] then
+          lDrained.SetEvent;
+      end);
+    lPeer := lCron.Add('peer', '* * * * * * * 0',
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lPeerCalls);
+      end);
+    lJob.TimeZoneId := 'UTC';
+    lPeer.TimeZoneId := 'UTC';
+    lJob.InvokeMode := imThread;
+    lPeer.InvokeMode := imMainThread;
+    lJob.OverlapMode := omSerialize;
+    lJob.Run;
+    lPeer.Run;
+    for i := 1 to 3 do
+    begin
+      Inc(lUtcUs, cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+      if i = 1 then
+        Assert.IsTrue(lEntered.WaitFor(5000) = wrSignaled, 'head callback entered');
+    end;
+    if aCoalesce then
+      lJob.OverlapMode := omSerializeCoalesce;
+    SetMaxCronAdmissionHook(
+      procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+      begin
+        if (aEvent = lJob) and (aPoint = cCronBeforePendingPublishForTests) then
+          raise EAdmissionFailure.Create('pending queue publication');
+      end);
+    lRaised := False;
+    Inc(lUtcUs, cCronUsPerSecond);
+    try
+      lCron.TickAtUtcUs(lUtcUs);
+    except
+      on E: EAdmissionFailure do
+        lRaised := E.Message = 'pending queue publication';
+    end;
+    Assert.IsTrue(lRaised, 'failed exactly at pending queue publication');
+    Assert.AreEqual(4, lPeerCalls, 'peer ran on the failed pass');
+    SetMaxCronAdmissionHook(nil);
+    lRelease.SetEvent;
+    Assert.IsTrue(lDrained.WaitFor(5000) = wrSignaled, 'both earlier followers survived');
+    lDrained.ResetEvent;
+    lJob.OverlapMode := omSerialize;
+    for i := 1 to 2 do
+    begin
+      Inc(lUtcUs, cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+    end;
+    Assert.IsTrue(lDrained.WaitFor(5000) = wrSignaled, 'next two healthy passes fired');
+    Assert.IsTrue(lCron.Shutdown(5000, spWait), 'all five callbacks settled');
+    Assert.AreEqual('12356', lOrder, 'surviving deadlines in order');
+    Assert.AreEqual(6, lPeerCalls, 'peer kept ticking');
+    Assert.IsTrue(GetMaxCronCompletedThroughForTests(lJob) = lUtcUs, 'failed ticket settled');
+  finally
+    SetMaxCronAdmissionHook(nil);
+    lRelease.SetEvent;
+    try
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'cleanup could not drain serialized executions');
+      lCron.Free;
+    finally
+      SetMaxCronUtcClockHook(nil);
+      lEntered.Free;
+      lRelease.Free;
+      lDrained.Free;
+    end;
+  end;
+end;
+
 
 end.

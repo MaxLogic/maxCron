@@ -19,6 +19,8 @@ All notable user-visible changes to this project will be documented in this file
 
 ### Changed
 - Descriptions now name the restricted fields for plans that previously read "Custom schedule". Bounded intervals show their selected times, and short time lists can show individual clocks. Quartz descriptions include zero seconds.
+- `Free` raises after a short grace period while a dead-letter handler is still running. Shutdown remains in effect and a later `Free` can succeed after the handler returns.
+- Deleting an event discards its queued main-thread serialized follow-ups, as it does for queued first runs.
 - Consumer projects must add `maxCron.Plan.pas`, `maxCron.Internal.DeadlineQueue.pas`, `maxCron.Internal.Platform.pas`, `maxCron.Internal.Text.pas`, `maxCron.Internal.TimeZone.pas` and `maxCron.Internal.TZif.pas`, or add their folder to the search path, and keep `maxCron.inc` and `maxCron.Internal.TimeZoneNames.inc` beside them. Calculation code moved to the RTL-only `maxCron.Plan`; `uses maxCron` keeps working. Unit-qualified RTTI names of moved types now use `maxCron.Plan`; short names are unchanged.
 - Numbers in cron expressions, execution limits, excluded dates and integer environment variables accept decimal digits only. Hex forms like `$A` and signed forms like `+10` are rejected.
 - Month and weekday names are accepted only as complete field values or range endpoints, including the weekday before `#` or the `L` suffix. Steps and weekday ordinals require numbers.
@@ -38,6 +40,9 @@ All notable user-visible changes to this project will be documented in this file
 - Reorganized the README around using the library, with a console quick start and corrected examples. Build, test and benchmark documentation moved to `DEVELOPMENT.md`.
 
 ### Fixed
+- A serialized run queued behind a skipped run is no longer lost after an overlap-mode change.
+- A dispatch-start failure no longer prevents other cron or interval jobs due in the same pass from firing. Their next occurrences stay scheduled. A failed main-thread queue allocation also releases the event and its handlers.
+- `Shutdown(..., spWait)` waits for admitted background callbacks and dead-letter handlers. Already-admitted launches retain their execution during a failed `Free`. Every shutdown policy discards queued main-thread callbacks, including after a failed `Free`. Wait and cancel on the main thread service synchronization requests while waiting.
 - LOCAL on FPC and named Windows zones follow Windows' own conversion, including New Year boundaries and years before a zone's first rule change. Windows offsets are sampled at whole seconds and cached by UTC year; outside 1602-9998 the nearest edge offset continues unchanged.
 - Interval save serialization uses the shared clock sample for legacy and checkpointed deadlines, with no per-event clock reads; cached execution history and public getters retain their existing behavior.
 - Restart saves share one validated clock pair across all events. Corrections between UTC1 and UTC2 preserve pending work; later corrections are outside that guarantee and can miss interval occurrences after restart. Eight rejected samples use the absent-checkpoint fallback.

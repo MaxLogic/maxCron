@@ -26,7 +26,9 @@ type
     [Test] procedure CatchUpPacing;
     [Test] procedure FixedDelayExitPaths;
     [Test] procedure FixedDelayQueuedFailure;
-    [Test] procedure DueBatchSurvivesDispatchFailure;
+    [TestCase('Unconditional', 'False')]
+    [TestCase('OneShot', 'True')]
+    procedure DueBatchSurvivesDispatchFailure(const aOneShot: Boolean);
   end;
 type
   TIntervalMemoryStore = class(TInterfacedObject, IMaxCronScheduleStore)
@@ -394,34 +396,59 @@ begin
   end;
 end;
 
-procedure TTestIntervalEvents.DueBatchSurvivesDispatchFailure;
+procedure TTestIntervalEvents.DueBatchSurvivesDispatchFailure(const aOneShot: Boolean);
 var
   lCron: TmaxCron;
-  lEvent: IMaxCronEvent;
-  lMono,lWall: Int64;
-  lCount: Integer;
+  lMono, lWall: Int64;
+  lAttempts, lFirstCalls, lSecondCalls, lExpectedSecond, i: Integer;
 begin
-  lMono := 100000000; lWall := 4000000000000000; lCount := 0;
+  lMono := 100000000;
+  lWall := 4000000000000000;
+  lAttempts := 0;
+  lFirstCalls := 0;
+  lSecondCalls := 0;
+  lExpectedSecond := Ord(aOneShot);
   SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMono; end);
   SetMaxCronWallClockHook(function: Int64 begin Result := lWall; end);
   lCron := TmaxCron.Create(ctPortable);
   try
     lCron.DefaultInvokeMode := imMainThread;
-    lCron.AddInterval('first',100,procedure(aSender: IMaxCronEvent) begin end,ivFixedDelay).Run;
-    lEvent := lCron.AddInterval('second',100,
-      procedure(aSender: IMaxCronEvent) begin Inc(lCount); end);
-    lEvent.Run;
-    SetMaxCronBeforeDispatchHook(procedure(const aMode: TmaxCronInvokeMode)
-      begin raise Exception.Create('batch failure'); end);
-    Inc(lMono,100000); Inc(lWall,100000);
-    Assert.WillRaiseWithMessage(procedure begin lCron.TickAtUs(lWall); end,Exception,'batch failure');
+    lCron.AddInterval('first', 100,
+      procedure(aSender: IMaxCronEvent) begin Inc(lFirstCalls); end, ivFixedDelay).Run;
+    lCron.AddInterval('second', 100,
+      procedure(aSender: IMaxCronEvent) begin Inc(lSecondCalls); end, ivFixedRate).Run;
+    SetMaxCronBeforeDispatchHook(
+      procedure(const aMode: TmaxCronInvokeMode)
+      begin
+        Inc(lAttempts);
+        if (not aOneShot) or (lAttempts = 1) then
+          raise Exception.Create('batch failure');
+      end);
+    Inc(lMono, 100000);
+    Inc(lWall, 100000);
+    Assert.WillRaiseWithMessage(procedure begin lCron.TickAtUs(lWall); end, Exception, 'batch failure');
+    Assert.AreEqual(2, lAttempts, 'both due jobs must be attempted in the failing pass');
+    Assert.AreEqual(0, lFirstCalls, 'first dispatch failed before its callback');
+    Assert.AreEqual(lExpectedSecond, lSecondCalls, 'second callback count in the failing pass');
+
     SetMaxCronBeforeDispatchHook(nil);
     lCron.TickAtUs(lWall);
-    Assert.AreEqual(1,lCount,'second popped event must remain scheduled');
+    Assert.AreEqual(0, lFirstCalls, 'same timestamp must not replay the first occurrence');
+    Assert.AreEqual(lExpectedSecond, lSecondCalls, 'same timestamp must not replay the second occurrence');
+
+    for i := 1 to 2 do
+    begin
+      Inc(lMono, 100000);
+      Inc(lWall, 100000);
+      lCron.TickAtUs(lWall);
+      Assert.AreEqual(i, lFirstCalls, 'first job must fire at each subsequent deadline');
+      Assert.AreEqual(lExpectedSecond + i, lSecondCalls, 'second job must fire at each subsequent deadline');
+    end;
   finally
     SetMaxCronBeforeDispatchHook(nil);
-    lEvent := nil; lCron.Free;
-    SetMaxCronMonotonicClockHook(nil); SetMaxCronWallClockHook(nil);
+    lCron.Free;
+    SetMaxCronMonotonicClockHook(nil);
+    SetMaxCronWallClockHook(nil);
   end;
 end;
 

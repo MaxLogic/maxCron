@@ -443,7 +443,7 @@ Important: `imMainThread` dispatch relies on a live main-thread message pump.
 In service/console/non-VCL hosts (or any host without pumping), queued callbacks may never run.
 For those hosts we should use `imMaxAsync`, `imTTask`, or `imThread`.
 
-If dispatch startup fails (for example, task/thread launch raises, a queued main-thread callback fails before execution acquire, or a serialized-chain continuation launch fails), maxCron rolls back overlap state and execution reservations so future ticks continue normally and `ExecutionLimit` is not consumed by failed launches.
+If dispatch startup fails (for example, task/thread launch raises, a queued main-thread callback fails before execution acquire, or a serialized-chain continuation launch fails), maxCron rolls back overlap state and execution reservations so future ticks continue normally and `ExecutionLimit` is not consumed by failed launches. If the main-thread queue runs out of memory before it can publish a callback, rollback also releases the event reference held for that callback.
 
 #### Pooled `imThread` dispatch (burst optimization)
 
@@ -467,10 +467,12 @@ When a schedule fires again while a previous execution is still running:
 NewSchedule.OverlapMode := omAllowOverlap;        // default
 NewSchedule.OverlapMode := omSkipIfRunning;       // drop overlapping fires
 NewSchedule.OverlapMode := omSerialize;           // queue and run 1-by-1
-NewSchedule.OverlapMode := omSerializeCoalesce;   // serialize, but keep backlog <= 1
+NewSchedule.OverlapMode := omSerializeCoalesce;   // replace the oldest pending run with the latest
 ```
 
 `NumOfExecutionsPerformed` counts actual callback executions (after overlap rules), not just schedule hits.
+If an `omSkipIfRunning` callback is already in progress when you switch to a serialized mode, the queued runs follow it. Switching to `omSerializeCoalesce` with a backlog replaces the oldest pending occurrence and puts the replacement last. Older surviving occurrences keep their order.
+
 `ExecutionLimit` caps actual executions (after overlap rules); skipped/coalesced overlaps do not consume the limit.
 
 ### Misfire handling
@@ -848,15 +850,31 @@ if not CronScheduler.Shutdown(5000, spWait) then
 ```
 
 Policies:
-- `spWait`: stop new work and wait for in-flight callbacks up to timeout.
-- `spCancel`: clear schedules first, then wait for in-flight callbacks up to timeout.
-- `spForce`: clear schedules and return immediately (reports whether work was still running).
 
-After shutdown starts, `Add(...)` raises and timer-driven ticks are ignored.
+- `spWait` stops new dispatch and waits up to the timeout for admitted background
+  work and running callbacks, including retries and dead-letter handlers. A
+  `True` result guarantees that no callback from this scheduler can run afterward.
+- `spCancel` clears schedules and waits up to the timeout for running callback
+  bodies and scheduler operations.
+- `spForce` clears schedules and reports immediately whether those callback bodies
+  and operations have finished.
 
-Do not call `TmaxCron.Free` from one of its own callbacks: that re-entrant
-shutdown would deadlock, so it raises an exception instead. Free the scheduler
-from outside callback context.
+Both `spCancel` and `spForce` can return `True` while a dead-letter handler is
+running or while an admitted background callback is waiting to start. Clearing
+schedules discards serialized followers that are still pending. On the main
+thread, `spWait` and `spCancel` service `TThread.Synchronize` while waiting.
+
+Every policy discards main-thread callbacks that are still queued when shutdown
+starts. Deleting an event also discards its queued main-thread callbacks,
+including serialized follow-ups. After shutdown starts, `Add(...)` raises and
+timer-driven ticks are ignored.
+
+`Free` raises if a callback or dead-letter handler is still running after a short
+grace period. A failed `Free` leaves the scheduler shut down, so queued main-thread
+callbacks remain discarded. Call `Free` again after the active handlers return.
+When `Free` proceeds past the grace period, it waits for admitted background work
+that was already handed to a launcher. Calling `Free` from one of the scheduler's
+own callbacks or dead-letter handlers raises immediately.
 
 ### Persistent schedule save/restore
 

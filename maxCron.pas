@@ -490,8 +490,10 @@ type
     procedure HeapSiftUpLocked(const aIndex: Integer);
     procedure HeapSiftDownLocked(const aIndex: Integer);
     function HeapEntryLessThan(const aLeft, aRight: TCronHeapEntry): Boolean;
-    procedure DoTickAtScan(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules; out aDueCount: Integer);
-    procedure DoTickAtHeap(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules; out aDueCount: Integer);
+    procedure DoTickAtScan(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
+      out aDueCount: Integer; var aDispatchError: TObject);
+    procedure DoTickAtHeap(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
+      out aDueCount: Integer; var aDispatchError: TObject);
     procedure ValidateShadowParity(const aNowUs: TCronInstantUs);
     procedure CollectScanDueIdsLocked(const aNowUs: TCronInstantUs; const aIds: TList<Int64>);
     procedure CollectHeapDueIdsLocked(const aNowUs: TCronInstantUs; const aIds: TList<Int64>);
@@ -503,9 +505,10 @@ type
     function ComputeNextTickDelayUs: Int64;
     procedure WakeTimer;
     procedure SetIntervalWake(const aEventId, aWakeUs: Int64; const aHasDeadline: Boolean);
-    procedure DoIntervalTickAt(const aClock: TIntervalPassClock);
+    procedure DispatchTickAt(const aClock: TIntervalPassClock; const aCalendarOncePerSecond: Boolean);
+    procedure DoIntervalTickAt(const aClock: TIntervalPassClock; var aDispatchError: TObject);
     function GetActiveTimerResolution: TmaxCronTimerResolution;
-    procedure DoTickAtUs(const aNowUtcUs: TCronInstantUs);
+    procedure DoTickAtUs(const aNowUtcUs: TCronInstantUs; var aDispatchError: TObject);
     procedure RefreshCronHostZone(const aHostZone: ICronZoneRules);
     function SchedulerUtcNowUs: Int64;
     function TryCapturePersistenceClock(out aUtcUs, aMonoUs: Int64): Boolean;
@@ -608,6 +611,27 @@ procedure SetMaxCronWallClockHook(const aHook: TmaxCronClockHook);
 procedure SetMaxCronAsyncCallHook(const aHook: TmaxCronAsyncCallHook);
 procedure SetMaxCronBeforeQueuedAcquireHook(const aHook: TmaxCronBeforeQueuedAcquireHook);
 procedure SetMaxCronBeforeDispatchHook(const aHook: TmaxCronBeforeDispatchHook);
+type
+  TMaxCronExecutionCountsForTests = record
+    Admitted, Completed, RolledBack, Discarded, LostClaims, StaleFinishes, Leaked,
+      OrphanedFollowers: Integer;
+  end;
+  TmaxCronDestroyDrainHook = reference to procedure(const aPhase: Integer);
+  TmaxCronAdmissionHook = reference to procedure(const aEvent: IMaxCronEvent; const aPoint: Integer);
+
+const
+  cCronBeforeExecutionForTests = 1;
+  cCronSlotAcquiredForTests = 2;
+  cCronCheckGateForTests = 3;
+  cCronBeforePublishForTests = 4;
+  cCronBeforePendingPublishForTests = 6;
+
+procedure SetMaxCronAdmissionHook(const aHook: TmaxCronAdmissionHook);
+procedure ResetMaxCronExecutionCountsForTests;
+function GetMaxCronExecutionCountsForTests: TMaxCronExecutionCountsForTests;
+function GetMaxCronLiveExecutionsForTests(const aCron: TmaxCron): Integer;
+function GetMaxCronCompletedThroughForTests(const aEvent: IMaxCronEvent): Int64;
+procedure SetMaxCronDestroyDrainHook(const aHook: TmaxCronDestroyDrainHook);
 procedure SetMaxCronBeforeSaveEventHook(const aHook: TmaxCronBeforeSaveEventHook);
 {$IFNDEF FPC}
 function ExchangeMaxCronThreadDispatchPoolForTests(const aPool: TThreadPool): TThreadPool;
@@ -701,6 +725,9 @@ var
   gMaxCronNamedFastPathForTests: Boolean = True;
   gMaxCronAsyncCallHook: TmaxCronAsyncCallHook = nil;
   gMaxCronBeforeQueuedAcquireHook: TmaxCronBeforeQueuedAcquireHook = nil;
+  gMaxCronAdmissionHook: TmaxCronAdmissionHook = nil;
+  gMaxCronDestroyDrainHook: TmaxCronDestroyDrainHook = nil;
+  gMaxCronExecutionCountsForTests: TMaxCronExecutionCountsForTests;
   gMaxCronBeforeDispatchHook: TmaxCronBeforeDispatchHook = nil;
   gMaxCronBeforeSaveEventHook: TmaxCronBeforeSaveEventHook = nil;
   {$IFNDEF FPC}
@@ -771,6 +798,18 @@ type
   TCronDispatchTicket = record
     RunGeneration, SettleSeq: UInt64;
   end;
+  {$SCOPEDENUMS ON}
+  TCronExecutionState = (cesNew, cesQueued, cesPending, cesLaunching, cesClaimed, cesRunning,
+    cesCompleted, cesRolledBack, cesDiscarded);
+  TCronAdmission = (cadNotAdmitted, cadAdmitted, cadClosed);
+  {$SCOPEDENUMS OFF}
+
+  TCronExecution = class;
+  ICronExecution = interface
+    ['{CEF6CD13-ED87-4A8F-A825-4CA6B65970F5}']
+    function AsObject: TCronExecution;
+  end;
+
   TCronSettleEntry = record
     ThroughUs, MonoDueUs, DueUtcUs: Int64;
     Settled, ThroughAtSettle, ExecutionStarted: Boolean;
@@ -784,8 +823,15 @@ type
     function TryGetDefaultDayMatchMode(out aDayMatchMode: TmaxCronDayMatchMode): Boolean;
     function TryGetMisfireDefaults(out aMisfirePolicy: TmaxCronMisfirePolicy; out aCatchUpLimit: Cardinal): Boolean;
     function UtcNowUs: Int64;
-    function TryGetOwnerPointer(out aOwnerPointer: Pointer): Boolean;
     function GetInFlightCount: Integer;
+    procedure CloseAdmission;
+    function IsAdmissionClosed: Boolean;
+    function TryEnterLive(out aOwnerPointer: Pointer): Boolean;
+    procedure LeaveLive;
+    function GetLiveCount: Integer;
+    procedure EnterRunning;
+    procedure LeaveRunning;
+    function GetRunningCount: Integer;
     procedure IncrementCallbackDepth;
     procedure DecrementCallbackDepth;
     function GetCallbackDepth: Integer;
@@ -810,6 +856,9 @@ type
     fOwner: TmaxCron;
     fInFlight: Integer;
     fCallbackDepth: Integer;
+    fAdmissionClosed: Integer;
+    fLiveExecutions: Integer;
+    fRunningExecutions: Integer;
     function TryAcquireOwner(out aOwner: TmaxCron): Boolean;
     procedure ReleaseOwner;
   public
@@ -822,8 +871,15 @@ type
     function TryGetDefaultDayMatchMode(out aDayMatchMode: TmaxCronDayMatchMode): Boolean;
     function TryGetMisfireDefaults(out aMisfirePolicy: TmaxCronMisfirePolicy; out aCatchUpLimit: Cardinal): Boolean;
     function UtcNowUs: Int64;
-    function TryGetOwnerPointer(out aOwnerPointer: Pointer): Boolean;
     function GetInFlightCount: Integer;
+    procedure CloseAdmission;
+    function IsAdmissionClosed: Boolean;
+    function TryEnterLive(out aOwnerPointer: Pointer): Boolean;
+    procedure LeaveLive;
+    function GetLiveCount: Integer;
+    procedure EnterRunning;
+    procedure LeaveRunning;
+    function GetRunningCount: Integer;
     procedure IncrementCallbackDepth;
     procedure DecrementCallbackDepth;
     function GetCallbackDepth: Integer;
@@ -889,7 +945,6 @@ type
     fLastExecutionTime: TDateTime;
     fInvokeMode: TmaxCronInvokeMode;
     fLock: TCriticalSection;
-    fEventToken: IInterface;
     fOverlapMode: TmaxCronOverlapMode;
     fDayMatchMode: TmaxCronDayMatchMode;
     fDialect: TmaxCronDialect;
@@ -914,7 +969,8 @@ type
     fBlackoutEndTime: TDateTime;
     fNextScheduleNeedsResolve: Boolean;
     fRunning: Integer;
-    fPendingTickets: TQueue<TCronDispatchTicket>;
+    fPendingExecutions: TQueue<ICronExecution>;
+    fChainBackground: Boolean;
     fSettleEntries: TList<TCronSettleEntry>;
     fSettleHeadSeq, fSettleNextSeq, fUncheckpointedExecutions: UInt64;
     fCompletedThroughUtcUs: Int64;
@@ -945,7 +1001,7 @@ type
     procedure ResetIntervalScheduleLocked;
     function RestoreIntervalDueLocked(const aSavedNext: TDateTime): Boolean;
     function CompleteIntervalRun(const aRunGeneration: UInt64): Int64;
-    procedure ProcessIntervalDue(const aClock: TmaxCron.TIntervalPassClock);
+    procedure ProcessIntervalDue(const aClock: TmaxCron.TIntervalPassClock; var aDispatchError: TObject);
     function GetEventPlan: string;
     function GetId: Int64;
     function GetName: string;
@@ -1006,28 +1062,19 @@ type
     function GetOverlapMode: TmaxCronOverlapMode;
     function GetDayMatchMode: TmaxCronDayMatchMode;
     function GetMisfirePolicy: TmaxCronMisfirePolicy;
-    procedure DispatchCallbacks(const aInvokeMode: TmaxCronInvokeMode;
-      const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-      const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
-    procedure FinalizeOverlap(const aInvokeMode: TmaxCronInvokeMode;
-      const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-      const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
-    procedure ExecuteOnce(const aInvokeMode: TmaxCronInvokeMode;
-      const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-      const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
+    procedure ExecuteOnce(const aExecution: TCronExecution);
     function TryReserveExecution(const aTicket: TCronDispatchTicket): Boolean;
-    function TryAcquireExecution: Boolean;
-    procedure ReleaseExecution;
+    function TryAcquireLive(out aOwnerPointer: Pointer): TCronAdmission;
+    procedure ReleaseLive;
     procedure RollbackReservedExecution;
-    procedure HandleQueuedAcquireFailure(const aOverlapMode: TmaxCronOverlapMode;
-      const aTicket: TCronDispatchTicket; const aAbandoned: Boolean = True);
-    procedure RollbackDispatchStartFailure(const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
-    procedure QueueMainThreadCallbacks(const aInvokeMode: TmaxCronInvokeMode;
-      const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-      const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
+    procedure PublishPendingLocked(const aExecution: ICronExecution);
+    function TakePendingLocked: TArray<ICronExecution>;
+    function TakeOrphansLocked: TArray<ICronExecution>;
+    function AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
+      const aHoldsSlot: Boolean): TCronAdmission;
     function DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
       const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-      const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket): Boolean;
+      const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket): TCronAdmission;
     procedure MarkPendingDestroy;
     function CanFreeNow: Boolean;
     function IsWithinValidityWindow(const aSchedule: TDateTime): Boolean;
@@ -1051,7 +1098,7 @@ type
     function IsHeapScheduleCurrent(const aDueAtUs: Int64): Boolean;
 
     function AsEventObject: TmaxCronEvent;
-    procedure checkTimer(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules);
+    procedure checkTimer(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules; var aDispatchError: TObject);
     procedure RefreshHostZone(const aHostZone: ICronZoneRules);
     function RestoreCronDueLocked(const aNext, aLast: TDateTime; const aNeedsResolve: Boolean): Boolean;
     procedure ResetSchedule;
@@ -1096,23 +1143,41 @@ type
     property ValidTo: TDateTime read FValidTo write SetValidTo;
   end;
 
-  ICronEventToken = interface
-    ['{1AD0B7CE-0C85-4490-9B3E-3E0E1C6115E6}']
-    procedure Detach;
-    function TryGetEvent(out aEvent: TmaxCronEvent): Boolean;
-    function TryAcquireEvent(out aEvent: TmaxCronEvent): Boolean;
-  end;
-
-  TCronEventToken = class(TInterfacedObject, ICronEventToken)
+  TCronExecution = class(TInterfacedObject, ICronExecution)
   private
-    fLock: TCriticalSection;
+    fEventRef: IMaxCronEvent;
     fEvent: TmaxCronEvent;
+    fSharedState: ICronSharedState;
+    fOwnerPointer: Pointer;
+    fTicket: TCronDispatchTicket;
+    fInvokeMode: TmaxCronInvokeMode;
+    fOverlapMode: TmaxCronOverlapMode;
+    fOnEvent: TmaxCronNotifyEvent;
+    fOnProc: TmaxCronNotifyProc;
+    fState: Integer;
+    fLive: Boolean;
+    fHoldsSlot: Boolean;
+    fPermitHeld: Boolean;
+    fInCallback: Boolean;
+    fFromHandoff: Boolean;
+    function TryMove(const aFrom, aTo: TCronExecutionState): Boolean;
+    procedure ApplyTerminal(const aFrom, aTo: TCronExecutionState);
+    procedure EnterRunning;
+    procedure LeaveCallback;
+    procedure Launch;
+    procedure PublishQueued;
+    procedure StartSuccessor;
+    procedure RunWorker;
+    procedure RunQueued;
   public
-    constructor Create(aEvent: TmaxCronEvent);
+    constructor Create(const aEvent: TmaxCronEvent; const aInvokeMode: TmaxCronInvokeMode;
+      const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
+      const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
     destructor Destroy; override;
-    procedure Detach;
-    function TryGetEvent(out aEvent: TmaxCronEvent): Boolean;
-    function TryAcquireEvent(out aEvent: TmaxCronEvent): Boolean;
+    function AsObject: TCronExecution;
+    procedure Admit(const aState: TCronExecutionState);
+    function TryFinish(const aFrom, aTo: TCronExecutionState): Boolean;
+    procedure Finish(const aFrom, aTo: TCronExecutionState);
   end;
 
   IAsyncKeepAliveEntry = interface
@@ -1134,15 +1199,11 @@ type
     procedure MarkDone;
   end;
 
-procedure ExecuteQueuedMainThread(const aToken: ICronEventToken;
-  const aInvokeMode: TmaxCronInvokeMode; const aOnEvent: TmaxCronNotifyEvent;
-  const aOnProc: TmaxCronNotifyProc; const aOverlapMode: TmaxCronOverlapMode;
-  const aTicket: TCronDispatchTicket); forward;
-
 const
   OneMinute = 1 / 24 / 60;
   OneSecond = OneMinute / 60;
   OneHour = 1 / 24;
+  cBackgroundInvokeModes = [TmaxCronInvokeMode.imMaxAsync, TmaxCronInvokeMode.imTTask, TmaxCronInvokeMode.imThread];
 
 procedure Log(const msg: string);
 begin
@@ -1303,6 +1364,63 @@ begin
 end;
 
 {$IFDEF MAXCRON_TESTS}
+procedure ResetMaxCronExecutionCountsForTests;
+begin
+  TInterlocked.Exchange(gMaxCronExecutionCountsForTests.Admitted, 0);
+  TInterlocked.Exchange(gMaxCronExecutionCountsForTests.Completed, 0);
+  TInterlocked.Exchange(gMaxCronExecutionCountsForTests.RolledBack, 0);
+  TInterlocked.Exchange(gMaxCronExecutionCountsForTests.Discarded, 0);
+  TInterlocked.Exchange(gMaxCronExecutionCountsForTests.LostClaims, 0);
+  TInterlocked.Exchange(gMaxCronExecutionCountsForTests.StaleFinishes, 0);
+  TInterlocked.Exchange(gMaxCronExecutionCountsForTests.Leaked, 0);
+  TInterlocked.Exchange(gMaxCronExecutionCountsForTests.OrphanedFollowers, 0);
+end;
+
+function GetMaxCronExecutionCountsForTests: TMaxCronExecutionCountsForTests;
+begin
+  Result.Admitted := TInterlocked.CompareExchange(gMaxCronExecutionCountsForTests.Admitted, 0, 0);
+  Result.Completed := TInterlocked.CompareExchange(gMaxCronExecutionCountsForTests.Completed, 0, 0);
+  Result.RolledBack := TInterlocked.CompareExchange(gMaxCronExecutionCountsForTests.RolledBack, 0, 0);
+  Result.Discarded := TInterlocked.CompareExchange(gMaxCronExecutionCountsForTests.Discarded, 0, 0);
+  Result.LostClaims := TInterlocked.CompareExchange(gMaxCronExecutionCountsForTests.LostClaims, 0, 0);
+  Result.StaleFinishes := TInterlocked.CompareExchange(gMaxCronExecutionCountsForTests.StaleFinishes, 0, 0);
+  Result.Leaked := TInterlocked.CompareExchange(gMaxCronExecutionCountsForTests.Leaked, 0, 0);
+  Result.OrphanedFollowers := TInterlocked.CompareExchange(gMaxCronExecutionCountsForTests.OrphanedFollowers, 0, 0);
+end;
+
+function GetMaxCronLiveExecutionsForTests(const aCron: TmaxCron): Integer;
+var
+  lState: ICronSharedState;
+begin
+  Result := 0;
+  if Supports(aCron.fSharedState, ICronSharedState, lState) then
+    Result := lState.GetLiveCount;
+end;
+
+procedure SetMaxCronAdmissionHook(const aHook: TmaxCronAdmissionHook);
+begin
+  gMaxCronAdmissionHook := aHook;
+end;
+
+procedure SetMaxCronDestroyDrainHook(const aHook: TmaxCronDestroyDrainHook);
+begin
+  gMaxCronDestroyDrainHook := aHook;
+end;
+
+function GetMaxCronCompletedThroughForTests(const aEvent: IMaxCronEvent): Int64;
+var
+  lEvent: TmaxCronEvent;
+begin
+  if not TryGetCronEvent(aEvent, lEvent) then
+    raise Exception.Create('Expected maxCron event');
+  lEvent.fLock.Acquire;
+  try
+    Result := lEvent.fCompletedThroughUtcUs;
+  finally
+    lEvent.fLock.Release;
+  end;
+end;
+
 function OpenMaxCronSettleTicketForTests(const aEvent: IMaxCronEvent;
   const aThroughUs: Int64; const aThroughAtSettle: Boolean): UInt64;
 var
@@ -1432,7 +1550,6 @@ begin
   fNextDueUtcMs := Low(Int64);
   fLastDueUtcMs := Low(Int64);
   fLock := TCriticalSection.Create;
-  fEventToken := TCronEventToken.Create(Self);
   fId := 0;
   fInvokeMode := TmaxCronInvokeMode.imDefault;
   fOverlapMode := TmaxCronOverlapMode.omAllowOverlap;
@@ -1457,7 +1574,7 @@ begin
 
   fNextScheduleNeedsResolve := False;
   fRunning := 0;
-  fPendingTickets := TQueue<TCronDispatchTicket>.Create;
+  fPendingExecutions := TQueue<ICronExecution>.Create;
   fSettleEntries := TList<TCronSettleEntry>.Create;
   fSettleHeadSeq := 1;
   fSettleNextSeq := 1;
@@ -1473,18 +1590,12 @@ begin
 end;
 
 destructor TmaxCronEvent.Destroy;
-var
-  lToken: ICronEventToken;
 begin
-  if Supports(fEventToken, ICronEventToken, lToken) then
-    lToken.Detach;
-
   fSettleEntries.Free;
-  fPendingTickets.Free;
+  fPendingExecutions.Free;
   fScheduler.Free;
   fLock.Free;
-
-  inherited
+  inherited;
 end;
 
 function TmaxCronEvent.AsEventObject: TmaxCronEvent;
@@ -1699,7 +1810,7 @@ begin
   end;
 end;
 
-procedure TmaxCronEvent.ProcessIntervalDue(const aClock: TmaxCron.TIntervalPassClock);
+procedure TmaxCronEvent.ProcessIntervalDue(const aClock: TmaxCron.TIntervalPassClock; var aDispatchError: TObject);
 var
   lOnEvent: TmaxCronNotifyEvent;
   lOnProc: TmaxCronNotifyProc;
@@ -1814,13 +1925,17 @@ begin
   for i := 1 to lFires do
   begin
     try
-      if not DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, lOverlap, lTickets[i - 1]) then
-        FinishDispatch(lTickets[i - 1], False);
+      case DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, lOverlap, lTickets[i - 1]) of
+        TCronAdmission.cadNotAdmitted: FinishDispatch(lTickets[i - 1], False);
+        TCronAdmission.cadClosed: FinishDispatch(lTickets[i - 1], True);
+      end;
     except
-      // This pass already advanced the entire batch. Preserve its reported
-      // start-failure outcome for tickets that dispatch never reached.
+      // Preserve the existing rollback for the rest of this job's batch.
+      // The pass will still dispatch the other jobs before reporting the error.
       for j := i + 1 to lFires do FinishDispatch(lTickets[j - 1], False);
-      raise;
+      if aDispatchError = nil then
+        aDispatchError := TObject(AcquireExceptionObject);
+      Exit;
     end;
   end;
 end;
@@ -2289,10 +2404,14 @@ function TCronSharedState.TryAcquireOwner(out aOwner: TmaxCron): Boolean;
 begin
   fLock.Acquire;
   try
+    if fOwner = nil then
+    begin
+      aOwner := nil;
+      Exit(False);
+    end;
     aOwner := fOwner;
-    Result := (aOwner <> nil);
-    if Result then
-      Inc(fInFlight);
+    Inc(fInFlight);
+    Result := True;
   finally
     fLock.Release;
   end;
@@ -2415,19 +2534,63 @@ begin
   end;
 end;
 
-function TCronSharedState.TryGetOwnerPointer(out aOwnerPointer: Pointer): Boolean;
-var
-  lOwner: TmaxCron;
+procedure TCronSharedState.CloseAdmission;
 begin
-  aOwnerPointer := nil;
-  if not TryAcquireOwner(lOwner) then
-    Exit(False);
+  fLock.Acquire;
   try
-    aOwnerPointer := Pointer(lOwner);
+    TInterlocked.Exchange(fAdmissionClosed, 1);
+  finally
+    fLock.Release;
+  end;
+end;
+
+function TCronSharedState.IsAdmissionClosed: Boolean;
+begin
+  Result := TInterlocked.CompareExchange(fAdmissionClosed, 0, 0) <> 0;
+end;
+
+function TCronSharedState.TryEnterLive(out aOwnerPointer: Pointer): Boolean;
+begin
+  fLock.Acquire;
+  try
+    aOwnerPointer := Pointer(fOwner);
+    if IsAdmissionClosed then
+      Exit(False);
+    TInterlocked.Increment(fLiveExecutions);
     Result := True;
   finally
-    ReleaseOwner;
+    fLock.Release;
   end;
+end;
+
+procedure TCronSharedState.LeaveLive;
+begin
+  TInterlocked.Decrement(fLiveExecutions);
+end;
+
+function TCronSharedState.GetLiveCount: Integer;
+begin
+  Result := TInterlocked.CompareExchange(fLiveExecutions, 0, 0);
+end;
+
+procedure TCronSharedState.EnterRunning;
+begin
+  TInterlocked.Increment(fRunningExecutions);
+end;
+
+procedure TCronSharedState.LeaveRunning;
+begin
+  TInterlocked.Decrement(fRunningExecutions);
+end;
+
+function TCronSharedState.GetRunningCount: Integer;
+begin
+  Result := TInterlocked.CompareExchange(fRunningExecutions, 0, 0);
+end;
+
+procedure TCronSharedState.IncrementCallbackDepth;
+begin
+  TInterlocked.Increment(fCallbackDepth);
 end;
 
 function TCronSharedState.GetInFlightCount: Integer;
@@ -2438,11 +2601,6 @@ begin
   finally
     fLock.Release;
   end;
-end;
-
-procedure TCronSharedState.IncrementCallbackDepth;
-begin
-  TInterlocked.Increment(fCallbackDepth);
 end;
 
 procedure TCronSharedState.DecrementCallbackDepth;
@@ -2610,67 +2768,8 @@ begin
 end;
 
 function TCronSharedState.IsShutdownRequested: Boolean;
-var
-  lOwner: TmaxCron;
 begin
-  Result := True;
-  if not TryAcquireOwner(lOwner) then
-    Exit;
-  try
-    Result := lOwner.IsShutdownRequested;
-  finally
-    ReleaseOwner;
-  end;
-end;
-
-constructor TCronEventToken.Create(aEvent: TmaxCronEvent);
-begin
-  inherited Create;
-  fLock := TCriticalSection.Create;
-  fEvent := aEvent;
-end;
-
-destructor TCronEventToken.Destroy;
-begin
-  fLock.Free;
-  inherited;
-end;
-
-procedure TCronEventToken.Detach;
-begin
-  fLock.Acquire;
-  try
-    fEvent := nil;
-  finally
-    fLock.Release;
-  end;
-end;
-
-function TCronEventToken.TryGetEvent(out aEvent: TmaxCronEvent): Boolean;
-begin
-  fLock.Acquire;
-  try
-    aEvent := fEvent;
-    Result := (aEvent <> nil);
-  finally
-    fLock.Release;
-  end;
-end;
-
-function TCronEventToken.TryAcquireEvent(out aEvent: TmaxCronEvent): Boolean;
-begin
-  fLock.Acquire;
-  try
-    aEvent := fEvent;
-    if aEvent = nil then
-      Exit(False);
-
-    Result := aEvent.TryAcquireExecution;
-    if not Result then
-      aEvent := nil;
-  finally
-    fLock.Release;
-  end;
+  Result := IsAdmissionClosed or not IsAlive;
 end;
 
 constructor TAsyncKeepAliveEntry.Create(const aSharedState: ICronSharedState);
@@ -4364,13 +4463,18 @@ begin
 
   if lSharedState <> nil then
   begin
+    lSharedState.CloseAdmission;
     lSharedState.Detach;
     lDetachedSharedState := True;
     try
-      if (lSharedState.GetInFlightCount > 0) or (lSharedState.GetCallbackDepth > 0) then
+      {$IFDEF MAXCRON_TESTS}
+      if Assigned(gMaxCronDestroyDrainHook) then
+        gMaxCronDestroyDrainHook(1);
+      {$ENDIF}
+      if (lSharedState.GetInFlightCount > 0) or (lSharedState.GetRunningCount > 0) then
       begin
         lWait := TStopwatch.StartNew;
-        while ((lSharedState.GetInFlightCount > 0) or (lSharedState.GetCallbackDepth > 0)) and
+        while ((lSharedState.GetInFlightCount > 0) or (lSharedState.GetRunningCount > 0)) and
           (lWait.ElapsedMilliseconds < cCallbackDrainGraceMs) do
         begin
           if TThread.CurrentThread.ThreadID = MainThreadID then
@@ -4379,15 +4483,13 @@ begin
             TThread.Sleep(1);
         end;
 
-        if (lSharedState.GetInFlightCount > 0) or (lSharedState.GetCallbackDepth > 0) then
+        if (lSharedState.GetInFlightCount > 0) or (lSharedState.GetRunningCount > 0) then
           raise Exception.Create('TmaxCron.Free cannot be called from one of its own callbacks');
       end;
     except
       if lDetachedSharedState then
-      begin
         lSharedState.Attach(Self);
-      end;
-      TInterlocked.Exchange(fShutdownRequested, 0);
+      // Reattaching lets live work finish. A failed Free does not reopen admission.
       raise;
     end;
   end;
@@ -4397,6 +4499,10 @@ begin
   fTimer := nil;
 
   Clear;
+  {$IFDEF MAXCRON_TESTS}
+  if Assigned(gMaxCronDestroyDrainHook) then
+    gMaxCronDestroyDrainHook(2);
+  {$ENDIF}
 
   repeat
     FlushPendingFree;
@@ -4721,30 +4827,34 @@ var
   lWait: TStopwatch;
 begin
   TInterlocked.Exchange(fShutdownRequested, 1);
+  Supports(fSharedState, ICronSharedState, lSharedState);
+  if lSharedState <> nil then
+    lSharedState.CloseAdmission;
   if fTimer <> nil then
     fTimer.Stop;
 
-  if (aPolicy = TmaxCronShutdownPolicy.spCancel) or (aPolicy = TmaxCronShutdownPolicy.spForce) then
+  if aPolicy in [TMaxCronShutdownPolicy.spCancel, TMaxCronShutdownPolicy.spForce] then
     Clear;
 
-  if not Supports(fSharedState, ICronSharedState, lSharedState) then
+  if lSharedState = nil then
     Exit(True);
 
-  if aPolicy = TmaxCronShutdownPolicy.spForce then
+  if aPolicy = TMaxCronShutdownPolicy.spForce then
     Exit((lSharedState.GetInFlightCount = 0) and (lSharedState.GetCallbackDepth = 0));
 
   lWait := TStopwatch.StartNew;
-  while (lSharedState.GetInFlightCount > 0) or (lSharedState.GetCallbackDepth > 0) do
-  begin
+  repeat
+    if (lSharedState.GetInFlightCount = 0) and
+      (((aPolicy = TMaxCronShutdownPolicy.spWait) and (lSharedState.GetLiveCount = 0)) or
+      ((aPolicy = TMaxCronShutdownPolicy.spCancel) and (lSharedState.GetCallbackDepth = 0))) then
+      Exit(True);
     if lWait.ElapsedMilliseconds >= aTimeoutMs then
       Exit(False);
     if TThread.CurrentThread.ThreadID = MainThreadID then
       CheckSynchronize(1)
     else
       TThread.Sleep(1);
-  end;
-
-  Result := True;
+  until False;
 end;
 
 function TmaxCron.TryGetAutoDiagnostics(out aDiagnostics: TMaxCronAutoDiagnostics): Boolean;
@@ -4865,7 +4975,6 @@ end;
 
 procedure TmaxCron.DoTick;
 var
-  lKey: Int64;
   lClock: TIntervalPassClock;
 begin
   if IsShutdownRequested then
@@ -4875,12 +4984,37 @@ begin
   lClock.UtcUs := SchedulerUtcNowUs;
   lClock.WallUs := SchedulerWallNowUs;
   lClock.MonoUs := SchedulerMonoNowUs;
-  DoIntervalTickAt(lClock);
-  lKey := CronPassKey(lClock.UtcUs);
-  if lKey <> TInterlocked.Read(fLastCronPassKey) then
-  begin
-    TInterlocked.Exchange(fLastCronPassKey, lKey);
-    DoTickAtUs(lClock.UtcUs);
+  DispatchTickAt(lClock, True);
+end;
+
+procedure TmaxCron.DispatchTickAt(const aClock: TIntervalPassClock; const aCalendarOncePerSecond: Boolean);
+var
+  lKey: Int64;
+  lDispatchError, lErrorToRaise: TObject;
+begin
+  lDispatchError := nil;
+  try
+    DoIntervalTickAt(aClock, lDispatchError);
+    if aCalendarOncePerSecond then
+    begin
+      lKey := CronPassKey(aClock.UtcUs);
+      if lKey <> TInterlocked.Read(fLastCronPassKey) then
+      begin
+        TInterlocked.Exchange(fLastCronPassKey, lKey);
+        DoTickAtUs(aClock.UtcUs, lDispatchError);
+      end;
+    end else begin
+      DoTickAtUs(aClock.UtcUs, lDispatchError);
+    end;
+
+    if lDispatchError <> nil then
+    begin
+      lErrorToRaise := lDispatchError;
+      lDispatchError := nil;
+      raise lErrorToRaise;
+    end;
+  finally
+    lDispatchError.Free;
   end;
 end;
 
@@ -4912,7 +5046,7 @@ begin
   if lChanged then WakeTimer;
 end;
 
-procedure TmaxCron.DoIntervalTickAt(const aClock: TIntervalPassClock);
+procedure TmaxCron.DoIntervalTickAt(const aClock: TIntervalPassClock; var aDispatchError: TObject);
 var
   lIds: TList<Int64>;
   lSnapshot: TArray<IMaxCronEvent>;
@@ -4938,7 +5072,7 @@ begin
     try
       for i := 0 to Length(lSnapshot) - 1 do
         if TryGetCronEvent(lSnapshot[i], lEvent) then
-          lEvent.ProcessIntervalDue(aClock);
+          lEvent.ProcessIntervalDue(aClock, aDispatchError);
     finally
       for i := 0 to Length(lSnapshot) - 1 do
         if TryGetCronEvent(lSnapshot[i], lEvent) then
@@ -4980,7 +5114,7 @@ begin
   end;
 end;
 
-procedure TmaxCron.DoTickAtUs(const aNowUtcUs: TCronInstantUs);
+procedure TmaxCron.DoTickAtUs(const aNowUtcUs: TCronInstantUs; var aDispatchError: TObject);
 var
   lElapsedMicroseconds: Int64;
   lElapsedTicks: Int64;
@@ -5024,23 +5158,26 @@ begin
 
     case fSchedulerEngine of
       TSchedulerEngine.seHeap:
-        DoTickAtHeap(aNowUtcUs, lHostZone, lDueCount);
+        DoTickAtHeap(aNowUtcUs, lHostZone, lDueCount, aDispatchError);
       TSchedulerEngine.seShadow:
         begin
           ValidateShadowParity(aNowUtcUs);
-          DoTickAtHeap(aNowUtcUs, lHostZone, lDueCount);
+          DoTickAtHeap(aNowUtcUs, lHostZone, lDueCount, aDispatchError);
           lEngineUsed := TSchedulerEngine.seHeap;
         end;
       TSchedulerEngine.seAuto:
         case lEngineUsed of
           TSchedulerEngine.seHeap:
-            DoTickAtHeap(aNowUtcUs, lHostZone, lDueCount);
+            DoTickAtHeap(aNowUtcUs, lHostZone, lDueCount, aDispatchError);
         else
-          DoTickAtScan(aNowUtcUs, lHostZone, lDueCount);
+          DoTickAtScan(aNowUtcUs, lHostZone, lDueCount, aDispatchError);
         end;
     else
-      DoTickAtScan(aNowUtcUs, lHostZone, lDueCount);
+      DoTickAtScan(aNowUtcUs, lHostZone, lDueCount, aDispatchError);
     end;
+
+    if aDispatchError <> nil then
+      Exit;
 
     lElapsedTicks := TStopwatch.GetTimeStamp - lStartTicks;
     if lElapsedTicks < 0 then
@@ -5059,7 +5196,8 @@ begin
   end;
 end;
 
-procedure TmaxCron.DoTickAtScan(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules; out aDueCount: Integer);
+procedure TmaxCron.DoTickAtScan(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
+  out aDueCount: Integer; var aDispatchError: TObject);
 var
   x: Integer;
   lSnapshot: TArray<IMaxCronEvent>;
@@ -5091,7 +5229,7 @@ begin
           if lDueAtUs <= aNowUs then
             Inc(aDueCount);
         end;
-        lEvent.checkTimer(aNowUs, aHostZone);
+        lEvent.checkTimer(aNowUs, aHostZone, aDispatchError);
       end;
   finally
     if lDepthIncreased then
@@ -5107,7 +5245,8 @@ begin
   end;
 end;
 
-procedure TmaxCron.DoTickAtHeap(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules; out aDueCount: Integer);
+procedure TmaxCron.DoTickAtHeap(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
+  out aDueCount: Integer; var aDispatchError: TObject);
 type
   THeapRescheduleEntry = record
     Event: TmaxCronEvent;
@@ -5188,7 +5327,7 @@ begin
     begin
       Inc(aDueCount);
       lDueEvent := lDueEvents[lIndex];
-      lDueEvent.checkTimer(aNowUs, aHostZone);
+      lDueEvent.checkTimer(aNowUs, aHostZone, aDispatchError);
       if not lDueEvent.TryGetHeapScheduleSnapshot(lId, lDueAtUs) then
         Continue;
 
@@ -5272,8 +5411,7 @@ begin
   lClock.UtcUs := WallUsToUtcUsForTests(aNowUs);
   lClock.WallUs := aNowUs;
   lClock.MonoUs := SchedulerMonoNowUs;
-  DoIntervalTickAt(lClock);
-  DoTickAtUs(lClock.UtcUs);
+  DispatchTickAt(lClock, False);
 end;
 
 procedure TmaxCron.TickAtUtcUs(const aUtcUs: TCronInstantUs);
@@ -5283,8 +5421,7 @@ begin
   lClock.UtcUs := aUtcUs;
   lClock.WallUs := UtcUsToWallUs(aUtcUs);
   lClock.MonoUs := SchedulerMonoNowUs;
-  DoIntervalTickAt(lClock);
-  DoTickAtUs(lClock.UtcUs);
+  DispatchTickAt(lClock, False);
 end;
 
 procedure TmaxCron.TickAt(const aNow: TDateTime);
@@ -6560,31 +6697,6 @@ begin
   end;
 end;
 
-function TmaxCronEvent.TryAcquireExecution: Boolean;
-begin
-  fLock.Acquire;
-  try
-    if fPendingDestroy then
-      Exit(False);
-    Inc(fExecDepth);
-    Result := True;
-  finally
-    fLock.Release;
-  end;
-end;
-
-procedure TmaxCronEvent.ReleaseExecution;
-begin
-  fLock.Acquire;
-  try
-    Dec(fExecDepth);
-    if fExecDepth < 0 then
-      fExecDepth := 0;
-  finally
-    fLock.Release;
-  end;
-end;
-
 procedure TmaxCronEvent.RollbackReservedExecution;
 begin
   fLock.Acquire;
@@ -6596,104 +6708,10 @@ begin
   end;
 end;
 
-procedure TmaxCronEvent.HandleQueuedAcquireFailure(const aOverlapMode: TmaxCronOverlapMode;
-  const aTicket: TCronDispatchTicket; const aAbandoned: Boolean);
-begin
-  RollbackReservedExecution;
-
-  case aOverlapMode of
-    TmaxCronOverlapMode.omSkipIfRunning:
-      TInterlocked.Exchange(fRunning, 0);
-    TmaxCronOverlapMode.omSerialize,
-    TmaxCronOverlapMode.omSerializeCoalesce:
-      begin
-        fLock.Acquire;
-        try
-          while fPendingTickets.Count > 0 do
-          begin
-            RollbackReservedExecution;
-            FinishDispatch(fPendingTickets.Dequeue, aAbandoned);
-          end;
-          TInterlocked.Exchange(fRunning, 0);
-        finally
-          fLock.Release;
-        end;
-      end;
-  end;
-
-  FinishDispatch(aTicket, aAbandoned);
-  if fSharedState <> nil then
-    fSharedState.FlushPendingFree;
-end;
-
-procedure TmaxCronEvent.RollbackDispatchStartFailure(const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
-begin
-  RollbackReservedExecution;
-
-  case aOverlapMode of
-    TmaxCronOverlapMode.omAllowOverlap:
-      ReleaseExecution;
-    TmaxCronOverlapMode.omSkipIfRunning:
-      begin
-        TInterlocked.Exchange(fRunning, 0);
-        ReleaseExecution;
-      end;
-    TmaxCronOverlapMode.omSerialize,
-    TmaxCronOverlapMode.omSerializeCoalesce:
-      begin
-        fLock.Acquire;
-        try
-          while fPendingTickets.Count > 0 do
-          begin
-            RollbackReservedExecution;
-            FinishDispatch(fPendingTickets.Dequeue, False);
-          end;
-          TInterlocked.Exchange(fRunning, 0);
-        finally
-          fLock.Release;
-        end;
-        ReleaseExecution;
-      end;
-  end;
-
-  FinishDispatch(aTicket, False);
-  if fSharedState <> nil then
-    fSharedState.FlushPendingFree;
-end;
-
-procedure TmaxCronEvent.QueueMainThreadCallbacks(const aInvokeMode: TmaxCronInvokeMode;
-  const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-  const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
-var
-  lToken: ICronEventToken;
-begin
-  if not Supports(fEventToken, ICronEventToken, lToken) then
-  begin
-    HandleQueuedAcquireFailure(aOverlapMode, aTicket);
-    Exit;
-  end;
-
-  try
-    {$IFDEF ForceQueueNotAvailable}
-    TThread.Queue(nil,
-      procedure
-      begin
-        ExecuteQueuedMainThread(lToken, aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-      end);
-    {$ELSE}
-    TThread.ForceQueue(nil,
-      procedure
-      begin
-        ExecuteQueuedMainThread(lToken, aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-      end);
-    {$ENDIF}
-  except
-    HandleQueuedAcquireFailure(aOverlapMode, aTicket, False);
-    raise;
-  end;
-end;
-
 procedure TmaxCronEvent.MarkPendingDestroy;
+var
+  lPending: TArray<ICronExecution>;
+  lExecution: ICronExecution;
 begin
   fLock.Acquire;
   try
@@ -6703,7 +6721,7 @@ begin
     Inc(fIntervalRunGeneration);
     fIntervalAwaitingCompletion := False;
     SetIntervalWakeLocked(0, False);
-    fPendingTickets.Clear;
+    lPending := TakePendingLocked;
 
     FOnScheduleEvent := nil;
     FOnScheduleProc := nil;
@@ -6712,6 +6730,8 @@ begin
     fLock.Release;
   end;
 
+  for lExecution in lPending do
+    lExecution.AsObject.Finish(TCronExecutionState.cesPending, TCronExecutionState.cesDiscarded);
   if fSharedState <> nil then
     fSharedState.MarkHeapDirty;
 end;
@@ -6726,83 +6746,624 @@ begin
   end;
 end;
 
-procedure TmaxCronEvent.FinalizeOverlap(const aInvokeMode: TmaxCronInvokeMode;
-  const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-  const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
-var
-  lHasPending: Boolean;
-  lPendingTicket: TCronDispatchTicket;
+function TmaxCronEvent.TryAcquireLive(out aOwnerPointer: Pointer): TCronAdmission;
 begin
-  case aOverlapMode of
-    TmaxCronOverlapMode.omSkipIfRunning:
-      TInterlocked.Exchange(fRunning, 0);
-    TmaxCronOverlapMode.omSerialize,
-    TmaxCronOverlapMode.omSerializeCoalesce:
-      begin
-        fLock.Acquire;
-        try
-          if fPendingDestroy then fPendingTickets.Clear;
-          lHasPending := fPendingTickets.Count > 0;
-          lPendingTicket := Default(TCronDispatchTicket);
-          if lHasPending then lPendingTicket := fPendingTickets.Dequeue
-          else TInterlocked.Exchange(fRunning, 0);
-        finally
-          fLock.Release;
-        end;
-        if lHasPending then
-        begin
-          try
-            if (aInvokeMode = TmaxCronInvokeMode.imMainThread) and (TThread.CurrentThread.ThreadID = MainThreadID) then
-            begin
-              {$IFDEF ForceQueueNotAvailable}
-              TThread.Queue(nil,
-                procedure
-                begin
-                  try
-                    DispatchCallbacks(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, lPendingTicket);
-                  except
-                    RollbackDispatchStartFailure(aOverlapMode, lPendingTicket);
-                    raise;
-                  end;
-                end);
-              {$ELSE}
-              TThread.ForceQueue(nil,
-                procedure
-                begin
-                  try
-                    DispatchCallbacks(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, lPendingTicket);
-                  except
-                    RollbackDispatchStartFailure(aOverlapMode, lPendingTicket);
-                    raise;
-                  end;
-                end);
-              {$ENDIF}
-            end else begin
-              DispatchCallbacks(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, lPendingTicket);
-            end;
-          except
-            RollbackDispatchStartFailure(aOverlapMode, lPendingTicket);
-            raise;
-          end;
-          Exit; // keep execution acquired for the serialized chain
-        end;
+  aOwnerPointer := nil;
+  if (fSharedState <> nil) and not fSharedState.TryEnterLive(aOwnerPointer) then
+    Exit(TCronAdmission.cadClosed);
 
-        ReleaseExecution;
-        Exit;
-      end;
+  fLock.Acquire;
+  try
+    if not fPendingDestroy then
+    begin
+      Inc(fExecDepth);
+      Exit(TCronAdmission.cadAdmitted);
+    end;
+  finally
+    fLock.Release;
   end;
 
   if fSharedState <> nil then
-    fSharedState.FlushPendingFree;
+    fSharedState.LeaveLive;
+  Result := TCronAdmission.cadNotAdmitted;
 end;
 
-procedure TmaxCronEvent.ExecuteOnce(const aInvokeMode: TmaxCronInvokeMode;
+procedure TmaxCronEvent.ReleaseLive;
+begin
+  fLock.Acquire;
+  try
+    Dec(fExecDepth);
+  finally
+    fLock.Release;
+  end;
+  if fSharedState <> nil then
+    fSharedState.LeaveLive;
+end;
+
+procedure TmaxCronEvent.PublishPendingLocked(const aExecution: ICronExecution);
+begin
+  {$IFDEF MAXCRON_TESTS}
+  if Assigned(gMaxCronAdmissionHook) then
+    gMaxCronAdmissionHook(Self, cCronBeforePendingPublishForTests);
+  {$ENDIF}
+  fPendingExecutions.Enqueue(aExecution);
+end;
+
+function TmaxCronEvent.TakePendingLocked: TArray<ICronExecution>;
+var
+  i: Integer;
+begin
+  Result := nil;
+  if fPendingExecutions.Count = 0 then
+    Exit;
+  SetLength(Result, fPendingExecutions.Count);
+  for i := 0 to High(Result) do
+    Result[i] := fPendingExecutions.Dequeue;
+end;
+
+function TmaxCronEvent.TakeOrphansLocked: TArray<ICronExecution>;
+begin
+  Result := TakePendingLocked;
+  {$IFDEF MAXCRON_TESTS}
+  TInterlocked.Add(gMaxCronExecutionCountsForTests.OrphanedFollowers, Length(Result));
+  {$ENDIF}
+end;
+
+function TmaxCronEvent.AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
+  const aHoldsSlot: Boolean): TCronAdmission;
+begin
+  if not TryReserveExecution(aExecution.fTicket) then
+    Exit(TCronAdmission.cadNotAdmitted);
+
+  try
+    {$IFDEF MAXCRON_TESTS}
+    if Assigned(gMaxCronAdmissionHook) then
+      gMaxCronAdmissionHook(Self, cCronCheckGateForTests);
+    {$ENDIF}
+    if aState = TCronExecutionState.cesQueued then
+    begin
+      Result := TCronAdmission.cadAdmitted;
+      if (fSharedState <> nil) and fSharedState.IsAdmissionClosed then
+        Result := TCronAdmission.cadClosed;
+    end else begin
+      Result := TryAcquireLive(aExecution.fOwnerPointer);
+    end;
+  except
+    RollbackReservedExecution;
+    raise;
+  end;
+  if Result <> TCronAdmission.cadAdmitted then
+  begin
+    RollbackReservedExecution;
+    Exit;
+  end;
+  if aHoldsSlot then
+    fChainBackground := aState = TCronExecutionState.cesLaunching;
+  aExecution.fHoldsSlot := aHoldsSlot;
+  aExecution.fLive := aState <> TCronExecutionState.cesQueued;
+  aExecution.Admit(aState);
+end;
+
+function TmaxCronEvent.DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
+  const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
+  const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket): TCronAdmission;
+var
+  lExecution: TCronExecution;
+  lReference, lOrphan: ICronExecution;
+  lOrphans: TArray<ICronExecution>;
+  lHead: TCronExecutionState;
+  lSlotAdmitted: Boolean;
+begin
+  try
+    if not Assigned(aOnEvent) and not Assigned(aOnProc) then
+      Exit(TCronAdmission.cadNotAdmitted);
+    {$IFDEF MAXCRON_TESTS}
+    if Assigned(gMaxCronAdmissionHook) then
+      gMaxCronAdmissionHook(Self, cCronBeforeExecutionForTests);
+    {$ENDIF}
+    if (aInvokeMode = TmaxCronInvokeMode.imMainThread) and (TThread.CurrentThread.ThreadID <> MainThreadID) then
+      lHead := TCronExecutionState.cesQueued
+    else if aInvokeMode in cBackgroundInvokeModes then
+      lHead := TCronExecutionState.cesLaunching
+    else
+      lHead := TCronExecutionState.cesClaimed;
+
+    lExecution := TCronExecution.Create(Self, aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
+    lReference := lExecution;
+    if aOverlapMode = TmaxCronOverlapMode.omAllowOverlap then
+    begin
+      Result := AdmitHead(lExecution, lHead, False);
+    end else begin
+      fLock.Acquire;
+      try
+        if (aOverlapMode <> TmaxCronOverlapMode.omSkipIfRunning) and (aTicket.RunGeneration <> 0) and
+          (aTicket.RunGeneration <> fIntervalRunGeneration) then
+          Exit(TCronAdmission.cadNotAdmitted);
+
+        if TInterlocked.CompareExchange(fRunning, 1, 0) = 0 then
+        begin
+          lSlotAdmitted := False;
+          try
+            {$IFDEF MAXCRON_TESTS}
+            if Assigned(gMaxCronAdmissionHook) then
+              gMaxCronAdmissionHook(Self, cCronSlotAcquiredForTests);
+            {$ENDIF}
+            if fPendingExecutions.Count > 0 then
+              lOrphans := TakeOrphansLocked;
+            Result := AdmitHead(lExecution, lHead, True);
+            lSlotAdmitted := Result = TCronAdmission.cadAdmitted;
+          finally
+            if not lSlotAdmitted then
+            begin
+              if fPendingExecutions.Count > 0 then
+                lOrphans := TakeOrphansLocked;
+              TInterlocked.Exchange(fRunning, 0);
+            end;
+          end;
+        end else begin
+          if aOverlapMode = TmaxCronOverlapMode.omSkipIfRunning then
+            Exit(TCronAdmission.cadNotAdmitted);
+          if (fSharedState <> nil) and fSharedState.IsAdmissionClosed then
+            Exit(TCronAdmission.cadClosed);
+          if (aOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and (fPendingExecutions.Count > 0) then
+          begin
+            lReference := fPendingExecutions.Peek;
+            lExecution := lReference.AsObject;
+            if fPendingExecutions.Count > 1 then
+            begin
+              // A growing queue can raise. Keep the old ticket and position until publication succeeds.
+              PublishPendingLocked(lReference);
+              fPendingExecutions.Dequeue;
+            end;
+            SettleTicket(lExecution.fTicket.SettleSeq);
+            lExecution.fTicket := aTicket;
+            Exit(TCronAdmission.cadAdmitted);
+          end;
+
+          // Reserve queue storage before taking an execution's live pin.
+          if fPendingExecutions.Count = fPendingExecutions.Capacity then
+            fPendingExecutions.Capacity := 2 * fPendingExecutions.Count + 1;
+          if not TryReserveExecution(aTicket) then
+            Exit(TCronAdmission.cadNotAdmitted);
+          if fChainBackground then
+          begin
+            try
+              Result := TryAcquireLive(lExecution.fOwnerPointer);
+            except
+              RollbackReservedExecution;
+              raise;
+            end;
+            if Result <> TCronAdmission.cadAdmitted then
+            begin
+              RollbackReservedExecution;
+              Exit;
+            end;
+            lExecution.fLive := True;
+          end;
+          try
+            PublishPendingLocked(lReference);
+          except
+            if lExecution.fLive then
+              ReleaseLive;
+            RollbackReservedExecution;
+            raise;
+          end;
+          lExecution.Admit(TCronExecutionState.cesPending);
+          Exit(TCronAdmission.cadAdmitted);
+        end;
+      finally
+        fLock.Release;
+        for lOrphan in lOrphans do
+          lOrphan.AsObject.Finish(TCronExecutionState.cesPending, TCronExecutionState.cesDiscarded);
+      end;
+    end;
+  except
+    // Until admission succeeds the caller's occurrence has no execution to settle it.
+    FinishDispatch(aTicket, False);
+    raise;
+  end;
+
+  if Result <> TCronAdmission.cadAdmitted then
+    Exit;
+  try
+    if lHead = TCronExecutionState.cesQueued then
+    begin
+      try
+        lExecution.PublishQueued;
+      except
+        lExecution.TryFinish(TCronExecutionState.cesQueued, TCronExecutionState.cesRolledBack);
+        raise;
+      end;
+      Exit;
+    end;
+
+    try
+      {$IFDEF MAXCRON_TESTS}
+      if Assigned(gMaxCronBeforeDispatchHook) then
+        gMaxCronBeforeDispatchHook(aInvokeMode);
+      {$ENDIF}
+      if lHead = TCronExecutionState.cesLaunching then
+        lExecution.Launch
+      else
+        ExecuteOnce(lExecution);
+    except
+      lExecution.TryFinish(lHead, TCronExecutionState.cesRolledBack);
+      raise;
+    end;
+    if (lHead = TCronExecutionState.cesClaimed) and (fSharedState <> nil) then
+      fSharedState.FlushPendingFree;
+  finally
+    lReference := nil;
+  end;
+end;
+
+constructor TCronExecution.Create(const aEvent: TmaxCronEvent; const aInvokeMode: TmaxCronInvokeMode;
   const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
   const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
+begin
+  inherited Create;
+  fEventRef := aEvent;
+  fEvent := aEvent;
+  fSharedState := aEvent.fSharedState;
+  fTicket := aTicket;
+  fInvokeMode := aInvokeMode;
+  fOverlapMode := aOverlapMode;
+  fOnEvent := aOnEvent;
+  fOnProc := aOnProc;
+end;
+
+destructor TCronExecution.Destroy;
+{$IFDEF MAXCRON_TESTS}
 var
-  lToken: ICronEventToken;
-  lLifetime: IMaxCronEvent;
-  lEvent: TmaxCronEvent;
+  lState: TCronExecutionState;
+{$ENDIF}
+begin
+  {$IFDEF MAXCRON_TESTS}
+  lState := TCronExecutionState(TInterlocked.CompareExchange(fState, 0, 0));
+  if not (lState in [TCronExecutionState.cesNew, TCronExecutionState.cesCompleted,
+    TCronExecutionState.cesRolledBack, TCronExecutionState.cesDiscarded]) then
+    TInterlocked.Increment(gMaxCronExecutionCountsForTests.Leaked);
+  {$ENDIF}
+  fEventRef := nil;
+  inherited;
+end;
+
+function TCronExecution.AsObject: TCronExecution;
+begin
+  Result := Self;
+end;
+
+function TCronExecution.TryMove(const aFrom, aTo: TCronExecutionState): Boolean;
+begin
+  Result := TInterlocked.CompareExchange(fState, Ord(aTo), Ord(aFrom)) = Ord(aFrom);
+end;
+
+procedure TCronExecution.Admit(const aState: TCronExecutionState);
+begin
+  if not TryMove(TCronExecutionState.cesNew, aState) then
+    raise EInvalidOp.Create('Cron execution admitted twice');
+  {$IFDEF MAXCRON_TESTS}
+  TInterlocked.Increment(gMaxCronExecutionCountsForTests.Admitted);
+  {$ENDIF}
+end;
+
+function TCronExecution.TryFinish(const aFrom, aTo: TCronExecutionState): Boolean;
+begin
+  Result := TryMove(aFrom, aTo);
+  if Result then
+    ApplyTerminal(aFrom, aTo);
+end;
+
+procedure TCronExecution.Finish(const aFrom, aTo: TCronExecutionState);
+begin
+  if TryFinish(aFrom, aTo) then
+    Exit;
+  {$IFDEF MAXCRON_TESTS}
+  TInterlocked.Increment(gMaxCronExecutionCountsForTests.StaleFinishes);
+  {$ENDIF}
+end;
+
+procedure TCronExecution.EnterRunning;
+begin
+  if not TryMove(TCronExecutionState.cesClaimed, TCronExecutionState.cesRunning) then
+    raise EInvalidOp.Create('Cron execution was not claimed');
+  if fSharedState <> nil then
+  begin
+    fSharedState.EnterRunning;
+    fSharedState.IncrementCallbackDepth;
+    fInCallback := True;
+  end;
+end;
+
+procedure TCronExecution.LeaveCallback;
+begin
+  if fInCallback then
+  begin
+    fInCallback := False;
+    fSharedState.DecrementCallbackDepth;
+  end;
+  if fPermitHeld then
+  begin
+    fPermitHeld := False;
+    fSharedState.ReleaseDispatchPermit;
+  end;
+end;
+
+procedure TCronExecution.ApplyTerminal(const aFrom, aTo: TCronExecutionState);
+var
+  lChain: TArray<ICronExecution>;
+  lMember, lSuccessor: ICronExecution;
+  lNext: TCronExecution;
+begin
+  try
+    {$IFDEF MAXCRON_TESTS}
+    case aTo of
+      TCronExecutionState.cesCompleted: TInterlocked.Increment(gMaxCronExecutionCountsForTests.Completed);
+      TCronExecutionState.cesRolledBack: TInterlocked.Increment(gMaxCronExecutionCountsForTests.RolledBack);
+      TCronExecutionState.cesDiscarded: TInterlocked.Increment(gMaxCronExecutionCountsForTests.Discarded);
+    end;
+    {$ENDIF}
+    LeaveCallback;
+    if (aFrom = TCronExecutionState.cesRunning) and (fSharedState <> nil) then
+      fSharedState.LeaveRunning;
+    if fHoldsSlot then
+    begin
+      fEvent.fLock.Acquire;
+      try
+        if (aTo = TCronExecutionState.cesCompleted) and (fEvent.fPendingExecutions.Count > 0) then
+        begin
+          lSuccessor := fEvent.fPendingExecutions.Dequeue;
+          lNext := lSuccessor.AsObject;
+          lNext.fInvokeMode := fInvokeMode;
+          lNext.fOverlapMode := fOverlapMode;
+          lNext.fOnEvent := fOnEvent;
+          lNext.fOnProc := fOnProc;
+          lNext.fHoldsSlot := True;
+          lNext.fFromHandoff := True;
+        end else begin
+          lChain := fEvent.TakePendingLocked;
+          TInterlocked.Exchange(fEvent.fRunning, 0);
+        end;
+        fHoldsSlot := False;
+      finally
+        fEvent.fLock.Release;
+      end;
+    end;
+
+    try
+      if aTo <> TCronExecutionState.cesCompleted then
+        fEvent.RollbackReservedExecution;
+      fEvent.FinishDispatch(fTicket, aTo = TCronExecutionState.cesDiscarded);
+    finally
+      for lMember in lChain do
+        lMember.AsObject.Finish(TCronExecutionState.cesPending, aTo);
+      if lSuccessor <> nil then
+        lSuccessor.AsObject.StartSuccessor;
+    end;
+  finally
+    if fLive then
+    begin
+      fLive := False;
+      fEvent.ReleaseLive;
+    end;
+  end;
+end;
+
+// Move the queue's owning interface reference to exactly one caller. The out
+// parameter releases any previous value before it receives the transferred pin.
+procedure TakeQueuedExecution(var aQueued: ICronExecution; out aTaken: ICronExecution);
+begin
+  Pointer(aTaken) := TInterlocked.Exchange(Pointer(aQueued), nil);
+end;
+
+procedure TCronExecution.PublishQueued;
+var
+  lQueued, lRevoked: ICronExecution;
+begin
+  {$IFDEF MAXCRON_TESTS}
+  if Assigned(gMaxCronAdmissionHook) then
+    gMaxCronAdmissionHook(fEventRef, cCronBeforePublishForTests);
+  {$ENDIF}
+  lQueued := Self;
+  try
+    TThread.ForceQueue(nil,
+      procedure
+      var
+        lExecution: ICronExecution;
+      begin
+        TakeQueuedExecution(lQueued, lExecution);
+        if lExecution <> nil then
+          lExecution.AsObject.RunQueued;
+      end);
+  except
+    // The RTL can retain the closure without publishing it. Revoke its pin
+    // only if rollback wins the same state transition that RunQueued claims.
+    if TryMove(TCronExecutionState.cesQueued, TCronExecutionState.cesRolledBack) then
+    begin
+      TakeQueuedExecution(lQueued, lRevoked);
+      ApplyTerminal(TCronExecutionState.cesQueued, TCronExecutionState.cesRolledBack);
+    end;
+    raise;
+  end;
+end;
+
+procedure TCronExecution.StartSuccessor;
+var
+  lState: TCronExecutionState;
+begin
+  if fLive then
+    lState := TCronExecutionState.cesLaunching
+  else
+    lState := TCronExecutionState.cesQueued;
+  if not TryMove(TCronExecutionState.cesPending, lState) then
+    raise EInvalidOp.Create('Cron successor was not pending');
+  try
+    if lState = TCronExecutionState.cesLaunching then
+    begin
+      {$IFDEF MAXCRON_TESTS}
+      if Assigned(gMaxCronBeforeDispatchHook) then
+        gMaxCronBeforeDispatchHook(fInvokeMode);
+      {$ENDIF}
+      Launch;
+    end else begin
+      PublishQueued;
+    end;
+  except
+    TryFinish(lState, TCronExecutionState.cesRolledBack);
+    raise;
+  end;
+end;
+
+procedure TCronExecution.RunWorker;
+begin
+  if not TryMove(TCronExecutionState.cesLaunching, TCronExecutionState.cesClaimed) then
+  begin
+    {$IFDEF MAXCRON_TESTS}
+    TInterlocked.Increment(gMaxCronExecutionCountsForTests.LostClaims);
+    {$ENDIF}
+    Exit;
+  end;
+  try
+    fEvent.ExecuteOnce(Self);
+  finally
+    if fSharedState <> nil then
+      fSharedState.FlushPendingFree;
+  end;
+end;
+
+procedure TCronExecution.RunQueued;
+var
+  lOwnerPointer: Pointer;
+begin
+  if TInterlocked.CompareExchange(fState, 0, 0) <> Ord(TCronExecutionState.cesQueued) then
+    Exit;
+  {$IFDEF MAXCRON_TESTS}
+  try
+    if Assigned(gMaxCronBeforeQueuedAcquireHook) then
+      gMaxCronBeforeQueuedAcquireHook(fEventRef);
+  except
+    TryFinish(TCronExecutionState.cesQueued, TCronExecutionState.cesDiscarded);
+    Exit;
+  end;
+  {$ENDIF}
+  if fEvent.TryAcquireLive(lOwnerPointer) <> TCronAdmission.cadAdmitted then
+  begin
+    TryFinish(TCronExecutionState.cesQueued, TCronExecutionState.cesDiscarded);
+    Exit;
+  end;
+
+  // ForceQueue can publish before WakeMainThread raises. A lost claim must
+  // release its provisional pin without touching the publisher's holdings.
+  if not TryMove(TCronExecutionState.cesQueued, TCronExecutionState.cesClaimed) then
+  begin
+    fEvent.ReleaseLive;
+    Exit;
+  end;
+  fOwnerPointer := lOwnerPointer;
+  fLive := True;
+  try
+    {$IFDEF MAXCRON_TESTS}
+    if fFromHandoff and Assigned(gMaxCronBeforeDispatchHook) then
+    begin
+      try
+        gMaxCronBeforeDispatchHook(fInvokeMode);
+      except
+        Finish(TCronExecutionState.cesClaimed, TCronExecutionState.cesRolledBack);
+        raise;
+      end;
+    end;
+    {$ENDIF}
+    fEvent.ExecuteOnce(Self);
+  finally
+    if fSharedState <> nil then
+      fSharedState.FlushPendingFree;
+  end;
+end;
+
+procedure TCronExecution.Launch;
+var
+  lSelf: ICronExecution;
+  lThread: TThread;
+  lKeepAliveEntry: IAsyncKeepAliveEntry;
+  lAsync: IInterface;
+begin
+  lSelf := Self;
+  case fInvokeMode of
+    TmaxCronInvokeMode.imThread:
+      begin
+        if (fSharedState <> nil) and fSharedState.ShouldUsePooledThreadDispatch then
+        begin
+          TTask.Run(
+            procedure
+            begin
+              lSelf.AsObject.RunWorker;
+            end
+            {$IFDEF MAXCRON_TESTS}
+            {$IFNDEF FPC}
+            , GetMaxCronThreadDispatchPoolForTests
+            {$ENDIF}
+            {$ENDIF}
+            );
+        end else begin
+          lThread := TThread.CreateAnonymousThread(
+            procedure
+            begin
+              lSelf.AsObject.RunWorker;
+            end);
+          lThread.FreeOnTerminate := True;
+          lThread.Start;
+        end;
+      end;
+    TmaxCronInvokeMode.imTTask:
+      TTask.Run(
+        procedure
+        begin
+          lSelf.AsObject.RunWorker;
+        end);
+    TmaxCronInvokeMode.imMaxAsync:
+      begin
+        if (fSharedState <> nil) and fSharedState.IsAlive then
+        begin
+          lKeepAliveEntry := TAsyncKeepAliveEntry.Create(fSharedState);
+          fSharedState.KeepAsyncAlive(lKeepAliveEntry);
+          try
+            lAsync := CallSimpleAsync(
+              procedure
+              begin
+                try
+                  lSelf.AsObject.RunWorker;
+                finally
+                  lKeepAliveEntry.MarkDone;
+                end;
+              end,
+              '');
+          except
+            on E: Exception do
+              lKeepAliveEntry.MarkDone;
+          end;
+          if lAsync <> nil then
+          begin
+            lKeepAliveEntry.AttachAsync(lAsync);
+            Exit;
+          end;
+          lKeepAliveEntry.MarkDone;
+        end;
+        {$IFDEF MAXCRON_TESTS}
+        if Assigned(gMaxCronBeforeDispatchHook) then
+          gMaxCronBeforeDispatchHook(TmaxCronInvokeMode.imTTask);
+        {$ENDIF}
+        TTask.Run(
+          procedure
+          begin
+            lSelf.AsObject.RunWorker;
+          end);
+      end;
+  end;
+end;
+
+procedure TmaxCronEvent.ExecuteOnce(const aExecution: TCronExecution);
+var
+  lKeep: ICronExecution;
   lRetryMaxAttempts: Integer;
   lAttemptIndex: Integer;
   lAttemptCount: Integer;
@@ -6813,10 +7374,7 @@ var
   lErrorText: string;
   lDeadLetterEvent: TmaxCronDeadLetterEvent;
   lDeadLetterProc: TmaxCronDeadLetterProc;
-  lDispatchLimitsActive: Boolean;
-  lPermitAcquired: Boolean;
-  lInvocationSucceeded: Boolean;
-  lOwnerPointer: Pointer;
+  lRunning, lInvocationSucceeded: Boolean;
   lPreviousCron: Pointer;
   {$IFDEF MAXCRON_TESTS}
   lOccurrenceValid, lPreviousOccurrenceValid: Boolean;
@@ -6824,33 +7382,24 @@ var
   lOccurrence: TCronSettleEntry;
   {$ENDIF}
 begin
-  {$IFDEF MAXCRON_TESTS}
-  lOccurrenceValid := False;
-  lOccurrenceUtcUs := 0; lOccurrenceMonoUs := Low(Int64);
-  {$ENDIF}
-  lAttemptCount := 0;
-  lLifetime := Self;
+  lKeep := aExecution;
+  lRunning := False;
   try
-    lEvent := nil;
-    lErrorText := '';
-    lAttemptCount := 0;
-    lDeadLetterEvent := nil;
-    lDeadLetterProc := nil;
-    lDispatchLimitsActive := False;
-    lInvocationSucceeded := False;
-    lPermitAcquired := True;
-
-    if not Supports(fEventToken, ICronEventToken, lToken) then Exit;
-    if not lToken.TryGetEvent(lEvent) then Exit;
-
+    {$IFDEF MAXCRON_TESTS}
+    lOccurrenceValid := False;
+    lOccurrenceUtcUs := 0;
+    lOccurrenceMonoUs := Low(Int64);
+    {$ENDIF}
+    // A runtime run frame and claim hook belong here, before counting the execution.
     fLock.Acquire;
     try
       Inc(fNumOfExecutions);
-      if (aTicket.SettleSeq >= fSettleHeadSeq) and (aTicket.SettleSeq < fSettleNextSeq) then
+      if (aExecution.fTicket.SettleSeq >= fSettleHeadSeq) and
+        (aExecution.fTicket.SettleSeq < fSettleNextSeq) then
       begin
-        MarkExecutionStartedLocked(aTicket.SettleSeq);
+        MarkExecutionStartedLocked(aExecution.fTicket.SettleSeq);
         {$IFDEF MAXCRON_TESTS}
-        lOccurrence := fSettleEntries[Integer(aTicket.SettleSeq - fSettleHeadSeq)];
+        lOccurrence := fSettleEntries[Integer(aExecution.fTicket.SettleSeq - fSettleHeadSeq)];
         lOccurrenceValid := True;
         lOccurrenceUtcUs := lOccurrence.DueUtcUs;
         lOccurrenceMonoUs := lOccurrence.MonoDueUs;
@@ -6866,24 +7415,17 @@ begin
       fLock.Release;
     end;
 
-    if fSharedState <> nil then
-      lDispatchLimitsActive := fSharedState.HasDispatchLimits;
-    if lDispatchLimitsActive then
+    if (fSharedState <> nil) and fSharedState.HasDispatchLimits then
     begin
-      lPermitAcquired := fSharedState.AcquireDispatchPermit(High(Cardinal));
-      if not lPermitAcquired then
+      if not fSharedState.AcquireDispatchPermit(High(Cardinal)) then
         Exit;
+      aExecution.fPermitHeld := True;
     end;
 
-    if fSharedState <> nil then
-      fSharedState.IncrementCallbackDepth;
-
-    lOwnerPointer := nil;
-    if fSharedState <> nil then
-      fSharedState.TryGetOwnerPointer(lOwnerPointer);
-
+    aExecution.EnterRunning;
+    lRunning := True;
     lPreviousCron := gMaxCronExecutingCron;
-    gMaxCronExecutingCron := lOwnerPointer;
+    gMaxCronExecutingCron := aExecution.fOwnerPointer;
     {$IFDEF MAXCRON_TESTS}
     lPreviousOccurrenceValid := gMaxCronOccurrenceValid;
     lPreviousOccurrenceUtcUs := gMaxCronOccurrenceUtcUs;
@@ -6892,38 +7434,56 @@ begin
     gMaxCronOccurrenceUtcUs := lOccurrenceUtcUs;
     gMaxCronOccurrenceMonoUs := lOccurrenceMonoUs;
     {$ENDIF}
+    lAttemptCount := 0;
+    lInvocationSucceeded := False;
+    lErrorText := '';
     try
-      for lAttemptIndex := 0 to lRetryMaxAttempts do
-      begin
-        Inc(lAttemptCount);
-        try
-          if Assigned(aOnEvent) then
-            aOnEvent(lEvent);
-          if Assigned(aOnProc) then
-            aOnProc(lEvent);
-          lInvocationSucceeded := True;
-          Break;
-        except
-          on E: Exception do
-          begin
-            lErrorText := E.ClassName + ': ' + CronExceptionText(E);
-            if lAttemptIndex >= lRetryMaxAttempts then
-              Break;
+      try
+        for lAttemptIndex := 0 to lRetryMaxAttempts do
+        begin
+          Inc(lAttemptCount);
+          try
+            if Assigned(aExecution.fOnEvent) then
+              aExecution.fOnEvent(Self);
+            if Assigned(aExecution.fOnProc) then
+              aExecution.fOnProc(Self);
+            lInvocationSucceeded := True;
+            Break;
+          except
+            on E: Exception do
+            begin
+              lErrorText := E.ClassName + ': ' + CronExceptionText(E);
+              if lAttemptIndex >= lRetryMaxAttempts then
+                Break;
 
-            if lCurrentDelayMs > 0 then
-              TThread.Sleep(lCurrentDelayMs);
+              if lCurrentDelayMs > 0 then
+                TThread.Sleep(lCurrentDelayMs);
 
-            if lBackoffMultiplier > 1.0 then
-              lNextDelayMs := Round(lCurrentDelayMs * lBackoffMultiplier)
-            else
-              lNextDelayMs := lCurrentDelayMs;
+              if lBackoffMultiplier > 1.0 then
+                lNextDelayMs := Round(lCurrentDelayMs * lBackoffMultiplier)
+              else
+                lNextDelayMs := lCurrentDelayMs;
 
-            if lNextDelayMs < lCurrentDelayMs then
-              lNextDelayMs := High(Cardinal);
-            if (lMaxDelayMs > 0) and (lNextDelayMs > lMaxDelayMs) then
-              lNextDelayMs := lMaxDelayMs;
-            lCurrentDelayMs := lNextDelayMs;
+              if lNextDelayMs < lCurrentDelayMs then
+                lNextDelayMs := High(Cardinal);
+              if (lMaxDelayMs > 0) and (lNextDelayMs > lMaxDelayMs) then
+                lNextDelayMs := lMaxDelayMs;
+              lCurrentDelayMs := lNextDelayMs;
+            end;
           end;
+        end;
+      finally
+        aExecution.LeaveCallback;
+      end;
+      if (not lInvocationSucceeded) and (lAttemptCount > 0) then
+      begin
+        try
+          if Assigned(lDeadLetterEvent) then
+            lDeadLetterEvent(Self, lErrorText, lAttemptCount);
+          if Assigned(lDeadLetterProc) then
+            lDeadLetterProc(Self, lErrorText, lAttemptCount);
+        except
+          // A dead-letter hook failure must not stop the scheduler.
         end;
       end;
     finally
@@ -6933,284 +7493,20 @@ begin
       gMaxCronOccurrenceUtcUs := lPreviousOccurrenceUtcUs;
       gMaxCronOccurrenceMonoUs := lPreviousOccurrenceMonoUs;
       {$ENDIF}
-      if fSharedState <> nil then
-        fSharedState.DecrementCallbackDepth;
-      if lDispatchLimitsActive and lPermitAcquired and (fSharedState <> nil) then
-        fSharedState.ReleaseDispatchPermit;
-    end;
-
-    if (not lInvocationSucceeded) and (lAttemptCount > 0) then
-    begin
-      try
-        if Assigned(lDeadLetterEvent) then
-          lDeadLetterEvent(lEvent, lErrorText, lAttemptCount);
-        if Assigned(lDeadLetterProc) then
-          lDeadLetterProc(lEvent, lErrorText, lAttemptCount);
-      except
-        // dead-letter hook failures are intentionally isolated from scheduler execution flow
-      end;
     end;
   finally
-    if (aOverlapMode = TmaxCronOverlapMode.omAllowOverlap) or (aOverlapMode = TmaxCronOverlapMode.omSkipIfRunning) then
-      ReleaseExecution;
     try
-      FinalizeOverlap(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
+      if lRunning then
+        lKeep.AsObject.Finish(TCronExecutionState.cesRunning, TCronExecutionState.cesCompleted)
+      else
+        lKeep.AsObject.Finish(TCronExecutionState.cesClaimed, TCronExecutionState.cesDiscarded);
     finally
-      FinishDispatch(aTicket, lAttemptCount = 0);
-      lLifetime := nil;
+      lKeep := nil;
     end;
   end;
 end;
 
-procedure ExecuteQueuedMainThread(const aToken: ICronEventToken;
-  const aInvokeMode: TmaxCronInvokeMode; const aOnEvent: TmaxCronNotifyEvent;
-  const aOnProc: TmaxCronNotifyProc; const aOverlapMode: TmaxCronOverlapMode;
-  const aTicket: TCronDispatchTicket);
-var
-  lEvent: TmaxCronEvent;
-begin
-  if aToken = nil then Exit;
-  if not aToken.TryGetEvent(lEvent) then Exit;
-  {$IFDEF MAXCRON_TESTS}
-  if Assigned(gMaxCronBeforeQueuedAcquireHook) then
-  begin
-    try
-      gMaxCronBeforeQueuedAcquireHook(lEvent);
-    except
-      if aToken.TryGetEvent(lEvent) and (lEvent <> nil) then
-        lEvent.HandleQueuedAcquireFailure(aOverlapMode, aTicket);
-      Exit;
-    end;
-  end;
-  {$ENDIF}
-  if not aToken.TryAcquireEvent(lEvent) then
-  begin
-    if aToken.TryGetEvent(lEvent) and (lEvent <> nil) then
-      lEvent.HandleQueuedAcquireFailure(aOverlapMode, aTicket);
-    Exit;
-  end;
-
-  lEvent.ExecuteOnce(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-end;
-
-procedure TmaxCronEvent.DispatchCallbacks(const aInvokeMode: TmaxCronInvokeMode;
-  const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-  const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket);
-var
-  lThread: TThread;
-  lKeepAlive: IInterface;
-  lKeepAliveEntry: IAsyncKeepAliveEntry;
-  lAsync: IInterface;
-begin
-  if (not Assigned(aOnEvent)) and (not Assigned(aOnProc)) then Exit;
-  {$IFDEF MAXCRON_TESTS}
-  if Assigned(gMaxCronBeforeDispatchHook) then
-    gMaxCronBeforeDispatchHook(aInvokeMode);
-  {$ENDIF}
-
-  case aInvokeMode of
-    TmaxCronInvokeMode.imMainThread:
-      begin
-        // WARNING: imMainThread requires a running main-thread message pump (VCL context).
-        // In non-UI/service hosts this queue path may never execute.
-        if TThread.CurrentThread.ThreadID = MainThreadID then
-          ExecuteOnce(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket)
-        else
-        begin
-          {$IFDEF ForceQueueNotAvailable}
-          TThread.Queue(nil, procedure begin ExecuteOnce(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket); end);
-          {$ELSE}
-          TThread.ForceQueue(nil, procedure begin ExecuteOnce(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket); end);
-          {$ENDIF}
-        end;
-      end;
-
-    TmaxCronInvokeMode.imThread:
-      begin
-        if (fSharedState <> nil) and fSharedState.ShouldUsePooledThreadDispatch then
-        begin
-          TTask.Run(
-            procedure
-            begin
-              ExecuteOnce(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-            end
-            {$IFDEF MAXCRON_TESTS}
-            {$IFNDEF FPC}
-            , GetMaxCronThreadDispatchPoolForTests
-            {$ENDIF}
-            {$ENDIF}
-            );
-        end else begin
-          lThread := TThread.CreateAnonymousThread(
-            procedure
-            begin
-              ExecuteOnce(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-            end);
-          lThread.FreeOnTerminate := True;
-          lThread.Start;
-        end;
-      end;
-
-    TmaxCronInvokeMode.imTTask:
-      begin
-        TTask.Run(
-          procedure
-          begin
-            ExecuteOnce(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-          end);
-      end;
-
-    TmaxCronInvokeMode.imMaxAsync:
-      begin
-        if (fSharedState = nil) or (not fSharedState.IsAlive) then
-        begin
-          DispatchCallbacks(TmaxCronInvokeMode.imTTask, aOnEvent, aOnProc, aOverlapMode, aTicket);
-          Exit;
-        end;
-
-        lKeepAliveEntry := TAsyncKeepAliveEntry.Create(fSharedState);
-        lKeepAlive := lKeepAliveEntry as IInterface;
-        fSharedState.KeepAsyncAlive(lKeepAlive);
-
-        try
-          lAsync := CallSimpleAsync(
-            procedure
-            begin
-              try
-                ExecuteOnce(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-              finally
-                lKeepAliveEntry.MarkDone;
-              end;
-            end,
-            '');
-        except
-          on E: Exception do
-          begin
-            lKeepAliveEntry.MarkDone;
-            DispatchCallbacks(TmaxCronInvokeMode.imTTask, aOnEvent, aOnProc, aOverlapMode, aTicket);
-            Exit;
-          end;
-        end;
-
-        if lAsync = nil then
-        begin
-          lKeepAliveEntry.MarkDone;
-          DispatchCallbacks(TmaxCronInvokeMode.imTTask, aOnEvent, aOnProc, aOverlapMode, aTicket);
-          Exit;
-        end;
-
-        lKeepAliveEntry.AttachAsync(lAsync);
-      end;
-  else
-    ExecuteOnce(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-  end;
-end;
-
-function TmaxCronEvent.DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
-  const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-  const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket): Boolean;
-var
-  lQueueMain, lStartSerialized: Boolean;
-begin
-  Result := False;
-  if (not Assigned(aOnEvent)) and (not Assigned(aOnProc)) then Exit;
-
-  lQueueMain := (aInvokeMode = TmaxCronInvokeMode.imMainThread) and
-    (TThread.CurrentThread.ThreadID <> MainThreadID);
-
-  case aOverlapMode of
-    TmaxCronOverlapMode.omAllowOverlap:
-      begin
-        if not TryReserveExecution(aTicket) then
-          Exit;
-        if lQueueMain then
-        begin
-          QueueMainThreadCallbacks(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-          Exit(True);
-        end;
-        if not TryAcquireExecution then Exit;
-        try
-          DispatchCallbacks(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-        except
-          RollbackDispatchStartFailure(aOverlapMode, aTicket);
-          raise;
-        end;
-      end;
-    TmaxCronOverlapMode.omSkipIfRunning:
-      begin
-        if TInterlocked.CompareExchange(fRunning, 1, 0) <> 0 then Exit;
-        if not TryReserveExecution(aTicket) then
-        begin
-          TInterlocked.Exchange(fRunning, 0);
-          Exit;
-        end;
-        if lQueueMain then
-        begin
-          QueueMainThreadCallbacks(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-          Exit(True);
-        end;
-        if not TryAcquireExecution then
-        begin
-          TInterlocked.Exchange(fRunning, 0);
-          Exit;
-        end;
-        try
-          DispatchCallbacks(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-        except
-          RollbackDispatchStartFailure(aOverlapMode, aTicket);
-          raise;
-        end;
-      end;
-    TmaxCronOverlapMode.omSerialize,
-    TmaxCronOverlapMode.omSerializeCoalesce:
-      begin
-        fLock.Acquire;
-        try
-          if (aTicket.RunGeneration <> 0) and (aTicket.RunGeneration <> fIntervalRunGeneration) then Exit;
-          lStartSerialized := TInterlocked.CompareExchange(fRunning, 1, 0) = 0;
-          if not lStartSerialized and (aOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and
-            (fPendingTickets.Count > 0) then
-          begin
-            // The one coalesced occurrence inherits the latest admitted owner.
-            SettleTicket(fPendingTickets.Dequeue.SettleSeq);
-            fPendingTickets.Enqueue(aTicket);
-            Exit(True);
-          end;
-          if not TryReserveExecution(aTicket) then
-          begin
-            if lStartSerialized then TInterlocked.Exchange(fRunning, 0);
-            Exit;
-          end;
-          if not lStartSerialized then
-          begin
-            fPendingTickets.Enqueue(aTicket);
-            Exit(True);
-          end;
-        finally
-          fLock.Release;
-        end;
-        if lQueueMain then
-        begin
-          QueueMainThreadCallbacks(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-          Exit(True);
-        end;
-        if not TryAcquireExecution then
-        begin
-          TInterlocked.Exchange(fRunning, 0);
-          Exit;
-        end;
-        try
-          DispatchCallbacks(aInvokeMode, aOnEvent, aOnProc, aOverlapMode, aTicket);
-        except
-          RollbackDispatchStartFailure(aOverlapMode, aTicket);
-          raise;
-        end;
-      end;
-  end;
-  Result := True;
-end;
-
-procedure TmaxCronEvent.checkTimer(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules);
+procedure TmaxCronEvent.checkTimer(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules; var aDispatchError: TObject);
 var
   lOnEvent: TmaxCronNotifyEvent;
   lOnProc: TmaxCronNotifyProc;
@@ -7219,6 +7515,7 @@ var
   lMisfire: TmaxCronMisfirePolicy;
   lFireAt: TDateTime;
   lHasCallbacks: Boolean;
+  lAdmission: TCronAdmission;
   lCatchUpLimit: Cardinal;
   lCatchUpCount: Cardinal;
   lAllowDisabledDispatch: Boolean;
@@ -7419,8 +7716,20 @@ begin
     if lAllowDisabledDispatch then
       TInterlocked.Exchange(fAllowDisabledDispatch, 1);
     try
-      if not DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, lOverlap, lTicket) then
-        FinishDispatch(lTicket, False);
+      try
+        lAdmission := DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, lOverlap, lTicket);
+      except
+        // Report the first start failure after the remaining jobs have been
+        // dispatched and their schedules restored. Leave this job's catch-up
+        // loop at the failed occurrence, as on an exceptional tick.
+        if aDispatchError = nil then
+          aDispatchError := TObject(AcquireExceptionObject);
+        Exit;
+      end;
+      case lAdmission of
+        TCronAdmission.cadNotAdmitted: FinishDispatch(lTicket, False);
+        TCronAdmission.cadClosed: FinishDispatch(lTicket, True);
+      end;
     finally
       if lAllowDisabledDispatch then
         TInterlocked.Exchange(fAllowDisabledDispatch, 0);
