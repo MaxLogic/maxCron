@@ -42,6 +42,17 @@ All notable user-visible changes to this project will be documented in this file
 - Reorganized the README around using the library, with a console quick start and corrected examples. Build, test and benchmark documentation moved to `DEVELOPMENT.md`.
 
 ### Fixed
+- An edit inside an interval expiry callback now rechecks the remaining batch. Explicit disable cancels its outstanding tickets, and changed validity bounds suppress slots outside the revised window.
+- Interval deadlines now use whole UTC milliseconds, rounded down to the checkpoint precision. Fixed-delay callbacks may become due less than 1 ms sooner after completion. After restore, interval deadlines match the live schedule to the millisecond. With less than 1 ms of clock skew, wakes at least 1 ms from every deadline deliver the same slots. A wake within 1 ms of a deadline may resolve as it would with that much clock jitter.
+- Fixed a busy loop while queued interval callbacks held the remaining execution-limit capacity.
+- Revoked interval callbacks release their execution-limit reservations, and replacing an expired plan preserves its disabled state. If a save and crash occur before a superseded catch-up batch drains, restart uses the previous checkpoint phase with the saved interval, validity, enabled intent and misfire policy. Superseded slots can run again. An hourly event reset at :30 can resume at :00 until `Run` or another reset re-anchors it. Exact recovery is tracked in CRON-130.
+- Pending interval callbacks recheck eligibility after acquiring a global dispatch permit and before recording their start. A schedule reset settles all queued callbacks from the old interval. After automatic expiry, a validity edit suppresses only the newly ineligible slots.
+- A rejected callback returns its rate allowance to the window that granted it, so an eligible serialized follower can start in that window.
+- Interval events use the same validity rules for live delivery and checkpoint replay. Slots below `ValidFrom` keep the original interval phase and the first slot past `ValidTo` ends the event. Eligibility uses each slot's local millisecond, so the whole millisecond at `ValidTo` is inclusive.
+- Run, reset and interval restore align a `ValidFrom` inside a spring gap to the transition instant. For a 1 s interval with the missing Warsaw bound 02:00:02 and a wake at 03:00:02, catch-up can deliver 03:00:00, 03:00:01 and 03:00:02. Fire-once delivers 03:00:02.
+- Interval misfire skip measures lateness from the first eligible deadline and records suppression only through the last slot before expiry. After a pass, `NextSchedule` projects the next eligible deadline or the deadline at which a future expiry takes effect.
+- Cron events with explicit `mpCatchUpAll` honor `DefaultMisfireCatchUpLimit`.
+- `RetryMaxDelayMs` caps the first retry delay.
 - A serialized run queued behind a skipped run is no longer lost after an overlap-mode change.
 - A dispatch-start failure no longer prevents other cron or interval jobs due in the same pass from firing. Their next occurrences stay scheduled. A failed main-thread queue allocation also releases the event and its handlers.
 - `Shutdown(..., spWait)` waits for admitted background callbacks and dead-letter handlers. Already-admitted launches retain their execution during a failed `Free`. Every shutdown policy discards queued main-thread callbacks, including after a failed `Free`. Wait and cancel on the main thread service synchronization requests while waiting.

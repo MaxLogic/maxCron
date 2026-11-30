@@ -3,7 +3,7 @@ unit TestValidRange;
 interface
 
 uses
-  System.DateUtils, System.Diagnostics, System.SysUtils, System.SyncObjs, System.Classes,
+  System.Classes, System.DateUtils, System.Diagnostics, System.SyncObjs, System.SysUtils,
   DUnitX.TestFramework,
   maxCron;
 
@@ -22,6 +22,10 @@ type
 
     [Test]
     procedure ValidTo_DisablesWhenPast;
+
+    [TestCase('CatchUpAll', 'False')]
+    [TestCase('FireOnceNow', 'True')]
+    procedure IntervalMisfireHonorsInclusiveValidTo(const aFireOnce: Boolean);
   end;
 
 implementation
@@ -132,6 +136,65 @@ begin
     Assert.IsFalse(Evt.Enabled);
   finally
     Cron.Free;
+  end;
+end;
+
+
+procedure TTestValidRange.IntervalMisfireHonorsInclusiveValidTo(const aFireOnce: Boolean);
+const
+  cSecondUs = Int64(1000000);
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lMonoUs, lWallUs, lBaseUs: Int64;
+  lCount: Integer;
+begin
+  lBaseUs := CronDateTimeToInstantUs(EncodeDate(2027, 2, 15));
+  lWallUs := lBaseUs;
+  lMonoUs := 10 * cSecondUs;
+  lCount := 0;
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  SetMaxCronWallClockHook(function: Int64 begin Result := lWallUs; end);
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lCron.DefaultMisfireCatchUpLimit := 10;
+      lEvent := lCron.AddInterval('bounded interval', 1000);
+      if aFireOnce then
+        lEvent.MisfirePolicy := mpFireOnceNow;
+      lEvent.ValidTo := CronInstantUsToDateTime(lBaseUs + 2 * cSecondUs);
+      lEvent.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          Inc(lCount);
+        end;
+      lEvent.Run;
+
+      Inc(lWallUs, 5 * cSecondUs);
+      Inc(lMonoUs, 5 * cSecondUs);
+      lCron.TickAtUs(lWallUs);
+      if aFireOnce then
+        Assert.AreEqual(1, lCount, 'fire-once should deliver one eligible slot')
+      else
+        Assert.AreEqual(2, lCount, 'catch-up should deliver only the two eligible slots');
+      Assert.AreEqual(lBaseUs + 2 * cSecondUs, CronDateTimeToInstantUs(lEvent.LastExecution),
+        'the latest delivered slot should be at the inclusive ValidTo');
+
+      Inc(lWallUs, cSecondUs);
+      Inc(lMonoUs, cSecondUs);
+      lCron.TickAtUs(lWallUs);
+      Assert.IsFalse(lEvent.Enabled, 'the interval should expire');
+      if aFireOnce then
+        Assert.AreEqual(1, lCount)
+      else
+        Assert.AreEqual(2, lCount);
+    finally
+      lEvent := nil;
+      lCron.Free;
+    end;
+  finally
+    SetMaxCronWallClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
   end;
 end;
 

@@ -25,6 +25,10 @@ type
 
     [Test]
     procedure DefaultMisfirePolicy_ImDefault_UsesConfiguredCatchUpLimit;
+
+    [TestCase('Bounded', '4,4')]
+    [TestCase('AllMissed', '12,10')]
+    procedure ExplicitCatchUpAllUsesSchedulerLimit(const aLimit, aExpected: Integer);
   end;
 
 implementation
@@ -190,6 +194,64 @@ begin
     Assert.IsTrue(lEvt.NextSchedule < lTickTime);
   finally
     lCron.Free;
+  end;
+end;
+
+
+procedure TTestMisfirePolicy.ExplicitCatchUpAllUsesSchedulerLimit(const aLimit, aExpected: Integer);
+var
+  lCron: TmaxCron;
+  lExplicit, lInherited: IMaxCronEvent;
+  lExplicitCount, lInheritedCount: Integer;
+  lDueUtcUs: Int64;
+begin
+  lExplicitCount := 0;
+  lInheritedCount := 0;
+  lDueUtcUs := CronDateTimeToInstantUs(EncodeDateTime(2027, 2, 15, 12, 0, 0, 0));
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lDueUtcUs - 1000000; end);
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lCron.DefaultMisfireCatchUpLimit := aLimit;
+      lInherited := lCron.Add('implicit catch-up');
+      lInherited.EventPlan := '* * * * * * * 0';
+      lInherited.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          Inc(lInheritedCount);
+        end;
+      lExplicit := lCron.Add('explicit catch-up');
+      lExplicit.EventPlan := lInherited.EventPlan;
+      lExplicit.MisfirePolicy := mpCatchUpAll;
+      lExplicit.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          Inc(lExplicitCount);
+        end;
+      lInherited.Run;
+      lExplicit.Run;
+
+      lCron.TickAtUtcUs(lDueUtcUs + 9000000);
+      Assert.AreEqual(aExpected, lInheritedCount, 'the inherited policy should honor the limit');
+      Assert.AreEqual(aExpected, lExplicitCount, 'the explicit policy should honor the same limit');
+
+      lCron.DefaultMisfirePolicy := mpSkip;
+      lExplicitCount := 0;
+      lInheritedCount := 0;
+      lInherited.Stop;
+      lExplicit.Stop;
+      lInherited.Run;
+      lExplicit.Run;
+      lCron.TickAtUtcUs(lDueUtcUs + 9000000);
+      Assert.AreEqual(0, lInheritedCount, 'an inherited skip policy should stay in effect');
+      Assert.AreEqual(aExpected, lExplicitCount, 'an explicit policy should override the default policy only');
+    finally
+      lInherited := nil;
+      lExplicit := nil;
+      lCron.Free;
+    end;
+  finally
+    SetMaxCronUtcClockHook(nil);
   end;
 end;
 

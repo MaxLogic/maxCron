@@ -16,6 +16,11 @@ type
 
     [Test]
     procedure SuccessWithinRetryBudget_DoesNotDeadLetter;
+
+    [TestCase('CappedFromStart', '100,5,5,5,5')]
+    [TestCase('NormalGrowth', '10,1000,10,20,40')]
+    [TestCase('NoCap', '10,0,10,20,40')]
+    procedure RetryDelaySequence(const aInitial, aCap, aFirst, aSecond, aThird: Integer);
   end;
 
 implementation
@@ -112,6 +117,54 @@ begin
     Assert.AreEqual(0, lDeadLetterCount, 'Dead-letter callback should not fire on successful retry');
   finally
     lCron.Free;
+  end;
+end;
+
+
+procedure TTestRetryBackoff.RetryDelaySequence(const aInitial, aCap, aFirst, aSecond, aThird: Integer);
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lDelays: TArray<Cardinal>;
+  lAttempts: Integer;
+begin
+  lAttempts := 0;
+  lDelays := nil;
+  SetMaxCronRetrySleepHook(
+    procedure(const aDelayMs: Cardinal)
+    begin
+      lDelays := lDelays + [aDelayMs];
+    end);
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lEvent := lCron.Add('retry delay sequence');
+      lEvent.EventPlan := '* * * * * * * 0';
+      lEvent.RetryMaxAttempts := 3;
+      lEvent.RetryInitialDelayMs := aInitial;
+      lEvent.RetryBackoffMultiplier := 2.0;
+      lEvent.RetryMaxDelayMs := aCap;
+      lEvent.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          Inc(lAttempts);
+          if lAttempts <= 3 then
+            raise Exception.Create('planned retry');
+        end;
+      lEvent.Run;
+
+      lCron.TickAt(lEvent.NextSchedule);
+      Assert.AreEqual(4, lAttempts, 'initial attempt and three retries');
+      Assert.AreEqual(3, Integer(Length(lDelays)), 'one delay per retry');
+      Assert.AreEqual(aFirst, Integer(lDelays[0]), 'first retry delay');
+      Assert.AreEqual(aSecond, Integer(lDelays[1]), 'second retry delay');
+      Assert.AreEqual(aThird, Integer(lDelays[2]), 'third retry delay');
+    finally
+      lEvent := nil;
+      lCron.Free;
+    end;
+  finally
+    SetMaxCronRetrySleepHook(nil);
   end;
 end;
 

@@ -254,6 +254,16 @@ function OverlapCuratedCases: TArray<TOverlapScenario>;
 var
   s: TOverlapScenario;
   lStart, lEnd: Int64;
+
+  function SamePass(const aUtcMs: Int64; const aCount: Integer): TArray<Int64>;
+  var
+    i: Integer;
+  begin
+    Result := nil;
+    SetLength(Result, aCount);
+    for i := 0 to aCount - 1 do Result[i] := aUtcMs;
+  end;
+
 begin
   Result := nil;
     // Warsaw-like host: 2026-10-25 01:00Z local 03:00 CEST -> 02:00 CET.
@@ -326,7 +336,7 @@ begin
 
 
     s := Sc('e1-RO15-cu', 'Warsaw', 'LOCAL', '*/15 * * * *', dfpRunOnce, mpCatchUpAll, U(2026, 10, 24, 23, 40), lEnd,
-      [U(2026, 10, 24, 23, 45)] + Every(U(2026, 10, 25, 1, 20), U(2026, 10, 25, 1, 20) + 3000, 0) + [U(2026, 10, 25, 2, 0)]);
+      [U(2026, 10, 24, 23, 45)] + SamePass(U(2026, 10, 25, 1, 20), 4) + [U(2026, 10, 25, 2, 0)]);
     s.SleepFrom := U(2026, 10, 24, 23, 50); s.SleepTo := U(2026, 10, 25, 1, 20); AppendOverlapCase(Result, s);
     s := Sc('e2-RO15-skip', 'Warsaw', 'LOCAL', '*/15 * * * *', dfpRunOnce, mpSkip, U(2026, 10, 24, 23, 40), lEnd,
       [U(2026, 10, 24, 23, 45), U(2026, 10, 25, 2, 0)]);
@@ -335,10 +345,10 @@ begin
       [U(2026, 10, 24, 23, 45), U(2026, 10, 25, 1, 20), U(2026, 10, 25, 2, 0)]);
     s.SleepFrom := U(2026, 10, 24, 23, 50); s.SleepTo := U(2026, 10, 25, 1, 20); AppendOverlapCase(Result, s);
     s := Sc('e4-PS15-cu', 'Warsaw', 'LOCAL', '*/15 * * * *', dfpRunOncePreferSecondInstance, mpCatchUpAll, U(2026, 10, 24, 23, 40), lEnd,
-      [U(2026, 10, 24, 23, 45)] + Every(U(2026, 10, 25, 1, 20), U(2026, 10, 25, 1, 20) + 1000, 0) + Every(U(2026, 10, 25, 1, 30), U(2026, 10, 25, 2, 0), 15));
+      [U(2026, 10, 24, 23, 45)] + SamePass(U(2026, 10, 25, 1, 20), 2) + Every(U(2026, 10, 25, 1, 30), U(2026, 10, 25, 2, 0), 15));
     s.SleepFrom := U(2026, 10, 24, 23, 50); s.SleepTo := U(2026, 10, 25, 1, 20); AppendOverlapCase(Result, s);
     s := Sc('e5-UTC15-cu', 'Warsaw', 'UTC', '*/15 * * * *', dfpRunOnce, mpCatchUpAll, U(2026, 10, 24, 23, 40), lEnd,
-      [U(2026, 10, 24, 23, 45)] + Every(U(2026, 10, 25, 1, 20), U(2026, 10, 25, 1, 20) + 5000, 0) + Every(U(2026, 10, 25, 1, 30), U(2026, 10, 25, 2, 0), 15));
+      [U(2026, 10, 24, 23, 45)] + SamePass(U(2026, 10, 25, 1, 20), 6) + Every(U(2026, 10, 25, 1, 30), U(2026, 10, 25, 2, 0), 15));
     s.SleepFrom := U(2026, 10, 24, 23, 50); s.SleepTo := U(2026, 10, 25, 1, 20); AppendOverlapCase(Result, s);
 
     lStart := U(2026, 3, 29, 0, 50); lEnd := U(2026, 3, 29, 1, 10);
@@ -522,6 +532,9 @@ begin
   SetLength(Result, n);
 end;
 
+const
+  cOverlapCatchUpLimit = 1000;
+
 function OverlapModelFires(const s: TOverlapScenario; const aInstances: TArray<Int64>): TArray<TOverlapModelFire>;
 var
   g: TGarbos;
@@ -542,7 +555,8 @@ begin
     if not ((s.SleepFrom <> 0) and (lPass >= s.SleepFrom) and (lPass < s.SleepTo)) then
     begin
       lLimit := 1;
-      if s.Misfire = mpDefault then lLimit := 1000;
+      if (s.Misfire = mpDefault) or ((s.Kind = pkCron) and (s.Misfire = mpCatchUpAll)) then
+        lLimit := cOverlapCatchUpLimit;
       lCount := 0;
       while (lIndex < Length(aInstances)) and (aInstances[lIndex] <= lPass) and (lCount < lLimit) do
       begin
@@ -635,7 +649,7 @@ begin
     end;
   try
     GC(lCron, TmaxCron.Create(ctPortable), g);
-    lCron.DefaultMisfireCatchUpLimit := 1000;
+    lCron.DefaultMisfireCatchUpLimit := cOverlapCatchUpLimit;
     if s.Kind = pkInterval then lEvent := lCron.AddInterval(s.Id, 900000, lProc)
     else begin
       lEvent := lCron.Add(s.Id, s.Plan, lProc);

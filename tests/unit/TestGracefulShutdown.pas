@@ -554,6 +554,7 @@ begin
     fCron.Shutdown(cHandshakeMs, spWait);
     fCron.Free;
   end;
+  SetMaxCronAdmissionHook(nil);
   CheckSynchronize;
   SetMaxCronUtcClockHook(nil);
   fTickDone.Free;
@@ -880,8 +881,6 @@ begin
 end;
 
 procedure TShutdownScenario.SetUpWindow(const aWindow: Integer);
-var
-  lWatch: TStopwatch;
 begin
   case aWindow of
     1: SetUp(sbNone, shNone);
@@ -913,13 +912,14 @@ begin
     10:
       begin
         fCron.GlobalMaxConcurrentCallbacks := 1;
+        SetMaxCronAdmissionHook(
+          procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+          begin
+            if aPoint = cCronPermitWaitForTests then fLaunchEntered.SetEvent;
+          end);
         SetUp(sbCallback, shPermit);
-        // The worker increments this count before it reaches the limited permit.
-        lWatch := TStopwatch.StartNew;
-        while (fHeld.NumOfExecutionsPerformed = 0) and
-          (lWatch.ElapsedMilliseconds < cHandshakeMs) do
-          TThread.Yield;
-        Assert.AreEqual(UInt64(1), fHeld.NumOfExecutionsPerformed, fCase + ' permit contender entered');
+        AwaitHandshake(fLaunchEntered, fCase + ' worker waiting for the permit');
+        Assert.AreEqual(UInt64(0), fHeld.NumOfExecutionsPerformed, fCase + ' waiting worker has not started');
         Assert.AreEqual(0, fHeldCalls, fCase + ' contender has not acquired a permit');
       end;
     11: SetUp(sbSynchronize, shNone);

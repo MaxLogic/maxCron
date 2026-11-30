@@ -384,11 +384,37 @@ Fixed rate is the default: deadlines retain their original phase. The
 misfire policies skip overdue intervals, fire the latest occurrence once, or
 catch up in bounded batches, paced by one interval. An occurrence less than one
 interval late is on time, including under `mpSkip`. Fixed delay schedules the next
-start one full interval after the final callback attempt finishes. Use
+start by adding one interval to the completion time of the final callback attempt
+and flooring the deadline to a whole UTC millisecond. For a 1 s interval, a callback
+that finishes at 12:00:00.123437 UTC makes the next callback due at 12:00:01.123000 UTC. Use
 `AddInterval(..., ivFixedDelay)` or the plan keyword. Callback errors, rejected
 dispatches, and overlap skips complete through the same re-arm path. Stop, delete,
 or shutdown cancellation ends the event. Overlap, retry, execution-limit,
 and global callback-cap policies also apply to intervals.
+
+Setting `ValidFrom` or `ValidTo` on an enabled interval resets its schedule.
+Changing its plan or interval has the same effect. A fresh `Run` or re-enabling
+the interval also starts a new schedule. Queued catch-up callbacks from the old schedule are
+settled without running, even if their slots fall within the new bounds.
+The edit releases each unstarted callback's execution-limit reservation immediately.
+The new schedule follows the usual interval start rules.
+
+If state is saved while an edit supersedes queued catch-up callbacks and the process
+stops before they finish, restart uses the last checkpoint's phase with the saved
+interval length, validity bounds, enabled intent and misfire policy. It may run
+superseded slots again or merge missed runs. For example, an hourly event reset
+at :30 can resume at :00 after a save and crash in this window, until `Run` or
+another schedule-resetting edit re-anchors it. Exact recovery is tracked in CRON-130.
+
+When a catch-up batch reaches automatic expiry, `Enabled` is already false.
+Changing a validity bound then keeps the schedule generation. Each queued
+callback checks its slot against the current bounds immediately before it starts.
+Replacing the plan during expiry drops the old queue and leaves the event disabled.
+Explicitly disabling, stopping or deleting the interval drops all queued callbacks.
+A callback rejected before it starts releases its global concurrency permit and
+its reservation in the current rate window. When queued callbacks reserve an interval's
+last available execution, the timer waits for a reservation to resolve before
+checking the overdue deadline again.
 
 Query `IMaxCronIntervalEvent` with `Supports` for the read-only `IsInterval`,
 `IntervalMs`, and `IntervalMode` properties. Change intervals through `EventPlan`.
@@ -440,6 +466,16 @@ their base time. Validity comparisons read `TDateTime` at the nearest millisecon
 with ties to even. Cron bounds use system-local time, including for named-zone
 events; calendar exclusions and DST policies still apply. These bounds also
 apply to shifted spring-gap occurrences and to each eligible repeated-hour instance.
+Interval bounds use the local time of each deadline's UTC millisecond. The first
+deadline past `ValidTo` ends the event. Deadlines below `ValidFrom` are skipped
+without changing the interval phase. Run, reset and restore align to the first
+instant at or after `ValidFrom` when it falls later than the candidate deadline.
+A `ValidFrom` inside a spring gap aligns to the transition instant. In a repeated
+hour it aligns to the first instance. Fire-once delivers the latest eligible
+deadline. A deadline at `ValidTo` can still fire after a daylight saving clock change.
+Skip measures lateness from the first eligible deadline in the pass and records
+suppression only through the last slot before expiry. `NextSchedule` projects
+the next eligible deadline or the future deadline at which the event expires.
 
 ### Invoke mode
 
@@ -507,7 +543,7 @@ NewSchedule.MisfirePolicy := TmaxCronMisfirePolicy.mpFireOnceNow; // per-event o
 Policies:
 - `mpSkip`: fire occurrences processed in their due second (less than one second late); skip occurrences one second or more late and advance to the next time after `now`.
 - `mpFireOnceNow`: execute once, then advance to the next time after `now`.
-- `mpCatchUpAll`: execute missed occurrences sequentially, bounded per tick by `DefaultMisfireCatchUpLimit`.
+- `mpCatchUpAll`: execute missed occurrences sequentially in bounded batches. Cron events use `DefaultMisfireCatchUpLimit` per tick, whether the policy is set on the event or inherited.
 
 If we assign `mpDefault` to `CronScheduler.DefaultMisfirePolicy`, maxCron normalizes it to `mpCatchUpAll`.
 
@@ -529,6 +565,9 @@ NewSchedule.OnDeadLetterProc :=
     // log, alert, or enqueue for manual handling
   end;
 ```
+
+A positive `RetryMaxDelayMs` caps every retry delay, including the first.
+Set it to `0` for no delay cap.
 
 ### Time zones and DST
 
@@ -1011,10 +1050,20 @@ CronScheduler.RestoreScheduleState(True,
 #### Restart catch-up
 
 `SaveScheduleState` stores `CompletedThrough`, a UTC checkpoint floored to
-milliseconds. Every policy instance at or before it has reached a final outcome:
+milliseconds, discarding less than 1 ms. Every policy instance at or before it has reached a final outcome:
 the callback returned, retries exhausted, or a policy deliberately suppressed it.
 Restore resumes after this checkpoint under the configured plan and policies.
 The binder can change the plan before this search.
+
+Interval starts, resets, fixed-delay rearms and restores floor their UTC deadline
+to whole milliseconds. This can shorten the delay after completion by less than
+1 ms. Each interval keeps the UTC deadline alongside its monotonic deadline.
+After restore, interval deadlines match the live schedule to the millisecond.
+The restored scheduler maps the saved UTC deadline to its own monotonic clock.
+With less than 1 ms of skew, a wake at least 1 ms from every deadline delivers
+the same slots. A wake within 1 ms of a deadline may resolve as it would on the
+live scheduler with that much clock jitter. The slot keeps its UTC identity and
+the same validity bounds apply.
 
 Delivery is at least once. A crash after a callback starts and before a later
 save becomes durable can replay that occurrence. Out-of-order completions can
@@ -1042,10 +1091,13 @@ For cron events, `mpSkip` skips occurrences at least one second late,
 `mpFireOnceNow` fires once, and `mpCatchUpAll` processes all missed occurrences,
 at most `DefaultMisfireCatchUpLimit` per pass. The default limit is 1 and
 there is no total catch-up cap. Dense plans after long downtime may need a larger
-limit or `mpFireOnceNow`. Interval events use their usual misfire rules;
-fixed-rate resumes at checkpoint plus interval, and fixed-delay uses the last
-settled completion plus interval. Future interval checkpoints are clamped to one
-interval ahead of the current clock.
+limit or `mpFireOnceNow`. Interval events use their usual misfire rules.
+Fixed-rate resumes at the checkpoint plus one interval, or at the first local
+instant at or after `ValidFrom` when that instant is later. Fixed-delay uses the
+last settled completion plus one interval, with the same `ValidFrom` alignment.
+A future checkpoint's candidate deadline is clamped to one interval ahead of
+the current clock before applying the `ValidFrom` floor. A difference below
+1 ms stays within the clock-skew allowance and keeps the saved deadline.
 
 In persisted state, `Enabled` means "should still run". Automatic disabling from
 plan exhaustion, `ValidTo`, or an execution limit is saved as `True` while tickets
@@ -1059,7 +1111,10 @@ limits and validity bounds continue to apply.
 **Clock corrections during a save.** Each `SaveScheduleState` call captures one clock pair for every event, reading
 MONO0, UTC1, UTC2 and MONO2. It validates the UTC change against elapsed
 monotonic time, then projects unfinished interval deadlines with UTC1/MONO2.
-The saved checkpoint is at most that earliest projected due minus one interval;
+For an interval, a discrepancy of 1 ms or more uses the
+conservative projection for that deadline or unfinished ticket. Clock changes
+and long sampling delays can therefore cause replay on a different phase.
+The saved checkpoint is at most the earliest unfinished due minus one interval;
 cron checkpoints stay at least 1 ms before each unfinished UTC occurrence.
 The stored checkpoint can move backwards and replay completed work.
 Saved interval `NextSchedule` uses that same pair, including legacy records with

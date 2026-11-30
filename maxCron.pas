@@ -270,6 +270,7 @@ type
 
   {$IFDEF MAXCRON_TESTS}
   TmaxCronClockHook = reference to function: Int64;
+  TmaxCronRetrySleepHook = reference to procedure(const aDelayMs: Cardinal);
   TmaxCronAsyncCallHook = reference to function(const aProc: TThreadProcedure; const aTaskName: string): IInterface;
   TmaxCronBeforeQueuedAcquireHook = reference to procedure(const aEvent: IMaxCronEvent);
   TmaxCronBeforeDispatchHook = reference to procedure(const aInvokeMode: TmaxCronInvokeMode);
@@ -438,7 +439,7 @@ type
     fGlobalMaxConcurrentCallbacks: Integer;
     fGlobalMaxDispatchPerSecond: Integer;
     fGlobalActiveCallbacks: Integer;
-    fGlobalRateWindowStartTick: UInt64;
+    fGlobalRateWindowStartTick, fGlobalRateWindowGeneration: UInt64;
     fGlobalRateWindowDispatches: Integer;
     fShutdownRequested: Integer;
     fItemsLock: TCriticalSection;
@@ -471,8 +472,8 @@ type
     function UpdateEwma(const aCurrent, aSample, aAlpha: Double): Double;
     function IsShutdownRequested: Boolean;
     function HasDispatchLimits: Boolean;
-    function TryAcquireDispatchPermit(const aTimeoutMs: Cardinal): Boolean;
-    procedure ReleaseDispatchPermit;
+    function TryAcquireDispatchPermit(const aTimeoutMs: Cardinal; out aRateWindow: UInt64): Boolean;
+    procedure ReleaseDispatchPermit(const aRefundWindow: UInt64);
     function GetWatchdogSwitchChurn: Integer;
     procedure UpdateWatchdogAfterTick(const aTickUs, aWallUs: TCronInstantUs; const aElapsedMicroseconds: Int64);
     procedure PruneAutoSwitchHistoryLocked(const aCurrentTick: UInt64; const aWindowTicks: Integer);
@@ -512,7 +513,7 @@ type
     procedure RefreshCronHostZone(const aHostZone: ICronZoneRules);
     function SchedulerUtcNowUs: Int64;
     function TryCapturePersistenceClock(out aUtcUs, aMonoUs: Int64): Boolean;
-    function UtcUsToWallUs(const aUtcUs: Int64): Int64;
+    class function UtcUsToWallUs(const aUtcUs: Int64): Int64; static;
     procedure QueueTick;
     procedure KeepAsyncAlive(const aAsync: IInterface);
     procedure ReleaseAsyncAlive(const aAsync: IInterface);
@@ -598,6 +599,11 @@ function MakePreview(const SchedulePlan: string; const Dialect: TmaxCronDialect;
   Limit: integer = 100): boolean; overload;
 
 {$IFDEF MAXCRON_TESTS}
+function MaxCronIntervalSelectForTests(const aZone: ICronZoneRules; const aFromLocalMs, aToLocalMs,
+  aAnchorUtcMs, aIntervalMs, aLastDueIndex: Int64; const aMode: TmaxCronIntervalMode;
+  const aPolicy: TmaxCronMisfirePolicy; const aLimit: Int64;
+  out aAfter: Integer; out aNextIndex, aSkipThroughIndex: Int64): TArray<Int64>;
+function MaxCronIntervalFirstUtcMsForTests(const aZone: ICronZoneRules; const aFromLocalMs: Int64): Int64;
 function CurrentMaxCronOccurrenceForTests(out aUtcUs, aMonoDueUs: Int64): Boolean;
 function GetMaxCronPersistenceClockForTests(out aUtcUs, aMonoUs: Int64): Boolean;
 procedure SetMaxCronMonotonicClockHook(const aHook: TmaxCronClockHook);
@@ -611,6 +617,7 @@ procedure SetMaxCronWallClockHook(const aHook: TmaxCronClockHook);
 procedure SetMaxCronAsyncCallHook(const aHook: TmaxCronAsyncCallHook);
 procedure SetMaxCronBeforeQueuedAcquireHook(const aHook: TmaxCronBeforeQueuedAcquireHook);
 procedure SetMaxCronBeforeDispatchHook(const aHook: TmaxCronBeforeDispatchHook);
+procedure SetMaxCronRetrySleepHook(const aHook: TmaxCronRetrySleepHook);
 type
   TMaxCronExecutionCountsForTests = record
     Admitted, Completed, RolledBack, Discarded, LostClaims, StaleFinishes, Leaked,
@@ -625,11 +632,14 @@ const
   cCronCheckGateForTests = 3;
   cCronBeforePublishForTests = 4;
   cCronBeforePendingPublishForTests = 6;
+  cCronPermitWaitForTests = 7;
+  cCronWorkerClaimForTests = 8;
 
 procedure SetMaxCronAdmissionHook(const aHook: TmaxCronAdmissionHook);
 procedure ResetMaxCronExecutionCountsForTests;
 function GetMaxCronExecutionCountsForTests: TMaxCronExecutionCountsForTests;
 function GetMaxCronLiveExecutionsForTests(const aCron: TmaxCron): Integer;
+function GetMaxCronExecutionChargesForTests(const aEvent: IMaxCronEvent): UInt64;
 function GetMaxCronCompletedThroughForTests(const aEvent: IMaxCronEvent): Int64;
 procedure SetMaxCronDestroyDrainHook(const aHook: TmaxCronDestroyDrainHook);
 procedure SetMaxCronBeforeSaveEventHook(const aHook: TmaxCronBeforeSaveEventHook);
@@ -722,6 +732,7 @@ var
   gMaxCronMonotonicClockHook: TmaxCronClockHook = nil;
   gMaxCronWallClockHook: TmaxCronClockHook = nil;
   gMaxCronUtcClockHook: TmaxCronClockHook = nil;
+  gMaxCronRetrySleepHook: TmaxCronRetrySleepHook = nil;
   gMaxCronNamedFastPathForTests: Boolean = True;
   gMaxCronAsyncCallHook: TmaxCronAsyncCallHook = nil;
   gMaxCronBeforeQueuedAcquireHook: TmaxCronBeforeQueuedAcquireHook = nil;
@@ -779,6 +790,11 @@ begin
   gMaxCronBeforeDispatchHook := aHook;
 end;
 
+procedure SetMaxCronRetrySleepHook(const aHook: TmaxCronRetrySleepHook);
+begin
+  gMaxCronRetrySleepHook := aHook;
+end;
+
 procedure SetMaxCronBeforeSaveEventHook(const aHook: TmaxCronBeforeSaveEventHook);
 begin
   gMaxCronBeforeSaveEventHook := aHook;
@@ -812,6 +828,9 @@ type
 
   TCronSettleEntry = record
     ThroughUs, MonoDueUs, DueUtcUs: Int64;
+    IntervalGeneration: UInt64;
+    IntervalBatchAnchorMs: Int64;
+    SelectedBeforeExpiry, ExecutionReserved: Boolean;
     Settled, ThroughAtSettle, ExecutionStarted: Boolean;
   end;
 
@@ -845,8 +864,8 @@ type
     procedure ResetTickQueued;
     function ShouldUsePooledThreadDispatch: Boolean;
     function HasDispatchLimits: Boolean;
-    function AcquireDispatchPermit(const aTimeoutMs: Cardinal): Boolean;
-    procedure ReleaseDispatchPermit;
+    function AcquireDispatchPermit(const aTimeoutMs: Cardinal; out aRateWindow: UInt64): Boolean;
+    procedure ReleaseDispatchPermit(const aRefundWindow: UInt64);
     function IsShutdownRequested: Boolean;
   end;
 
@@ -892,8 +911,8 @@ type
     procedure ResetTickQueued;
     function ShouldUsePooledThreadDispatch: Boolean;
     function HasDispatchLimits: Boolean;
-    function AcquireDispatchPermit(const aTimeoutMs: Cardinal): Boolean;
-    procedure ReleaseDispatchPermit;
+    function AcquireDispatchPermit(const aTimeoutMs: Cardinal; out aRateWindow: UInt64): Boolean;
+    procedure ReleaseDispatchPermit(const aRefundWindow: UInt64);
     function IsShutdownRequested: Boolean;
   end;
 
@@ -918,9 +937,9 @@ type
     fIntervalMs: Cardinal;
     fIntervalFixedDelay: Boolean;
     fIntervalExecutionLimit: LongWord;
-    fIntervalDueUs: Int64;
+    fIntervalDueUs, fIntervalDueUtcUs: Int64;
     fIntervalWakeUs: Int64;
-    fIntervalHasDeadline: Boolean;
+    fIntervalHasDeadline, fIntervalWakeParked: Boolean;
     fIntervalAwaitingCompletion: Boolean;
     fIntervalRunGeneration: UInt64;
     FEventPlan: string;
@@ -978,7 +997,8 @@ type
     function UtcNowUs: Int64;
     function OpenSettleTicketLocked(const aThroughUs: Int64;
       const aThroughAtSettle: Boolean = False; const aMonoDueUs: Int64 = Low(Int64);
-      const aDueUtcUs: Int64 = Low(Int64)): UInt64;
+      const aDueUtcUs: Int64 = Low(Int64); const aIntervalGeneration: UInt64 = 0;
+      const aBatchAnchorMs: Int64 = 0; const aSelectedBeforeExpiry: Boolean = False): UInt64;
     function PersistenceCheckpointLocked(const aClockCoherent: Boolean;
       const aUtcUs, aMonoUs: Int64; out aEarliestUtcUs: Int64): Int64;
     procedure MarkSettledThroughLocked(const aThroughUs: Int64);
@@ -997,8 +1017,13 @@ type
     function GetIntervalMs: Cardinal;
     function GetIntervalMode: TmaxCronIntervalMode;
     function GetExecutionLimitLocked: LongWord;
+    procedure PublishIntervalWakeLocked;
+    procedure ResumeCapacityWakeLocked;
     procedure SetIntervalWakeLocked(const aWakeUs: Int64; const aHasDeadline: Boolean = True);
+    procedure SetIntervalDeadlineLocked(const aAnchorUtcUs, aMonoUs, aUtcUs: Int64);
+    procedure InstallIntervalAnchorLocked(const aCandidateUtcUs, aMonoUs, aUtcUs: Int64);
     procedure ResetIntervalScheduleLocked;
+    procedure RestoreIntervalCheckpointLocked(const aCheckUs: Int64);
     function RestoreIntervalDueLocked(const aSavedNext: TDateTime): Boolean;
     function CompleteIntervalRun(const aRunGeneration: UInt64): Int64;
     procedure ProcessIntervalDue(const aClock: TmaxCron.TIntervalPassClock; var aDispatchError: TObject);
@@ -1063,10 +1088,13 @@ type
     function GetDayMatchMode: TmaxCronDayMatchMode;
     function GetMisfirePolicy: TmaxCronMisfirePolicy;
     procedure ExecuteOnce(const aExecution: TCronExecution);
-    function TryReserveExecution(const aTicket: TCronDispatchTicket): Boolean;
+    function IntervalTicketEligibleLocked(const aSeq: UInt64): Boolean;
+    function TryReserveExecution(const aTicket: TCronDispatchTicket; const aReplaceSeq: UInt64 = 0): Boolean;
     function TryAcquireLive(out aOwnerPointer: Pointer): TCronAdmission;
     procedure ReleaseLive;
-    procedure RollbackReservedExecution;
+    procedure RevokeTicketLocked(const aSeq: UInt64; const aSettle: Boolean);
+    procedure RevokeIneligibleIntervalTicketsLocked(const aNewRun: Boolean = False);
+    procedure ReleaseReservation(const aSeq: UInt64);
     procedure PublishPendingLocked(const aExecution: ICronExecution);
     function TakePendingLocked: TArray<ICronExecution>;
     function TakeOrphansLocked: TArray<ICronExecution>;
@@ -1158,6 +1186,7 @@ type
     fLive: Boolean;
     fHoldsSlot: Boolean;
     fPermitHeld: Boolean;
+    fProvisionalRateWindow: UInt64;
     fInCallback: Boolean;
     fFromHandoff: Boolean;
     function TryMove(const aFrom, aTo: TCronExecutionState): Boolean;
@@ -1264,12 +1293,16 @@ begin
 end;
 
 function TmaxCronEvent.OpenSettleTicketLocked(const aThroughUs: Int64;
-  const aThroughAtSettle: Boolean; const aMonoDueUs, aDueUtcUs: Int64): UInt64;
+  const aThroughAtSettle: Boolean; const aMonoDueUs, aDueUtcUs: Int64; const aIntervalGeneration: UInt64;
+  const aBatchAnchorMs: Int64; const aSelectedBeforeExpiry: Boolean): UInt64;
 var
   lEntry: TCronSettleEntry;
 begin
   lEntry := Default(TCronSettleEntry);
   lEntry.ThroughUs := aThroughUs;
+  lEntry.IntervalGeneration := aIntervalGeneration;
+  lEntry.IntervalBatchAnchorMs := aBatchAnchorMs;
+  lEntry.SelectedBeforeExpiry := aSelectedBeforeExpiry;
   lEntry.MonoDueUs := aMonoDueUs;
   lEntry.DueUtcUs := aDueUtcUs;
   if lEntry.DueUtcUs = Low(Int64) then lEntry.DueUtcUs := aThroughUs;
@@ -1301,9 +1334,11 @@ begin
   lIndex := Integer(aSeq - fSettleHeadSeq);
   lEntry := fSettleEntries[lIndex];
   if lEntry.ExecutionStarted then Exit;
+  lEntry.ExecutionReserved := False;
   lEntry.ExecutionStarted := True;
   fSettleEntries[lIndex] := lEntry;
   Inc(fUncheckpointedExecutions);
+  ResumeCapacityWakeLocked;
 end;
 
 procedure TmaxCronEvent.MarkSettledThroughLocked(const aThroughUs: Int64);
@@ -1331,6 +1366,7 @@ begin
   try
     if (aSeq = 0) or (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
     lIndex := Integer(aSeq - fSettleHeadSeq);
+    RevokeTicketLocked(aSeq, False);
     lEntry := fSettleEntries[lIndex];
     if lEntry.Settled then Exit;
     lEntry.Settled := True;
@@ -1407,6 +1443,20 @@ end;
 procedure SetMaxCronDestroyDrainHook(const aHook: TmaxCronDestroyDrainHook);
 begin
   gMaxCronDestroyDrainHook := aHook;
+end;
+
+function GetMaxCronExecutionChargesForTests(const aEvent: IMaxCronEvent): UInt64;
+var
+  lEvent: TmaxCronEvent;
+begin
+  if not TryGetCronEvent(aEvent, lEvent) then
+    raise Exception.Create('Expected maxCron event');
+  lEvent.fLock.Acquire;
+  try
+    Result := lEvent.fNumOfDue;
+  finally
+    lEvent.fLock.Release;
+  end;
 end;
 
 function GetMaxCronCompletedThroughForTests(const aEvent: IMaxCronEvent): Int64;
@@ -1499,7 +1549,7 @@ begin
   Result := CronPreciseUtcNowUs;
 end;
 
-function TmaxCron.UtcUsToWallUs(const aUtcUs: Int64): Int64;
+class function TmaxCron.UtcUsToWallUs(const aUtcUs: Int64): Int64;
 var
   lUtcMs: Int64;
 begin
@@ -1536,6 +1586,234 @@ end;
 function TmaxCron.UtcNowUsForTests: Int64;
 begin
   Result := SchedulerUtcNowUs;
+end;
+{$ENDIF}
+
+type
+  TCronIntervalWindow = record
+    Zone: ICronZoneRules;
+    FromLocalMs, ToLocalMs: Int64;
+  end;
+
+  TCronIntervalSpan = record
+    FirstIndex, Count: Int64;
+  end;
+
+  TCronIntervalAfter = (ciaKeep, ciaExpire, ciaRestart, ciaAwait);
+
+  TCronIntervalPick = record
+    Spans: TArray<TCronIntervalSpan>;
+    Delivered: Int64;
+    After: TCronIntervalAfter;
+    NextIndex, SkipThroughIndex: Int64;
+  end;
+
+resourcestring
+  rsInvalidIntervalEligibility = 'Invalid interval eligibility arguments.';
+
+function CronIntervalWindow(const aZone: ICronZoneRules;
+  const aValidFrom, aValidTo: TDateTime): TCronIntervalWindow;
+begin
+  if aZone = nil then
+    raise EArgumentException.Create(rsInvalidIntervalEligibility);
+  Result.Zone := aZone;
+  Result.FromLocalMs := CronDateTimeToMs(aValidFrom);
+  Result.ToLocalMs := CronDateTimeToMs(aValidTo);
+end;
+
+function CronIntervalFirstUtcMs(const aWindow: TCronIntervalWindow): Int64;
+var
+  lUtcMs, lCandidate: Int64;
+  lPeriod: TCronZonePeriod;
+begin
+  if aWindow.Zone = nil then
+    raise EArgumentException.Create(rsInvalidIntervalEligibility);
+  if aWindow.FromLocalMs = 0 then
+    Exit(Low(Int64));
+  lUtcMs := aWindow.FromLocalMs - cCronZoneMaxAbsOffsetMs;
+  repeat
+    lPeriod := aWindow.Zone.GetPeriod(lUtcMs);
+    lCandidate := Max(lUtcMs, aWindow.FromLocalMs - lPeriod.OffsetMs);
+    if (lPeriod.EndUtcMs = cCronZoneUnboundedEnd) or (lCandidate < lPeriod.EndUtcMs) then
+      Exit(lCandidate);
+    lUtcMs := lPeriod.EndUtcMs;
+  until False;
+end;
+
+function CronIntervalAnchorUs(const aWindow: TCronIntervalWindow;
+  const aCandidateUtcUs: Int64): Int64;
+var
+  lFirstUtcMs: Int64;
+begin
+  lFirstUtcMs := CronIntervalFirstUtcMs(aWindow);
+  if lFirstUtcMs = Low(Int64) then
+    Exit(aCandidateUtcUs);
+  Result := Max(aCandidateUtcUs, lFirstUtcMs * cCronUsPerMs);
+end;
+
+function CronIntervalNextSpan(const aWindow: TCronIntervalWindow; const aAnchorUtcMs,
+  aIntervalMs, aFromIndex: Int64; out aFirst, aCount: Int64): Boolean;
+var
+  k: Int64;
+  lSlot, lEnd, lFrom, lExpiry, lHi, lLowerBound: Int64;
+  lPeriod: TCronZonePeriod;
+begin
+  if (aWindow.Zone = nil) or (aIntervalMs < 1) or (aFromIndex < 0) then
+    raise EArgumentException.Create(rsInvalidIntervalEligibility);
+  aFirst := aFromIndex;
+  aCount := 0;
+  if (aWindow.ToLocalMs <> 0) and (aWindow.FromLocalMs > aWindow.ToLocalMs) then
+    Exit(False);
+  k := aFromIndex;
+  lLowerBound := aWindow.FromLocalMs - cCronZoneMaxAbsOffsetMs;
+  repeat
+    lSlot := aAnchorUtcMs + k * aIntervalMs;
+    if (aWindow.FromLocalMs <> 0) and (lSlot < lLowerBound) then
+    begin
+      Inc(k, CronCeilDiv(lLowerBound - lSlot, aIntervalMs));
+      Continue;
+    end;
+
+    lPeriod := aWindow.Zone.GetPeriod(lSlot);
+    lEnd := High(Int64);
+    if lPeriod.EndUtcMs <> cCronZoneUnboundedEnd then
+      lEnd := k + CronCeilDiv(lPeriod.EndUtcMs - lSlot, aIntervalMs);
+    lExpiry := High(Int64);
+    if aWindow.ToLocalMs <> 0 then
+      lExpiry := k + Max(Int64(0),
+        CronFloorDiv(aWindow.ToLocalMs - lPeriod.OffsetMs - lSlot, aIntervalMs) + 1);
+    lFrom := k;
+    if aWindow.FromLocalMs <> 0 then
+      lFrom := k + Max(Int64(0), CronCeilDiv(aWindow.FromLocalMs - lPeriod.OffsetMs - lSlot, aIntervalMs));
+
+    if (lExpiry <= lFrom) and (lExpiry < lEnd) then
+    begin
+      aFirst := lExpiry;
+      Exit(False);
+    end;
+    lHi := Min(lExpiry, lEnd);
+    if lFrom < lHi then
+    begin
+      aFirst := lFrom;
+      aCount := lHi - lFrom;
+      Exit(True);
+    end;
+    k := lEnd;
+  until False;
+end;
+
+procedure AddCronIntervalSpan(var aPick: TCronIntervalPick; const aFirst, aCount: Int64);
+var
+  lSpanIndex: NativeInt;
+begin
+  lSpanIndex := Length(aPick.Spans);
+  SetLength(aPick.Spans, lSpanIndex + 1);
+  aPick.Spans[lSpanIndex].FirstIndex := aFirst;
+  aPick.Spans[lSpanIndex].Count := aCount;
+  Inc(aPick.Delivered, aCount);
+end;
+
+function CronIntervalSelect(const aWindow: TCronIntervalWindow; const aAnchorUtcMs,
+  aIntervalMs, aLastDueIndex: Int64; const aMode: TmaxCronIntervalMode;
+  const aPolicy: TmaxCronMisfirePolicy; const aLimit: Int64): TCronIntervalPick;
+var
+  lFirst, lCount, lTake, lLast: Int64;
+  lEligible, lSkip: Boolean;
+begin
+  if (aIntervalMs < 1) or (aLastDueIndex < 0) or (aLimit < 1) or
+    (aPolicy = TmaxCronMisfirePolicy.mpDefault) then
+    raise EArgumentException.Create(rsInvalidIntervalEligibility);
+
+  Result := Default(TCronIntervalPick);
+  Result.SkipThroughIndex := -1;
+  lEligible := CronIntervalNextSpan(aWindow, aAnchorUtcMs, aIntervalMs, 0, lFirst, lCount);
+  if lFirst > aLastDueIndex then
+  begin
+    Result.NextIndex := lFirst;
+    Exit;
+  end;
+  if not lEligible then
+  begin
+    Result.After := TCronIntervalAfter.ciaExpire;
+    Exit;
+  end;
+
+  lSkip := (aPolicy = TmaxCronMisfirePolicy.mpSkip) and (lFirst < aLastDueIndex);
+  if aMode = TmaxCronIntervalMode.ivFixedDelay then
+  begin
+    if lSkip then
+      Result.After := TCronIntervalAfter.ciaRestart
+    else begin
+      AddCronIntervalSpan(Result, lFirst, 1);
+      Result.After := TCronIntervalAfter.ciaAwait;
+    end;
+    Exit;
+  end;
+
+  repeat
+    lTake := Min(lCount, aLastDueIndex - lFirst + 1);
+    if aPolicy = TmaxCronMisfirePolicy.mpCatchUpAll then
+    begin
+      lTake := Min(lTake, aLimit - Result.Delivered);
+      AddCronIntervalSpan(Result, lFirst, lTake);
+    end else if not lSkip and (aPolicy = TmaxCronMisfirePolicy.mpSkip) then
+      AddCronIntervalSpan(Result, lFirst, 1);
+    lLast := lFirst + lTake - 1;
+    lEligible := CronIntervalNextSpan(aWindow, aAnchorUtcMs, aIntervalMs, lLast + 1, lFirst, lCount);
+  until not lEligible or (lFirst > aLastDueIndex) or (Result.Delivered >= aLimit);
+
+  if aPolicy = TmaxCronMisfirePolicy.mpFireOnceNow then
+    AddCronIntervalSpan(Result, lLast, 1);
+  if lSkip then
+  begin
+    Result.SkipThroughIndex := aLastDueIndex;
+    if not lEligible and (lFirst <= aLastDueIndex) then
+      Result.SkipThroughIndex := lFirst - 1;
+  end;
+
+  if not lEligible and (lFirst <= aLastDueIndex) then
+    Result.After := TCronIntervalAfter.ciaExpire
+  else
+    Result.NextIndex := lFirst;
+end;
+
+{$IFDEF MAXCRON_TESTS}
+function MaxCronIntervalSelectForTests(const aZone: ICronZoneRules; const aFromLocalMs, aToLocalMs,
+  aAnchorUtcMs, aIntervalMs, aLastDueIndex: Int64; const aMode: TmaxCronIntervalMode;
+  const aPolicy: TmaxCronMisfirePolicy; const aLimit: Int64;
+  out aAfter: Integer; out aNextIndex, aSkipThroughIndex: Int64): TArray<Int64>;
+var
+  lWindow: TCronIntervalWindow;
+  lPick: TCronIntervalPick;
+  lSpan: TCronIntervalSpan;
+  i, j: NativeInt;
+begin
+  lWindow.Zone := aZone;
+  lWindow.FromLocalMs := aFromLocalMs;
+  lWindow.ToLocalMs := aToLocalMs;
+  lPick := CronIntervalSelect(lWindow, aAnchorUtcMs, aIntervalMs, aLastDueIndex, aMode, aPolicy, aLimit);
+  aAfter := Ord(lPick.After);
+  aNextIndex := lPick.NextIndex;
+  aSkipThroughIndex := lPick.SkipThroughIndex;
+  Result := nil;
+  SetLength(Result, NativeInt(lPick.Delivered));
+  j := 0;
+  for lSpan in lPick.Spans do
+    for i := 0 to NativeInt(lSpan.Count) - 1 do
+    begin
+      Result[j] := lSpan.FirstIndex + i;
+      Inc(j);
+    end;
+end;
+
+function MaxCronIntervalFirstUtcMsForTests(const aZone: ICronZoneRules; const aFromLocalMs: Int64): Int64;
+var
+  lWindow: TCronIntervalWindow;
+begin
+  lWindow.Zone := aZone;
+  lWindow.FromLocalMs := aFromLocalMs;
+  lWindow.ToLocalMs := 0;
+  Result := CronIntervalFirstUtcMs(lWindow);
 end;
 {$ENDIF}
 
@@ -1646,7 +1924,26 @@ procedure TmaxCronEvent.SetIntervalWakeLocked(const aWakeUs: Int64; const aHasDe
 begin
   fIntervalWakeUs := aWakeUs;
   fIntervalHasDeadline := aHasDeadline;
-  if fSharedState <> nil then fSharedState.PublishIntervalWake(fId, aWakeUs, aHasDeadline);
+  fIntervalWakeParked := False;
+  PublishIntervalWakeLocked;
+end;
+
+procedure TmaxCronEvent.PublishIntervalWakeLocked;
+begin
+  if fSharedState <> nil then
+    fSharedState.PublishIntervalWake(fId, fIntervalWakeUs, fIntervalHasDeadline and not fIntervalWakeParked);
+end;
+
+procedure TmaxCronEvent.ResumeCapacityWakeLocked;
+begin
+  // A refund permits a new start. A committed last start lets the overdue
+  // limit check retire the event. Other outstanding reservations keep it parked.
+  if fIntervalWakeParked and FEnabled and not fPendingDestroy and
+    ((fNumOfDue < fIntervalExecutionLimit) or (fNumOfExecutions >= fIntervalExecutionLimit)) then
+  begin
+    fIntervalWakeParked := False;
+    PublishIntervalWakeLocked;
+  end;
 end;
 
 function TmaxCron.TryCapturePersistenceClock(out aUtcUs, aMonoUs: Int64): Boolean;
@@ -1690,6 +1987,15 @@ begin
   Result := False;
 end;
 
+function IntervalDueAtSample(const aInstalledUtcUs, aMonoDueUs, aUtcUs, aMonoUs: Int64): Int64;
+begin
+  Result := aUtcUs + (aMonoDueUs - aMonoUs);
+  // Keep the installed identity when sampling jitter is below one millisecond.
+  // Larger differences retain the clock-correction projection and its conservative cap.
+  if Abs(Result - aInstalledUtcUs) < cCronUsPerMs then
+    Result := aInstalledUtcUs;
+end;
+
 function TmaxCronEvent.PersistenceCheckpointLocked(const aClockCoherent: Boolean;
   const aUtcUs, aMonoUs: Int64; out aEarliestUtcUs: Int64): Int64;
 var
@@ -1709,7 +2015,7 @@ begin
   if FEnabled then
   begin
     if (fScheduleKind = TCronScheduleKind.Interval) and fIntervalHasDeadline then
-      aEarliestUtcUs := aUtcUs + fIntervalDueUs - aMonoUs
+      aEarliestUtcUs := IntervalDueAtSample(fIntervalDueUtcUs, fIntervalDueUs, aUtcUs, aMonoUs)
     else if (fScheduleKind = TCronScheduleKind.Cron) and (fNextDueUtcMs <> Low(Int64)) then
       aEarliestUtcUs := fNextDueUtcMs * cCronUsPerMs;
   end;
@@ -1724,7 +2030,7 @@ begin
           aEarliestUtcUs := Low(Int64);
           Exit(0);
         end;
-        lDueUs := aUtcUs + lEntry.MonoDueUs - aMonoUs;
+        lDueUs := IntervalDueAtSample(lEntry.DueUtcUs, lEntry.MonoDueUs, aUtcUs, aMonoUs);
       end;
       if lDueUs < aEarliestUtcUs then aEarliestUtcUs := lDueUs;
     end;
@@ -1745,45 +2051,83 @@ begin
   else Result := CronFloorDiv(Result, cCronUsPerMs) * cCronUsPerMs;
 end;
 
+procedure TmaxCronEvent.SetIntervalDeadlineLocked(const aAnchorUtcUs, aMonoUs, aUtcUs: Int64);
+var
+  lAnchorMs: Int64;
+begin
+  // The checkpoint stores whole UTC milliseconds. Install that same phase live.
+  lAnchorMs := CronFloorDiv(aAnchorUtcUs, cCronUsPerMs);
+  fIntervalDueUtcUs := lAnchorMs * cCronUsPerMs;
+  fIntervalDueUs := aMonoUs + (fIntervalDueUtcUs - aUtcUs);
+end;
+
+procedure TmaxCronEvent.InstallIntervalAnchorLocked(const aCandidateUtcUs, aMonoUs, aUtcUs: Int64);
+var
+  lWindow: TCronIntervalWindow;
+begin
+  lWindow := CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo);
+  SetIntervalDeadlineLocked(CronIntervalAnchorUs(lWindow, aCandidateUtcUs), aMonoUs, aUtcUs);
+end;
+
 procedure TmaxCronEvent.ResetIntervalScheduleLocked;
 var
-  lMonoUs, lWallUs, lIntervalUs, lValidFromUs: Int64;
+  lMonoUs, lUtcUs, lWallUs, lValidToUs: Int64;
 begin
-  if FEnabled then MarkSettledThroughLocked(UtcNowUs);
   Inc(fIntervalRunGeneration);
   fIntervalAwaitingCompletion := False;
   fIntervalDueUs := 0;
-  if FEnabled and not fPendingDestroy then
+  if FEnabled then
   begin
     lMonoUs := SchedulerMonoNowUs;
-    lWallUs := SchedulerWallNowUs;
-    lIntervalUs := Int64(fIntervalMs) * cCronUsPerMs;
-    if (CronDateTimeToInstantUs(FValidTo) > 0) and
-      (CronDateTimeToInstantUs(FValidTo) < lWallUs) then
-      DisableAutomaticallyLocked
-    else begin
-      fIntervalDueUs := lMonoUs + lIntervalUs;
-      lValidFromUs := CronDateTimeToInstantUs(FValidFrom);
-      if lValidFromUs > lWallUs + lIntervalUs then
-        fIntervalDueUs := lMonoUs + (lValidFromUs - lWallUs);
+    lUtcUs := UtcNowUs;
+    MarkSettledThroughLocked(lUtcUs);
+    if not fPendingDestroy then
+    begin
+      lWallUs := SchedulerWallNowUs;
+      lValidToUs := CronDateTimeToInstantUs(FValidTo);
+      if (lValidToUs > 0) and (lValidToUs < lWallUs) then
+        DisableAutomaticallyLocked
+      else
+        InstallIntervalAnchorLocked(lUtcUs + Int64(fIntervalMs) * cCronUsPerMs, lMonoUs, lUtcUs);
     end;
   end;
+  RevokeIneligibleIntervalTicketsLocked;
   SetIntervalWakeLocked(fIntervalDueUs, FEnabled and not fPendingDestroy);
+end;
+
+function ClampRestoredIntervalDue(const aSavedUs, aLatestUs: Int64): Int64;
+begin
+  // A sub-millisecond difference can be entirely due to restore sampling skew.
+  if aSavedUs - aLatestUs >= cCronUsPerMs then Result := aLatestUs
+  else Result := aSavedUs;
+end;
+
+procedure TmaxCronEvent.RestoreIntervalCheckpointLocked(const aCheckUs: Int64);
+var
+  lMonoUs, lUtcUs, lIntervalUs: Int64;
+begin
+  // Sample monotonic first so sampling latency makes the projection conservative.
+  lMonoUs := SchedulerMonoNowUs;
+  lUtcUs := UtcNowUs;
+  lIntervalUs := Int64(fIntervalMs) * cCronUsPerMs;
+  InstallIntervalAnchorLocked(ClampRestoredIntervalDue(aCheckUs + lIntervalUs, lUtcUs + lIntervalUs), lMonoUs, lUtcUs);
 end;
 
 function TmaxCronEvent.RestoreIntervalDueLocked(const aSavedNext: TDateTime): Boolean;
 var
-  lDeltaUs, lIntervalUs, lSavedUs: Int64;
+  lDeltaUs, lIntervalUs, lSavedUs, lMonoUs, lUtcUs: Int64;
 begin
   Result := False;
   lSavedUs := CronDateTimeToInstantUs(aSavedNext);
   if (lSavedUs <= 0) or not IsWithinValidityWindow(aSavedNext) then Exit;
   lIntervalUs := Int64(fIntervalMs) * cCronUsPerMs;
-  lDeltaUs := lSavedUs - SchedulerWallNowUs;
-  if lDeltaUs > lIntervalUs then lDeltaUs := lIntervalUs;
-  fIntervalDueUs := SchedulerMonoNowUs + lDeltaUs;
-  // Restore decides enabled state only after the saved deadline is installed.
-  // Publishing an enabled wake here would expose a partially restored event.
+  lMonoUs := SchedulerMonoNowUs;
+  lUtcUs := UtcNowUs;
+  // Invert the save's wall projection from one UTC reading. An independent
+  // local clock read would shift the stored slot before the anchor is floored.
+  lDeltaUs := ClampRestoredIntervalDue(lSavedUs - TmaxCron.UtcUsToWallUs(lUtcUs), lIntervalUs);
+  InstallIntervalAnchorLocked(lUtcUs + lDeltaUs, lMonoUs, lUtcUs);
+  // Restore publishes the wake after it decides the enabled state.
   Result := True;
 end;
 
@@ -1804,7 +2148,7 @@ begin
       // UTC before monotonic is conservative if sampling is delayed. Settlement
       // uses this same UTC sample, never a later read after rearming the due.
       lMonoUs := SchedulerMonoNowUs;
-      fIntervalDueUs := lMonoUs + Int64(fIntervalMs) * cCronUsPerMs;
+      SetIntervalDeadlineLocked(Result + Int64(fIntervalMs) * cCronUsPerMs, lMonoUs, Result);
       SetIntervalWakeLocked(fIntervalDueUs);
     end;
   finally
@@ -1818,12 +2162,19 @@ var
   lOnProc: TmaxCronNotifyProc;
   lInvokeMode: TmaxCronInvokeMode;
   lOverlap: TmaxCronOverlapMode;
+  lMode: TmaxCronIntervalMode;
   lMisfire: TmaxCronMisfirePolicy;
   lCatchUpLimit, lFires, i, j: Cardinal;
-  lRunGeneration: UInt64;
+  lWindow: TCronIntervalWindow;
+  lPick: TCronIntervalPick;
+  lSpan: TCronIntervalSpan;
+  lPeriod: TCronZonePeriod;
   lTickets: TArray<TCronDispatchTicket>;
-  lUtcUs, lFirstUs: Int64;
-  lDueUs, lIntervalUs, lMissed, lNewDueUs, lWakeUs, lLastUs, lProjectedUs, lValidUs: Int64;
+  lTicketIndex: NativeInt;
+  lDueUs, lDueUtcUs, lIntervalUs, lAnchorMs, lLastDueIndex: Int64;
+  k: Int64;
+  lSlotDeltaUs, lLastUtcUs, lWakeUs: Int64;
+
 begin
   fLock.Acquire;
   try
@@ -1847,80 +2198,88 @@ begin
       fIntervalAwaitingCompletion or not fIntervalHasDeadline or (aClock.MonoUs < fIntervalWakeUs) then Exit;
     if (fIntervalExecutionLimit <> 0) and (fNumOfDue >= fIntervalExecutionLimit) then
     begin
-      DisableAutomaticallyLocked; fIntervalDueUs := 0; SetIntervalWakeLocked(0, False); Exit;
+      if fNumOfExecutions >= fIntervalExecutionLimit then
+      begin
+        DisableAutomaticallyLocked;
+        fIntervalDueUs := 0;
+        SetIntervalWakeLocked(0, False);
+      end else begin
+        fIntervalWakeParked := True;
+        PublishIntervalWakeLocked;
+      end;
+      Exit;
     end;
     lDueUs := fIntervalDueUs;
     lIntervalUs := Int64(fIntervalMs) * cCronUsPerMs;
-    lProjectedUs := aClock.WallUs - (aClock.MonoUs - lDueUs);
-    lValidUs := CronDateTimeToInstantUs(FValidTo);
-    if (lValidUs > 0) and (lProjectedUs > lValidUs) then
-    begin
-      DisableAutomaticallyLocked; fIntervalDueUs := 0; SetIntervalWakeLocked(0, False); Exit;
-    end;
-    lValidUs := CronDateTimeToInstantUs(FValidFrom);
-    if lProjectedUs < lValidUs then
-    begin
-      fIntervalDueUs := aClock.MonoUs + (lValidUs - aClock.WallUs);
-      SetIntervalWakeLocked(fIntervalDueUs); Exit;
-    end;
-    lMissed := (aClock.MonoUs - lDueUs) div lIntervalUs;
-    lFires := 1;
-    lLastUs := lDueUs;
-    lNewDueUs := lDueUs + lIntervalUs;
-    if lMissed >= 1 then
-      case lMisfire of
-        TmaxCronMisfirePolicy.mpSkip:
-          begin lFires := 0; lNewDueUs := lDueUs + (lMissed + 1) * lIntervalUs; end;
-        TmaxCronMisfirePolicy.mpFireOnceNow:
-          begin lLastUs := lDueUs + lMissed * lIntervalUs; lNewDueUs := lLastUs + lIntervalUs; end;
-      else
-        begin
-          if lMissed + 1 < lCatchUpLimit then lFires := Cardinal(lMissed + 1)
-          else lFires := lCatchUpLimit;
-          lNewDueUs := lDueUs + Int64(lFires) * lIntervalUs;
-          lLastUs := lNewDueUs - lIntervalUs;
-        end;
-      end;
-    if fIntervalFixedDelay then Inc(fIntervalRunGeneration);
-    lRunGeneration := fIntervalRunGeneration;
+    lDueUtcUs := IntervalDueAtSample(fIntervalDueUtcUs, lDueUs, aClock.UtcUs, aClock.MonoUs);
+    lAnchorMs := CronFloorDiv(lDueUtcUs, cCronUsPerMs);
+    lLastDueIndex := (aClock.MonoUs - lDueUs) div lIntervalUs;
+    lWindow := CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo);
     if fIntervalFixedDelay then
+      lMode := TmaxCronIntervalMode.ivFixedDelay
+    else
+      lMode := TmaxCronIntervalMode.ivFixedRate;
+    lPick := CronIntervalSelect(lWindow, lAnchorMs, fIntervalMs, lLastDueIndex, lMode, lMisfire, lCatchUpLimit);
+    if lPick.After in [TCronIntervalAfter.ciaRestart, TCronIntervalAfter.ciaAwait] then
+      Inc(fIntervalRunGeneration);
+    if (lPick.After = TCronIntervalAfter.ciaAwait) and not Assigned(lOnEvent) and not Assigned(lOnProc) then
     begin
-      if ((lMissed >= 1) and (lMisfire = TmaxCronMisfirePolicy.mpSkip)) or
-        ((not Assigned(lOnEvent)) and (not Assigned(lOnProc))) then
-      begin
-        lFires := 0;
-        lNewDueUs := aClock.MonoUs + lIntervalUs;
-      end else begin
-        lFires := 1;
-        lLastUs := lDueUs;
-        lNewDueUs := 0;
-        fIntervalAwaitingCompletion := True;
-      end;
+      lPick.After := TCronIntervalAfter.ciaRestart;
+      lPick.Delivered := 0;
     end;
-    // All occurrences and policy marks use the immutable pass anchor. Earlier
-    // callbacks may have advanced the clocks before this event is processed.
-    lUtcUs := aClock.UtcUs;
-    if lFires = 0 then
-    begin
-      if fIntervalFixedDelay then MarkSettledThroughLocked(lUtcUs)
-      else MarkSettledThroughLocked(lUtcUs - (aClock.MonoUs - (lNewDueUs - lIntervalUs)));
-    end;
+
+    if lPick.SkipThroughIndex >= 0 then
+      MarkSettledThroughLocked(lDueUtcUs + lPick.SkipThroughIndex * lIntervalUs);
+    lFires := Cardinal(lPick.Delivered);
     SetLength(lTickets, lFires);
-    lFirstUs := lDueUs;
-    if lMisfire = mpFireOnceNow then lFirstUs := lLastUs;
-    for i := 1 to lFires do
-    begin
-      lTickets[i - 1].RunGeneration := lRunGeneration;
-      lTickets[i - 1].SettleSeq := OpenSettleTicketLocked(
-        lUtcUs - (aClock.MonoUs - (lFirstUs + Int64(i - 1) * lIntervalUs)), fIntervalFixedDelay,
-        lFirstUs + Int64(i - 1) * lIntervalUs);
-    end;
-    fIntervalDueUs := lNewDueUs;
-    lWakeUs := lNewDueUs;
-    if not fIntervalAwaitingCompletion and (lWakeUs <= aClock.MonoUs) then lWakeUs := aClock.MonoUs + lIntervalUs;
-    SetIntervalWakeLocked(lWakeUs, not fIntervalAwaitingCompletion);
     if lFires > 0 then
-      fLastExecutionTime := CronInstantUsToDateTime(aClock.WallUs - (aClock.MonoUs - lLastUs));
+    begin
+      lTicketIndex := 0;
+      lLastUtcUs := lDueUtcUs;
+      for lSpan in lPick.Spans do
+        for k := lSpan.FirstIndex to lSpan.FirstIndex + lSpan.Count - 1 do
+        begin
+          lSlotDeltaUs := k * lIntervalUs;
+          lLastUtcUs := lDueUtcUs + lSlotDeltaUs;
+          lTickets[lTicketIndex].RunGeneration := fIntervalRunGeneration;
+          lTickets[lTicketIndex].SettleSeq := OpenSettleTicketLocked(
+            lLastUtcUs, fIntervalFixedDelay, lDueUs + lSlotDeltaUs, lLastUtcUs,
+            fIntervalRunGeneration, lAnchorMs, lPick.After = TCronIntervalAfter.ciaExpire);
+          Inc(lTicketIndex);
+        end;
+      lPeriod := lWindow.Zone.GetPeriod(CronFloorDiv(lLastUtcUs, cCronUsPerMs));
+      fLastExecutionTime := CronInstantUsToDateTime(lLastUtcUs + lPeriod.OffsetMs * cCronUsPerMs);
+    end;
+
+    case lPick.After of
+      TCronIntervalAfter.ciaKeep:
+        begin
+          Inc(fIntervalDueUtcUs, lPick.NextIndex * lIntervalUs);
+          fIntervalDueUs := lDueUs + lPick.NextIndex * lIntervalUs;
+          lWakeUs := fIntervalDueUs;
+          if lPick.NextIndex <= lLastDueIndex then
+            lWakeUs := aClock.MonoUs + lIntervalUs;
+          SetIntervalWakeLocked(lWakeUs);
+        end;
+      TCronIntervalAfter.ciaExpire:
+        begin
+          DisableAutomaticallyLocked;
+          fIntervalDueUs := 0;
+          SetIntervalWakeLocked(0, False);
+        end;
+      TCronIntervalAfter.ciaRestart:
+        begin
+          MarkSettledThroughLocked(aClock.UtcUs);
+          SetIntervalDeadlineLocked(aClock.UtcUs + lIntervalUs, aClock.MonoUs, aClock.UtcUs);
+          SetIntervalWakeLocked(fIntervalDueUs);
+        end;
+      TCronIntervalAfter.ciaAwait:
+        begin
+          fIntervalAwaitingCompletion := True;
+          fIntervalDueUs := 0;
+          SetIntervalWakeLocked(0, False);
+        end;
+    end;
   finally
     fLock.Release;
   end;
@@ -2058,6 +2417,7 @@ begin
 
   fLock.Acquire;
   try
+    RevokeIneligibleIntervalTicketsLocked(True);
     fAutomaticallyDisabled := False;
     FEnabled := True;
     fNumOfExecutions := 0;
@@ -2072,17 +2432,15 @@ begin
 end;
 
 procedure TmaxCronEvent.SetEnabled(const Value: boolean);
-var
-  lChanged: Boolean;
 begin
   fLock.Acquire;
   try
-    if not Value then fAutomaticallyDisabled := False;
-    if FEnabled = Value then Exit;
-    lChanged := True;
+    // An explicit disable after expiry still revokes the selected interval tickets.
+    if (FEnabled = Value) and not fAutomaticallyDisabled then Exit;
+    fAutomaticallyDisabled := False;
     if Value then
     begin
-      fAutomaticallyDisabled := False;
+      RevokeIneligibleIntervalTicketsLocked(True);
       FEnabled := True;
       fNumOfExecutions := 0;
       fNumOfDue := 0;
@@ -2098,13 +2456,14 @@ begin
         Inc(fIntervalRunGeneration);
         fIntervalAwaitingCompletion := False;
         SetIntervalWakeLocked(0, False);
+        RevokeIneligibleIntervalTicketsLocked;
       end;
     end;
   finally
     fLock.Release;
   end;
 
-  if lChanged and (fSharedState <> nil) then
+  if fSharedState <> nil then
     fSharedState.MarkHeapDirty;
 end;
 
@@ -2161,6 +2520,8 @@ begin
       fIntervalExecutionLimit := 0;
     end;
     FEventPlan := Value;
+    fAutomaticallyDisabled := False;
+    if fScheduleKind = TCronScheduleKind.Cron then RevokeIneligibleIntervalTicketsLocked;
     ResetSchedule;
     if fSharedState <> nil then fSharedState.MarkHeapDirty;
   finally
@@ -2223,8 +2584,8 @@ begin
   fLock.Acquire;
   try
     FValidFrom := Value;
-    if FEnabled then
-      ResetSchedule;
+    if FEnabled then ResetSchedule
+    else RevokeIneligibleIntervalTicketsLocked;
   finally
     fLock.Release;
   end;
@@ -2235,8 +2596,8 @@ begin
   fLock.Acquire;
   try
     FValidTo := Value;
-    if FEnabled then
-      ResetSchedule;
+    if FEnabled then ResetSchedule
+    else RevokeIneligibleIntervalTicketsLocked;
   finally
     fLock.Release;
   end;
@@ -2253,6 +2614,7 @@ begin
       fIntervalDueUs := 0;
       Inc(fIntervalRunGeneration);
       fIntervalAwaitingCompletion := False;
+      RevokeIneligibleIntervalTicketsLocked;
       SetIntervalWakeLocked(0, False);
     end;
   finally
@@ -2742,7 +3104,7 @@ begin
   end;
 end;
 
-function TCronSharedState.AcquireDispatchPermit(const aTimeoutMs: Cardinal): Boolean;
+function TCronSharedState.AcquireDispatchPermit(const aTimeoutMs: Cardinal; out aRateWindow: UInt64): Boolean;
 var
   lOwner: TmaxCron;
 begin
@@ -2750,20 +3112,20 @@ begin
   if not TryAcquireOwner(lOwner) then
     Exit;
   try
-    Result := lOwner.TryAcquireDispatchPermit(aTimeoutMs);
+    Result := lOwner.TryAcquireDispatchPermit(aTimeoutMs, aRateWindow);
   finally
     ReleaseOwner;
   end;
 end;
 
-procedure TCronSharedState.ReleaseDispatchPermit;
+procedure TCronSharedState.ReleaseDispatchPermit(const aRefundWindow: UInt64);
 var
   lOwner: TmaxCron;
 begin
   if not TryAcquireOwner(lOwner) then
     Exit;
   try
-    lOwner.ReleaseDispatchPermit;
+    lOwner.ReleaseDispatchPermit(aRefundWindow);
   finally
     ReleaseOwner;
   end;
@@ -3230,7 +3592,7 @@ begin
   Result := (fGlobalMaxConcurrentCallbacks > 0) or (fGlobalMaxDispatchPerSecond > 0);
 end;
 
-function TmaxCron.TryAcquireDispatchPermit(const aTimeoutMs: Cardinal): Boolean;
+function TmaxCron.TryAcquireDispatchPermit(const aTimeoutMs: Cardinal; out aRateWindow: UInt64): Boolean;
 var
   lStartTick: UInt64;
   lNowTick: UInt64;
@@ -3239,11 +3601,10 @@ var
   lWindowElapsed: UInt64;
   lWaitMs: Cardinal;
 begin
+  aRateWindow := 0;
   Result := False;
   if IsShutdownRequested then
     Exit;
-  if not HasDispatchLimits then
-    Exit(True);
 
   lStartTick := TThread.GetTickCount64;
   while True do
@@ -3259,6 +3620,7 @@ begin
         lWindowElapsed := lNowTick - fGlobalRateWindowStartTick;
         if (fGlobalRateWindowStartTick = 0) or (lWindowElapsed >= 1000) then
         begin
+          Inc(fGlobalRateWindowGeneration);
           fGlobalRateWindowStartTick := lNowTick;
           fGlobalRateWindowDispatches := 0;
         end;
@@ -3270,14 +3632,7 @@ begin
       else if (fGlobalMaxDispatchPerSecond > 0) and
         (fGlobalRateWindowDispatches >= fGlobalMaxDispatchPerSecond) then
       begin
-        lWindowElapsed := lNowTick - fGlobalRateWindowStartTick;
-        if lWindowElapsed >= 1000 then
-        begin
-          fGlobalRateWindowStartTick := lNowTick;
-          fGlobalRateWindowDispatches := 0;
-          lWaitMs := 0;
-        end else
-          lWaitMs := Cardinal(1000 - lWindowElapsed);
+        lWaitMs := Cardinal(1000 - (lNowTick - fGlobalRateWindowStartTick));
       end else
         lWaitMs := 0;
 
@@ -3285,13 +3640,19 @@ begin
       begin
         Inc(fGlobalActiveCallbacks);
         if fGlobalMaxDispatchPerSecond > 0 then
+        begin
           Inc(fGlobalRateWindowDispatches);
+          aRateWindow := fGlobalRateWindowGeneration;
+        end;
         Exit(True);
       end;
     finally
       fGlobalDispatchLock.Release;
     end;
 
+    {$IFDEF MAXCRON_TESTS}
+    if Assigned(gMaxCronAdmissionHook) then gMaxCronAdmissionHook(nil, cCronPermitWaitForTests);
+    {$ENDIF}
     if aTimeoutMs <> High(Cardinal) then
     begin
       lNowTick := TThread.GetTickCount64;
@@ -3309,12 +3670,15 @@ begin
   end;
 end;
 
-procedure TmaxCron.ReleaseDispatchPermit;
+procedure TmaxCron.ReleaseDispatchPermit(const aRefundWindow: UInt64);
 begin
   fGlobalDispatchLock.Acquire;
   try
     if fGlobalActiveCallbacks > 0 then
       Dec(fGlobalActiveCallbacks);
+    // A reset or rollover owns a fresh counter, even within the same clock tick.
+    if (aRefundWindow <> 0) and (aRefundWindow = fGlobalRateWindowGeneration) then
+      Dec(fGlobalRateWindowDispatches);
   finally
     fGlobalDispatchLock.Release;
   end;
@@ -3898,6 +4262,7 @@ begin
       fGlobalMaxDispatchPerSecond := 0
     else
       fGlobalMaxDispatchPerSecond := aValue;
+    Inc(fGlobalRateWindowGeneration);
     fGlobalRateWindowStartTick := 0;
     fGlobalRateWindowDispatches := 0;
   finally
@@ -4631,7 +4996,8 @@ begin
             // Preserve the existing Wp(x)=Wall(sample)+(x-Mono(sample))
             // contract, including a deadline spanning a zone-offset change.
             lState.NextSchedule := CronInstantUsToDateTime(
-              lSaveWallUs + lCronEvent.fIntervalDueUs - lSaveMonoUs);
+              (lSaveWallUs - lSaveUtcUs) + IntervalDueAtSample(lCronEvent.fIntervalDueUtcUs,
+                lCronEvent.fIntervalDueUs, lSaveUtcUs, lSaveMonoUs));
         end;
         lState.NextScheduleNeedsResolve := lCronEvent.fNextScheduleNeedsResolve;
         lCheckpointUs := lCronEvent.PersistenceCheckpointLocked(
@@ -4691,7 +5057,7 @@ var
   lCronEvent: TmaxCronEvent;
   lIndex: Integer;
   lHasSavedDue: Boolean;
-  lCheckUs, lIntervalUs, lDeltaUs, lDueUtcMs, lMonoUs, lUtcUs: Int64;
+  lCheckUs, lDueUtcMs: Int64;
   lFindResult: TFindNextScheduleResult;
 begin
   Result := 0;
@@ -4765,14 +5131,7 @@ begin
               lCronEvent.fLastDueUtcMs := lCronEvent.SystemLocalToUtcMsEarliest(lState.LastExecution);
             if lCronEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval then
             begin
-              lIntervalUs := Int64(lCronEvent.fIntervalMs) * cCronUsPerMs;
-              // For UTC-to-monotonic projection, sample monotonic first so
-              // sampling latency can only make the reconstructed due earlier.
-              lMonoUs := SchedulerMonoNowUs;
-              lUtcUs := SchedulerUtcNowUs;
-              lDeltaUs := lCheckUs + lIntervalUs - lUtcUs;
-              if lDeltaUs > lIntervalUs then lDeltaUs := lIntervalUs;
-              lCronEvent.fIntervalDueUs := lMonoUs + lDeltaUs;
+              lCronEvent.RestoreIntervalCheckpointLocked(lCheckUs);
               lHasSavedDue := True;
             end else begin
               lFindResult := lCronEvent.FindNextDueUtc(
@@ -4813,6 +5172,8 @@ begin
         lCronEvent.fLock.Acquire;
         try
           lCronEvent.ResetSettleLedgerLocked(lCheckUs);
+          lCronEvent.fNumOfExecutions := lState.NumOfExecutionsPerformed;
+          lCronEvent.fNumOfDue := lState.NumOfExecutionsPerformed;
         finally
           lCronEvent.fLock.Release;
         end;
@@ -5082,7 +5443,7 @@ begin
           lEvent.fLock.Acquire;
           try
             if (lEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval) and lEvent.FEnabled then
-              lEvent.SetIntervalWakeLocked(lEvent.fIntervalWakeUs, lEvent.fIntervalHasDeadline);
+              lEvent.PublishIntervalWakeLocked;
           finally
             lEvent.fLock.Release;
           end;
@@ -6677,21 +7038,60 @@ begin
   end;
 end;
 
-function TmaxCronEvent.TryReserveExecution(const aTicket: TCronDispatchTicket): Boolean;
+function TmaxCronEvent.IntervalTicketEligibleLocked(const aSeq: UInt64): Boolean;
+var
+  lWindow: TCronIntervalWindow;
+  lEntry: TCronSettleEntry;
+  lSlotMs, lIndex, lFrom, lFirst, lCount: Int64;
+begin
+  Result := False;
+  if (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
+  lEntry := fSettleEntries[Integer(aSeq - fSettleHeadSeq)];
+  if lEntry.Settled or fPendingDestroy or (fScheduleKind <> TCronScheduleKind.Interval) or
+    (lEntry.IntervalGeneration <> fIntervalRunGeneration) or
+    (not FEnabled and not (fAutomaticallyDisabled and (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry))) then Exit;
+  if (FValidFrom = 0) and (FValidTo = 0) then Exit(True);
+  lSlotMs := CronFloorDiv(lEntry.DueUtcUs, cCronUsPerMs);
+  lWindow := CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo);
+  lIndex := (lSlotMs - lEntry.IntervalBatchAnchorMs) div fIntervalMs;
+  lFrom := 0;
+  // A tightened upper bound can end the batch before a fold returns a later
+  // slot to the window. Walk eligible spans from the original batch deadline.
+  while CronIntervalNextSpan(lWindow, lEntry.IntervalBatchAnchorMs, fIntervalMs, lFrom, lFirst, lCount) do
+  begin
+    if lFirst > lIndex then Exit;
+    if lIndex - lFirst < lCount then Exit(True);
+    lFrom := lFirst + lCount;
+  end;
+end;
+
+function TmaxCronEvent.TryReserveExecution(const aTicket: TCronDispatchTicket; const aReplaceSeq: UInt64): Boolean;
+var
+  lEntry: TCronSettleEntry;
+  lIndex: Integer;
+  lTransfer: Boolean;
 begin
   fLock.Acquire;
   try
-    if fPendingDestroy or ((aTicket.RunGeneration <> 0) and (aTicket.RunGeneration <> fIntervalRunGeneration)) then
-      Exit(False);
-    if not FEnabled then
-      if TInterlocked.CompareExchange(fAllowDisabledDispatch, 0, 0) = 0 then
-        Exit(False);
-    if (GetExecutionLimitLocked <> 0) and (fNumOfDue >= GetExecutionLimitLocked) then
+    if aTicket.RunGeneration <> 0 then
     begin
-      DisableAutomaticallyLocked;
+      if not IntervalTicketEligibleLocked(aTicket.SettleSeq) then Exit(False);
+    end else if fPendingDestroy or (not FEnabled and
+      (TInterlocked.CompareExchange(fAllowDisabledDispatch, 0, 0) = 0)) then Exit(False);
+    if (aTicket.SettleSeq < fSettleHeadSeq) or (aTicket.SettleSeq >= fSettleNextSeq) then Exit(False);
+    lIndex := Integer(aTicket.SettleSeq - fSettleHeadSeq);
+    lEntry := fSettleEntries[lIndex];
+    if lEntry.Settled then Exit(False);
+    lTransfer := (aReplaceSeq >= fSettleHeadSeq) and (aReplaceSeq < fSettleNextSeq) and
+      fSettleEntries[Integer(aReplaceSeq - fSettleHeadSeq)].ExecutionReserved;
+    if not lTransfer and (GetExecutionLimitLocked <> 0) and (fNumOfDue >= GetExecutionLimitLocked) then
+    begin
+      if (aTicket.RunGeneration = 0) or (fNumOfExecutions >= GetExecutionLimitLocked) then DisableAutomaticallyLocked;
       Exit(False);
     end;
 
+    lEntry.ExecutionReserved := True;
+    fSettleEntries[lIndex] := lEntry;
     Inc(fNumOfDue);
     Result := True;
   finally
@@ -6699,12 +7099,46 @@ begin
   end;
 end;
 
-procedure TmaxCronEvent.RollbackReservedExecution;
+procedure TmaxCronEvent.RevokeTicketLocked(const aSeq: UInt64; const aSettle: Boolean);
+var
+  lIndex: Integer;
+  lEntry: TCronSettleEntry;
+begin
+  if (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
+  lIndex := Integer(aSeq - fSettleHeadSeq);
+  lEntry := fSettleEntries[lIndex];
+  if lEntry.Settled or lEntry.ExecutionStarted then Exit;
+  if lEntry.ExecutionReserved then
+  begin
+    Dec(fNumOfDue);
+    lEntry.ExecutionReserved := False;
+    ResumeCapacityWakeLocked;
+  end;
+  if aSettle then lEntry.Settled := True;
+  fSettleEntries[lIndex] := lEntry;
+end;
+
+procedure TmaxCronEvent.RevokeIneligibleIntervalTicketsLocked(const aNewRun: Boolean);
+var
+  i: Integer;
+  lEntry: TCronSettleEntry;
+  lSeq: UInt64;
+begin
+  for i := 0 to fSettleEntries.Count - 1 do
+  begin
+    lEntry := fSettleEntries[i];
+    if (lEntry.IntervalGeneration = 0) or lEntry.ExecutionStarted or lEntry.Settled then Continue;
+    lSeq := fSettleHeadSeq + UInt64(i);
+    if aNewRun or not IntervalTicketEligibleLocked(lSeq) then RevokeTicketLocked(lSeq, True);
+  end;
+  DrainSettledPrefixLocked;
+end;
+
+procedure TmaxCronEvent.ReleaseReservation(const aSeq: UInt64);
 begin
   fLock.Acquire;
   try
-    if fNumOfDue > 0 then
-      Dec(fNumOfDue);
+    RevokeTicketLocked(aSeq, False);
   finally
     fLock.Release;
   end;
@@ -6723,6 +7157,7 @@ begin
     Inc(fIntervalRunGeneration);
     fIntervalAwaitingCompletion := False;
     SetIntervalWakeLocked(0, False);
+    RevokeIneligibleIntervalTicketsLocked;
     lPending := TakePendingLocked;
 
     FOnScheduleEvent := nil;
@@ -6831,12 +7266,12 @@ begin
       Result := TryAcquireLive(aExecution.fOwnerPointer);
     end;
   except
-    RollbackReservedExecution;
+    ReleaseReservation(aExecution.fTicket.SettleSeq);
     raise;
   end;
   if Result <> TCronAdmission.cadAdmitted then
   begin
-    RollbackReservedExecution;
+    ReleaseReservation(aExecution.fTicket.SettleSeq);
     Exit;
   end;
   if aHoldsSlot then
@@ -6878,10 +7313,6 @@ begin
     end else begin
       fLock.Acquire;
       try
-        if (aOverlapMode <> TmaxCronOverlapMode.omSkipIfRunning) and (aTicket.RunGeneration <> 0) and
-          (aTicket.RunGeneration <> fIntervalRunGeneration) then
-          Exit(TCronAdmission.cadNotAdmitted);
-
         if TInterlocked.CompareExchange(fRunning, 1, 0) = 0 then
         begin
           lSlotAdmitted := False;
@@ -6909,12 +7340,19 @@ begin
             Exit(TCronAdmission.cadClosed);
           if (aOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and (fPendingExecutions.Count > 0) then
           begin
+            // Only a still-reserved pending ticket supplies credit for its replacement.
             lReference := fPendingExecutions.Peek;
             lExecution := lReference.AsObject;
+            if not TryReserveExecution(aTicket, lExecution.fTicket.SettleSeq) then
+              Exit(TCronAdmission.cadNotAdmitted);
             if fPendingExecutions.Count > 1 then
             begin
-              // A growing queue can raise. Keep the old ticket and position until publication succeeds.
-              PublishPendingLocked(lReference);
+              try
+                PublishPendingLocked(lReference);
+              except
+                ReleaseReservation(aTicket.SettleSeq);
+                raise;
+              end;
               fPendingExecutions.Dequeue;
             end;
             SettleTicket(lExecution.fTicket.SettleSeq);
@@ -6932,12 +7370,12 @@ begin
             try
               Result := TryAcquireLive(lExecution.fOwnerPointer);
             except
-              RollbackReservedExecution;
+              ReleaseReservation(aTicket.SettleSeq);
               raise;
             end;
             if Result <> TCronAdmission.cadAdmitted then
             begin
-              RollbackReservedExecution;
+              ReleaseReservation(aTicket.SettleSeq);
               Exit;
             end;
             lExecution.fLive := True;
@@ -6947,7 +7385,7 @@ begin
           except
             if lExecution.fLive then
               ReleaseLive;
-            RollbackReservedExecution;
+            ReleaseReservation(aTicket.SettleSeq);
             raise;
           end;
           lExecution.Admit(TCronExecutionState.cesPending);
@@ -7069,6 +7507,8 @@ procedure TCronExecution.EnterRunning;
 begin
   if not TryMove(TCronExecutionState.cesClaimed, TCronExecutionState.cesRunning) then
     raise EInvalidOp.Create('Cron execution was not claimed');
+  // The recorded start consumes its rate charge. Only an unstarted permit is refundable.
+  fProvisionalRateWindow := 0;
   if fSharedState <> nil then
   begin
     fSharedState.EnterRunning;
@@ -7087,7 +7527,7 @@ begin
   if fPermitHeld then
   begin
     fPermitHeld := False;
-    fSharedState.ReleaseDispatchPermit;
+    fSharedState.ReleaseDispatchPermit(fProvisionalRateWindow);
   end;
 end;
 
@@ -7097,8 +7537,7 @@ var
   lMember: ICronExecution;
 begin
   try
-    if aTo <> TCronExecutionState.cesCompleted then
-      fEvent.RollbackReservedExecution;
+    if aTo = TCronExecutionState.cesDiscarded then fEvent.ReleaseReservation(fTicket.SettleSeq);
     fEvent.FinishDispatch(fTicket, aTo = TCronExecutionState.cesDiscarded);
   finally
     for lMember in aChain do
@@ -7228,6 +7667,9 @@ end;
 
 procedure TCronExecution.RunWorker;
 begin
+  {$IFDEF MAXCRON_TESTS}
+  if Assigned(gMaxCronAdmissionHook) then gMaxCronAdmissionHook(fEventRef, cCronWorkerClaimForTests);
+  {$ENDIF}
   if not TryMove(TCronExecutionState.cesLaunching, TCronExecutionState.cesClaimed) then
   begin
     {$IFDEF MAXCRON_TESTS}
@@ -7386,7 +7828,7 @@ var
   lErrorText: string;
   lDeadLetterEvent: TmaxCronDeadLetterEvent;
   lDeadLetterProc: TmaxCronDeadLetterProc;
-  lRunning, lInvocationSucceeded: Boolean;
+  lRunning, lSuppressed, lInvocationSucceeded: Boolean;
   lPreviousCron: Pointer;
   {$IFDEF MAXCRON_TESTS}
   lOccurrenceValid, lPreviousOccurrenceValid: Boolean;
@@ -7396,15 +7838,32 @@ var
 begin
   lKeep := aExecution;
   lRunning := False;
+  lSuppressed := False;
   try
     {$IFDEF MAXCRON_TESTS}
     lOccurrenceValid := False;
     lOccurrenceUtcUs := 0;
     lOccurrenceMonoUs := Low(Int64);
     {$ENDIF}
-    // A runtime run frame and claim hook belong here, before counting the execution.
+    if (fSharedState <> nil) and fSharedState.HasDispatchLimits then
+    begin
+      if not fSharedState.AcquireDispatchPermit(High(Cardinal), aExecution.fProvisionalRateWindow) then
+        Exit;
+      aExecution.fPermitHeld := True;
+    end;
+
     fLock.Acquire;
     try
+      // Admission and permit acquisition can both precede a schedule edit.
+      if (aExecution.fTicket.RunGeneration <> 0) and not IntervalTicketEligibleLocked(aExecution.fTicket.SettleSeq) then
+      begin
+        RevokeTicketLocked(aExecution.fTicket.SettleSeq, True);
+        DrainSettledPrefixLocked;
+        lSuppressed := True;
+        Exit;
+      end;
+      aExecution.EnterRunning;
+      lRunning := True;
       Inc(fNumOfExecutions);
       if (aExecution.fTicket.SettleSeq >= fSettleHeadSeq) and
         (aExecution.fTicket.SettleSeq < fSettleNextSeq) then
@@ -7420,6 +7879,8 @@ begin
       lRetryMaxAttempts := fRetryMaxAttempts;
       lCurrentDelayMs := fRetryInitialDelayMs;
       lMaxDelayMs := fRetryMaxDelayMs;
+      if (lMaxDelayMs > 0) and (lCurrentDelayMs > lMaxDelayMs) then
+        lCurrentDelayMs := lMaxDelayMs;
       lBackoffMultiplier := fRetryBackoffMultiplier;
       lDeadLetterEvent := FOnDeadLetterEvent;
       lDeadLetterProc := FOnDeadLetterProc;
@@ -7427,15 +7888,6 @@ begin
       fLock.Release;
     end;
 
-    if (fSharedState <> nil) and fSharedState.HasDispatchLimits then
-    begin
-      if not fSharedState.AcquireDispatchPermit(High(Cardinal)) then
-        Exit;
-      aExecution.fPermitHeld := True;
-    end;
-
-    aExecution.EnterRunning;
-    lRunning := True;
     lPreviousCron := gMaxCronExecutingCron;
     gMaxCronExecutingCron := aExecution.fOwnerPointer;
     {$IFDEF MAXCRON_TESTS}
@@ -7469,7 +7921,14 @@ begin
                 Break;
 
               if lCurrentDelayMs > 0 then
-                TThread.Sleep(lCurrentDelayMs);
+              begin
+                {$IFDEF MAXCRON_TESTS}
+                if Assigned(gMaxCronRetrySleepHook) then
+                  gMaxCronRetrySleepHook(lCurrentDelayMs)
+                else
+                {$ENDIF}
+                  TThread.Sleep(lCurrentDelayMs);
+              end;
 
               if lBackoffMultiplier > 1.0 then
                 lNextDelayMs := Round(lCurrentDelayMs * lBackoffMultiplier)
@@ -7510,6 +7969,9 @@ begin
     try
       if lRunning then
         lKeep.AsObject.Finish(TCronExecutionState.cesRunning, TCronExecutionState.cesCompleted)
+      else if lSuppressed then
+        // Settle this deliberate suppression and let eligible serial followers proceed.
+        lKeep.AsObject.Finish(TCronExecutionState.cesClaimed, TCronExecutionState.cesCompleted)
       else
         lKeep.AsObject.Finish(TCronExecutionState.cesClaimed, TCronExecutionState.cesDiscarded);
     finally
@@ -7524,7 +7986,7 @@ var
   lOnProc: TmaxCronNotifyProc;
   lInvokeMode: TmaxCronInvokeMode;
   lOverlap: TmaxCronOverlapMode;
-  lMisfire: TmaxCronMisfirePolicy;
+  lMisfire, lDefaultMisfire: TmaxCronMisfirePolicy;
   lFireAt: TDateTime;
   lHasCallbacks: Boolean;
   lAdmission: TCronAdmission;
@@ -7541,7 +8003,6 @@ begin
   lOnEvent := nil;
   lOnProc := nil;
   lInvokeMode := TmaxCronInvokeMode.imMainThread;
-  lMisfire := TmaxCronMisfirePolicy.mpDefault;
   lCatchUpLimit := 1;
 
   fLock.Acquire;
@@ -7597,19 +8058,16 @@ begin
       lInvokeMode := TmaxCronInvokeMode.imMainThread;
   end;
 
-  if lMisfire = TmaxCronMisfirePolicy.mpDefault then
+  if lMisfire in [mpDefault, mpCatchUpAll] then
   begin
-    if (fSharedState = nil) or (not fSharedState.TryGetMisfireDefaults(lMisfire, lCatchUpLimit)) then
+    if (fSharedState = nil) or not fSharedState.TryGetMisfireDefaults(lDefaultMisfire, lCatchUpLimit) then
     begin
-      lMisfire := TmaxCronMisfirePolicy.mpCatchUpAll;
+      lDefaultMisfire := mpCatchUpAll;
       lCatchUpLimit := 1;
-    end
+    end;
+    if lMisfire = mpDefault then
+      lMisfire := lDefaultMisfire;
   end;
-
-  if lMisfire <> TmaxCronMisfirePolicy.mpCatchUpAll then
-    lCatchUpLimit := 1
-  else if lCatchUpLimit = 0 then
-    lCatchUpLimit := 1;
 
   lCatchUpCount := 0;
   while True do

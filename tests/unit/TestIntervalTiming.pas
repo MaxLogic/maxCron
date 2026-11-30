@@ -23,7 +23,7 @@ var
   lCron: TmaxCron;
   lEvent: IMaxCronEvent;
   lLock: TCriticalSection;
-  lStart,lNow,lTemp: Int64;
+  lStart, lStartUtcUs, lPhaseOrigin, lNow, lTemp: Int64;
   lValues: array[0..63] of Int64;
   lCount,lBad,i,j: Integer;
   lSavedTimerMode: TTestEnvSnapshot;
@@ -40,7 +40,7 @@ begin
       procedure(aSender: IMaxCronEvent)
       var lAt: Int64;
       begin
-        lAt := CronMonotonicNowUs-lStart;
+        lAt := CronMonotonicNowUs - lPhaseOrigin;
         lLock.Acquire;
         try
           Inc(lCount);
@@ -49,7 +49,20 @@ begin
         finally lLock.Release; end;
       end);
     lEvent.InvokeMode := imTTask;
-    lStart := CronMonotonicNowUs; lEvent.Run; lCron.StartTimerForTests(1000);
+    // Measure modulo the installed phase. A callback just before the unrounded
+    // start phase would otherwise appear almost a whole period late.
+    lStart := CronMonotonicNowUs;
+    lStartUtcUs := CronPreciseUtcNowUs;
+    lPhaseOrigin := lStart - (lStartUtcUs mod cCronUsPerMs);
+    SetMaxCronMonotonicClockHook(function: Int64 begin Result := lStart; end);
+    SetMaxCronUtcClockHook(function: Int64 begin Result := lStartUtcUs; end);
+    try
+      lEvent.Run;
+    finally
+      SetMaxCronUtcClockHook(nil);
+      SetMaxCronMonotonicClockHook(nil);
+    end;
+    lCron.StartTimerForTests(1000);
     TThread.Sleep(1000); lEvent.Stop;
     Assert.IsTrue(lCron.Shutdown(5000));
     lNow := CronMonotonicNowUs-lStart;
@@ -120,17 +133,17 @@ begin
       begin lAt := CronMonotonicNowUs; TInterlocked.Increment(lCount); lFired.SetEvent; end);
     lEvent.Run;
     Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'Add/Run wake');
-    Assert.IsTrue((lAt-lStart>=20000) and (lAt-lStart<200000),'first deadline');
+    Assert.IsTrue((lAt-lStart>20000-cCronUsPerMs) and (lAt-lStart<200000),'first deadline');
     lEvent.Stop; TThread.Sleep(60); lStopped := lCount; TThread.Sleep(60);
     Assert.AreEqual(lStopped,lCount,'stop');
     lEvent.EventPlan := '@every 10s'; lEvent.Run; lFired.ResetEvent;
     lStart := CronMonotonicNowUs; lEvent.EventPlan := '@every 30ms';
     Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'EventPlan wake');
-    Assert.IsTrue(lAt-lStart>=30000,'changed plan never early');
+    Assert.IsTrue(lAt-lStart>30000-cCronUsPerMs,'changed plan never early');
     lEvent.Enabled := False; TThread.Sleep(60); lFired.ResetEvent;
     lStart := CronMonotonicNowUs; lEvent.Enabled := True;
     Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'Enabled wake');
-    Assert.IsTrue(lAt-lStart>=30000,'enable never early');
+    Assert.IsTrue(lAt-lStart>30000-cCronUsPerMs,'enable never early');
     lRemoved := lEvent; Assert.IsTrue(lCron.Delete(lEvent));
     TThread.Sleep(90); lStopped := lCount; TThread.Sleep(90);
     Assert.AreEqual(lStopped,lCount,'delete');
@@ -155,7 +168,7 @@ begin
       procedure(aSender: IMaxCronEvent)
       begin
         lAt := CronMonotonicNowUs;
-        if (lPreviousEnd<>0) and (lAt-lPreviousEnd<100000) then TInterlocked.Increment(lBad);
+        if (lPreviousEnd<>0) and (lAt-lPreviousEnd<=100000-cCronUsPerMs) then TInterlocked.Increment(lBad);
         TThread.Sleep(50); lPreviousEnd := CronMonotonicNowUs; TInterlocked.Increment(lCount);
       end,ivFixedDelay);
     lEvent.InvokeMode := imTTask; lEvent.Run; lCron.StartTimerForTests(1000);

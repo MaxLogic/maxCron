@@ -14,9 +14,19 @@ type
     [Test] procedure SerializedRestartOwnsCompletion;
     [Test] procedure RestoreOriginShiftInvariant;
     [Test] procedure CompletionOwnershipInvariant;
+    [TestCase('UTC', '0')]
+    [TestCase('WarsawGap', '1')]
+    [TestCase('WarsawFold', '2')]
+    [TestCase('LordHoweGap', '3')]
+    [TestCase('LordHoweFold', '4')]
+    procedure EligibilityMatchesReference(const aZoneIndex: Integer);
     [Test] procedure FixedRateIntegerModel;
     [Test] procedure ViewsLimitsAndPlanSwitch;
     [Test] procedure ValidityAndIgnoredCronProperties;
+    [TestCase('CatchUpAll', 'False')]
+    [TestCase('FireOnceNow', 'True')]
+    procedure InclusiveValidToBeforeSpringForward(const aFireOnce: Boolean);
+    [Test] procedure FallBackDoesNotMakeExpiredSlotEligible;
     [Test] procedure PersistenceProjection;
     [Test] procedure RestoreOverduePolicies;
     [Test] procedure PlanSwitchEngines;
@@ -41,7 +51,253 @@ implementation
 
 uses
   {$IFDEF MSWINDOWS} Winapi.Windows, {$ENDIF}
-  maxCron.Internal.Platform;
+  maxCron.Internal.Platform, maxCron.Internal.TimeZone, TestZoneFakes;
+
+type
+  TIntervalReferenceZone = record
+    TransitionMs, BeforeMs, AfterMs: Int64;
+  end;
+
+  TIntervalReferencePick = record
+    Indices: array[0..4] of Int64;
+    Count, After: Integer;
+    NextIndex, SkipThroughIndex: Int64;
+  end;
+
+const
+  cReferenceKeep = 0;
+  cReferenceExpire = 1;
+  cReferenceRestart = 2;
+  cReferenceAwait = 3;
+
+function ReferenceIntervalWall(const aZone: TIntervalReferenceZone; const aUtcMs: Int64): Int64;
+begin
+  if aUtcMs < aZone.TransitionMs then
+    Exit(aUtcMs + aZone.BeforeMs);
+  Result := aUtcMs + aZone.AfterMs;
+end;
+
+function ReferenceFirstIntervalUtc(const aZone: TIntervalReferenceZone; const aFromMs: Int64): Int64;
+var
+  lBeforeUtc, lAfterUtc: Int64;
+begin
+  if aFromMs = 0 then
+    Exit(Low(Int64));
+  lBeforeUtc := aFromMs - aZone.BeforeMs;
+  if lBeforeUtc < aZone.TransitionMs then
+    Exit(lBeforeUtc);
+  lAfterUtc := aFromMs - aZone.AfterMs;
+  if lAfterUtc < aZone.TransitionMs then
+    Exit(aZone.TransitionMs);
+  Result := lAfterUtc;
+end;
+
+function ReferenceIntervalPick(const aZone: TIntervalReferenceZone; const aFromMs, aToMs,
+  aAnchorMs, aIntervalMs, aLastDue: Int64; const aMode: TmaxCronIntervalMode;
+  const aPolicy: TmaxCronMisfirePolicy; const aLimit: Integer): TIntervalReferencePick;
+var
+  k, lSlot, lWall: Int64;
+  lSawEligible, lSkipping: Boolean;
+begin
+  Result := Default(TIntervalReferencePick);
+  Result.After := cReferenceKeep;
+  Result.SkipThroughIndex := -1;
+  if (aToMs <> 0) and (aFromMs > aToMs) then
+  begin
+    Result.After := cReferenceExpire;
+    Exit;
+  end;
+
+  k := 0;
+  lSlot := aAnchorMs;
+  lSawEligible := False;
+  lSkipping := False;
+  while True do
+  begin
+    lWall := ReferenceIntervalWall(aZone, lSlot);
+    if (aToMs <> 0) and (lWall > aToMs) then
+    begin
+      if k <= aLastDue then
+        Result.After := cReferenceExpire
+      else
+        Result.NextIndex := k;
+      Exit;
+    end;
+    if (aFromMs = 0) or (lWall >= aFromMs) then
+    begin
+      if (k > aLastDue) or ((aPolicy = mpCatchUpAll) and (Result.Count = aLimit)) then
+      begin
+        Result.NextIndex := k;
+        Exit;
+      end;
+      if not lSawEligible then
+      begin
+        lSawEligible := True;
+        lSkipping := (aPolicy = mpSkip) and (k < aLastDue);
+      end;
+      if aMode = ivFixedDelay then
+      begin
+        if lSkipping then
+          Result.After := cReferenceRestart
+        else begin
+          Result.Indices[0] := k;
+          Result.Count := 1;
+          Result.After := cReferenceAwait;
+        end;
+        Exit;
+      end;
+      case aPolicy of
+        mpSkip:
+          if not lSkipping then
+          begin
+            Result.Indices[0] := k;
+            Result.Count := 1;
+          end;
+        mpFireOnceNow:
+          begin
+            Result.Indices[0] := k;
+            Result.Count := 1;
+          end;
+        mpCatchUpAll:
+          begin
+            Result.Indices[Result.Count] := k;
+            Inc(Result.Count);
+          end;
+      else
+        raise EArgumentException.Create('Reference needs a resolved misfire policy.');
+      end;
+    end;
+    if lSkipping and (k <= aLastDue) then
+      Result.SkipThroughIndex := k;
+    Inc(k);
+    Inc(lSlot, aIntervalMs);
+  end;
+end;
+
+function DrawIntervalReference(var aSeed: UInt64; const aBound: Integer): Integer;
+begin
+  aSeed := (aSeed * 1664525 + 1013904223) and UInt64($FFFFFFFF);
+  Result := Integer((aSeed shr 3) mod UInt64(aBound));
+end;
+
+procedure TTestIntervalEvents.EligibilityMatchesReference(const aZoneIndex: Integer);
+const
+  cSeed = 107109110;
+  cHourMs = 3600000;
+  cMinuteMs = 60000;
+  cPeriods: array[0..7] of Integer = (1, 37, 250, 1000, 420000, 3660000, 5400000, 90000000);
+  {$IFDEF MAXCRON_LONG_TESTS}
+  cCases = 500000;
+  {$ELSE}
+  cCases = 20000;
+  {$ENDIF}
+var
+  lTable: TIntervalReferenceZone;
+  lChange: TZoneChange;
+  lZone: ICronZoneRules;
+  lWant: TIntervalReferencePick;
+  lGot: TArray<Int64>;
+  lIndex, lFamily, lLimit, lAfter, i: Integer;
+  lAnchor, lInterval, lLastDue, lWall, lFromMs, lToMs, lNext, lSkip, lFirst: Int64;
+  lMode: TmaxCronIntervalMode;
+  lPolicy: TmaxCronMisfirePolicy;
+  lSeed: UInt64;
+  lSame: Boolean;
+begin
+  case aZoneIndex of
+    0:
+      begin
+        lTable.TransitionMs := ZoneMs(2026, 6, 12, 1);
+        lTable.BeforeMs := 0;
+        lTable.AfterMs := 0;
+      end;
+    1:
+      begin
+        lTable.TransitionMs := ZoneMs(2026, 3, 29, 1);
+        lTable.BeforeMs := 60 * cMinuteMs;
+        lTable.AfterMs := 120 * cMinuteMs;
+      end;
+    2:
+      begin
+        lTable.TransitionMs := ZoneMs(2026, 10, 25, 1);
+        lTable.BeforeMs := 120 * cMinuteMs;
+        lTable.AfterMs := 60 * cMinuteMs;
+      end;
+    3:
+      begin
+        lTable.TransitionMs := ZoneMs(2026, 10, 3, 15, 30);
+        lTable.BeforeMs := 630 * cMinuteMs;
+        lTable.AfterMs := 660 * cMinuteMs;
+      end;
+  else
+    lTable.TransitionMs := ZoneMs(2026, 4, 4, 15);
+    lTable.BeforeMs := 660 * cMinuteMs;
+    lTable.AfterMs := 630 * cMinuteMs;
+  end;
+  lChange.UtcMs := lTable.TransitionMs;
+  lChange.OffsetMs := lTable.AfterMs;
+  lZone := CreateCronZone('interval eligibility reference',
+    TFakeZoneSource.Create(lTable.BeforeMs, [lChange]));
+  lSeed := cSeed + UInt64(aZoneIndex);
+  for lIndex := 1 to cCases do
+  begin
+    lFamily := DrawIntervalReference(lSeed, 9);
+    // Keep literal slot walking bounded when the bound is tied to a distant
+    // transition or ten days ahead. Other families exercise every interval.
+    if lFamily in [3, 4, 7] then
+      lInterval := cPeriods[4 + DrawIntervalReference(lSeed, 4)]
+    else
+      lInterval := cPeriods[DrawIntervalReference(lSeed, Length(cPeriods))];
+    lAnchor := lTable.TransitionMs + DrawIntervalReference(lSeed, 6 * cHourMs + 1) - 3 * cHourMs;
+    lLastDue := DrawIntervalReference(lSeed, 5001);
+    lWall := ReferenceIntervalWall(lTable,
+      lAnchor + Int64(DrawIntervalReference(lSeed, Integer(lLastDue) + 2)) * lInterval);
+    lFromMs := 0;
+    lToMs := 0;
+    case lFamily of
+      1: lFromMs := lWall + DrawIntervalReference(lSeed, 3) - 1;
+      2: lToMs := lWall + DrawIntervalReference(lSeed, 3) - 1;
+      3: lFromMs := lTable.TransitionMs + (lTable.BeforeMs + lTable.AfterMs) div 2;
+      4:
+        if DrawIntervalReference(lSeed, 2) = 0 then
+          lFromMs := ReferenceIntervalWall(lTable, lTable.TransitionMs - 15 * cMinuteMs)
+        else
+          lFromMs := ReferenceIntervalWall(lTable, lTable.TransitionMs + 15 * cMinuteMs);
+      5: begin lFromMs := lWall; lToMs := lWall; end;
+      6: begin lFromMs := lWall + 1; lToMs := lWall; end;
+      7: lFromMs := ReferenceIntervalWall(lTable, lAnchor) + Int64(240) * cHourMs;
+      8:
+        begin
+          lFromMs := lWall - lInterval;
+          lToMs := lWall + lInterval;
+        end;
+    end;
+    lMode := TmaxCronIntervalMode(DrawIntervalReference(lSeed, 2));
+    lPolicy := TmaxCronMisfirePolicy(Ord(mpSkip) + DrawIntervalReference(lSeed, 3));
+    lLimit := 1 + DrawIntervalReference(lSeed, 5);
+    lWant := ReferenceIntervalPick(lTable, lFromMs, lToMs, lAnchor, lInterval, lLastDue,
+      lMode, lPolicy, lLimit);
+    lGot := MaxCronIntervalSelectForTests(lZone, lFromMs, lToMs, lAnchor, lInterval,
+      lLastDue, lMode, lPolicy, lLimit, lAfter, lNext, lSkip);
+    lFirst := MaxCronIntervalFirstUtcMsForTests(lZone, lFromMs);
+    lSame := (lWant.Count = Length(lGot)) and (lWant.After = lAfter) and
+      (lWant.NextIndex = lNext) and (lWant.SkipThroughIndex = lSkip) and
+      (ReferenceFirstIntervalUtc(lTable, lFromMs) = lFirst);
+    if lSame then
+      for i := 0 to High(lGot) do
+        if lWant.Indices[i] <> lGot[i] then
+        begin
+          lSame := False;
+          Break;
+        end;
+    if not lSame then
+      Assert.Fail(Format('seed=%d zone=%d case=%d family=%d anchor=%d period=%d due=%d from=%d to=%d ' +
+        'mode=%d policy=%d limit=%d expected/actual count=%d/%d after=%d/%d next=%d/%d skip=%d/%d first=%d/%d',
+        [cSeed, aZoneIndex, lIndex, lFamily, lAnchor, lInterval, lLastDue, lFromMs, lToMs,
+         Ord(lMode), Ord(lPolicy), lLimit, lWant.Count, Length(lGot), lWant.After, lAfter,
+         lWant.NextIndex, lNext, lWant.SkipThroughIndex, lSkip, ReferenceFirstIntervalUtc(lTable, lFromMs), lFirst]));
+  end;
+end;
 
 function TestTickCount64: UInt64;
 begin
@@ -55,6 +311,116 @@ procedure TIntervalMemoryStore.Save(const aEvents: TArray<TMaxCronPersistedEvent
 begin fStates := Copy(aEvents); end;
 function TIntervalMemoryStore.TryLoad(out aEvents: TArray<TMaxCronPersistedEvent>): Boolean;
 begin aEvents := Copy(fStates); Result := True; end;
+procedure TTestIntervalEvents.InclusiveValidToBeforeSpringForward(const aFireOnce: Boolean);
+const
+  cSecondUs = Int64(1000000);
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lZone: ICronZoneRules;
+  lUtcUs, lMonoUs, lExpectedUtcUs, lExpectedWallUs, lActualUtcUs: Int64;
+  lCount: Integer;
+begin
+  lZone := CreateCronZone('Warsaw spring-forward', FakeZoneSource(0));
+  lUtcUs := (ZoneMs(2026, 3, 29, 0, 59) + 58000) * 1000;
+  lExpectedUtcUs := lUtcUs + cSecondUs;
+  lExpectedWallUs := lZone.UtcToLocalMs(lExpectedUtcUs div 1000) * 1000;
+  lMonoUs := 10 * cSecondUs;
+  lCount := 0;
+  lActualUtcUs := 0;
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(lZone));
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  SetMaxCronWallClockHook(function: Int64 begin Result := lZone.UtcToLocalMs(lUtcUs div 1000) * 1000; end);
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lCron.DefaultMisfireCatchUpLimit := 4;
+      lEvent := lCron.AddInterval('spring-forward boundary', 1000);
+      if aFireOnce then
+        lEvent.MisfirePolicy := mpFireOnceNow;
+      lEvent.ValidTo := CronInstantUsToDateTime(lExpectedWallUs);
+      lEvent.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        var
+          lMonoDueUs: Int64;
+        begin
+          Inc(lCount);
+          Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lActualUtcUs, lMonoDueUs));
+        end;
+      lEvent.Run;
+
+      Inc(lUtcUs, 2 * cSecondUs);
+      Inc(lMonoUs, 2 * cSecondUs);
+      Assert.AreEqual(Int64(3601) * cSecondUs,
+        lZone.UtcToLocalMs(lUtcUs div 1000) * 1000 - lExpectedWallUs, 'wake must cross the spring gap');
+      lCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(1, lCount, 'the last eligible slot was due before the gap');
+      Assert.AreEqual(lExpectedUtcUs, lActualUtcUs, 'the callback should carry the pre-gap instant');
+      Assert.AreEqual(lExpectedWallUs, CronDateTimeToInstantUs(lEvent.LastExecution));
+    finally
+      lEvent := nil;
+      lCron.Free;
+    end;
+  finally
+    SetMaxCronWallClockHook(nil);
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+    SetCronSystemTimeZoneForTests(nil);
+  end;
+end;
+
+procedure TTestIntervalEvents.FallBackDoesNotMakeExpiredSlotEligible;
+const
+  cSecondUs = Int64(1000000);
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lZone: ICronZoneRules;
+  lUtcUs, lMonoUs, lValidToUs: Int64;
+  lCount: Integer;
+begin
+  lZone := CreateCronZone('Warsaw fall-back', FakeZoneSource(0));
+  lUtcUs := (ZoneMs(2026, 10, 25, 0, 59) + 58500) * 1000;
+  lValidToUs := lZone.UtcToLocalMs(lUtcUs div 1000) * 1000 + 750000;
+  lMonoUs := 10 * cSecondUs;
+  lCount := 0;
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(lZone));
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  SetMaxCronWallClockHook(function: Int64 begin Result := lZone.UtcToLocalMs(lUtcUs div 1000) * 1000; end);
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lEvent := lCron.AddInterval('fall-back expired slot', 1000);
+      lEvent.ValidTo := CronInstantUsToDateTime(lValidToUs);
+      lEvent.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          Inc(lCount);
+        end;
+      lEvent.Run;
+      Assert.IsTrue(lEvent.Enabled, 'the interval starts before ValidTo');
+
+      Inc(lUtcUs, 1750000);
+      Inc(lMonoUs, 1750000);
+      Assert.IsTrue(lZone.UtcToLocalMs(lUtcUs div 1000) * 1000 < lValidToUs,
+        'the repeated hour makes the wake look earlier than ValidTo');
+      lCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(0, lCount, 'the only due slot was after ValidTo in the first hour');
+      Assert.IsFalse(lEvent.Enabled);
+    finally
+      lEvent := nil;
+      lCron.Free;
+    end;
+  finally
+    SetMaxCronWallClockHook(nil);
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+    SetCronSystemTimeZoneForTests(nil);
+  end;
+end;
+
 procedure TTestIntervalEvents.FixedRateIntegerModel;
 const
   cOffsets: array[0..14] of Int64 = (-1,0,1,499,500,999,1000,99999,100000,100001,
@@ -907,6 +1273,9 @@ begin
     Assert.AreEqual(0,lBadAwaiting,lContext+' B entered with deadline');
     lDeadlineUs := TInterlocked.Read(lOwningEndUs)+lIntervalUs;
     if aOverlap=omSkipIfRunning then lDeadlineUs := lOrigin+3*lIntervalUs;
+    // Both clock origins are whole milliseconds. Floor the owning completion's
+    // UTC phase before probing the two adjacent monotonic instants.
+    lDeadlineUs := (lDeadlineUs div cCronUsPerMs) * cCronUsPerMs;
     lExpectedNext := CronDateTimeToMs(lEvent.NextSchedule);
     Assert.IsTrue(lExpectedNext<>0,lContext+' missing rearm');
     Assert.AreEqual<Int64>((cWall+lDeadlineUs-lOrigin) div 1000,lExpectedNext,

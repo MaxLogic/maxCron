@@ -10,7 +10,7 @@ uses
   System.Classes, System.DateUtils, System.Generics.Collections, System.SyncObjs, System.SysUtils,
   {$ENDIF}
   DUnitX.TestFramework,
-  maxCron, maxCron.Internal.TimeZone, TestZoneFakes, TestEnvironment;
+  maxCron, maxCron.Internal.TimeZone, maxCron.Plan, TestZoneFakes, TestEnvironment;
 
 type
   TRestartStore = class(TInterfacedObject, IMaxCronScheduleStore)
@@ -23,6 +23,36 @@ type
     function TryLoad(out aEvents: TArray<TMaxCronPersistedEvent>): Boolean;
   end;
 
+  TIntervalReferenceZone = record
+    TransitionMs, BeforeMs, AfterMs: Int64;
+  end;
+
+  TIntervalReferenceState = record
+    DeadlineMs, WakeMs, ThroughMs: Int64;
+    Enabled: Boolean;
+  end;
+
+  TIntervalReferenceCase = record
+    Zone: TIntervalReferenceZone;
+    StartMs, FromMs, ToMs: Int64;
+    FromDate, ToDate: TDateTime;
+    PeriodMs, PhaseUs, Limit: Integer;
+    Mode: TmaxCronIntervalMode;
+    Policy: TmaxCronMisfirePolicy;
+    ExplicitCatchUp: Boolean;
+    Passes: TArray<Int64>;
+  end;
+
+  TIntervalSavedPosition = record
+    State: TArray<TMaxCronPersistedEvent>;
+    UtcUs: Int64;
+    FirstUnsettled: Integer;
+  end;
+
+  TIntervalEditWait = (iewInline, iewMain, iewSerial, iewCoalesce, iewPermit, iewWorker);
+  TIntervalCheckpointKind = (ickBefore, ickInFlight, ickSettled, ickLegacy);
+  TIntervalBatchEdit = (ibeNone, ibeDisable, ibeValidTo, ibeValidFrom, ibeInterval, ibeCron, ibeStop, ibeDelete, ibeEnable, ibeReenable, ibeSamePlan, ibeRun, ibeInsideReset, ibeWiden);
+
   [TestFixture]
   TTestRestartCatchUp = class
   private
@@ -34,6 +64,26 @@ type
     procedure Finish;
     function Saved: TMaxCronPersistedEvent;
     procedure Advance(const aDelta: Int64);
+    procedure SetIntervalScenarioClock(const aCase: TIntervalReferenceCase; const aMs: Int64);
+    procedure CheckSubMsCheckpoint(const aPhaseUs, aWakeOffsetUs: Integer;
+      const aMode: TmaxCronIntervalMode; const aPolicy: TmaxCronMisfirePolicy; const aAfterPass: Boolean);
+    procedure CheckRestoreJitter(const aSkew, aOffset: Integer; const aPosition: TIntervalCheckpointKind;
+      const aMode: TmaxCronIntervalMode; const aPolicy: TmaxCronMisfirePolicy);
+    procedure CheckProjectedValidityMillisecond(const aStepUs: Integer);
+    function CaptureSteppedPosition(const aCron: TmaxCron; const aStore: IMaxCronScheduleStore;
+      const aFirstUnsettled: Integer): TIntervalSavedPosition;
+    procedure CheckIntervalBatchEdit(const aSize, aPosition: Integer; const aEdit: TIntervalBatchEdit;
+      const aMode: TmaxCronIntervalMode; const aPolicy: TmaxCronMisfirePolicy; const aWait: TIntervalEditWait = iewInline;
+      const aExpires: Boolean = True);
+    procedure CheckRevocationCase(const aEdit: TIntervalBatchEdit; const aMode: TmaxCronIntervalMode;
+      const aPolicy: TmaxCronMisfirePolicy; const aLimit: Integer; const aExpires: Boolean;
+      const aExample: Integer = 0);
+    procedure CheckReplayCollision(const aEngine: string; const aOffsetChange: Boolean);
+    procedure CheckReservedWake(const aRefund: Boolean);
+    procedure CheckStartedRevocation;
+    procedure RunRevocationExamples(const aEngine: string; const aExample: Integer);
+    procedure CheckSerializedFollower(const aEngine: string; const aRateLimited: Boolean);
+    procedure CheckIntervalCheckpointCase(const aCase: TIntervalReferenceCase; const aContext: string);
     procedure PlainRestore(const aEngine: string);
     procedure CoherentSaveClockProperty(const aEngine: string);
     procedure SaveWideClockProperty(const aEngine: string);
@@ -74,6 +124,77 @@ type
     [TestCase('heap', 'heap')]
     [TestCase('shadow', 'shadow')]
     procedure PositiveIntervalOutcomes(const aEngine: string);
+    [TestCase('FoldLower_scan', 'scan,1')]
+    [TestCase('FoldLower_heap', 'heap,1')]
+    [TestCase('FoldLower_shadow', 'shadow,1')]
+    [TestCase('FoldExpiry_scan', 'scan,2')]
+    [TestCase('FoldExpiry_heap', 'heap,2')]
+    [TestCase('FoldExpiry_shadow', 'shadow,2')]
+    [TestCase('FoldCheckpoints_scan', 'scan,3')]
+    [TestCase('FoldCheckpoints_heap', 'heap,3')]
+    [TestCase('FoldCheckpoints_shadow', 'shadow,3')]
+    [TestCase('GapFireOnce_scan', 'scan,4')]
+    [TestCase('GapFireOnce_heap', 'heap,4')]
+    [TestCase('GapFireOnce_shadow', 'shadow,4')]
+    [TestCase('GapCatchUp_scan', 'scan,5')]
+    [TestCase('GapCatchUp_heap', 'heap,5')]
+    [TestCase('GapCatchUp_shadow', 'shadow,5')]
+    [TestCase('FoldLowerFireOnce_scan', 'scan,6')]
+    [TestCase('FoldLowerFireOnce_heap', 'heap,6')]
+    [TestCase('FoldLowerFireOnce_shadow', 'shadow,6')]
+    procedure IntervalHistorical(const aEngine: string; const aExample: Integer);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure ReviewEnabledFollower(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure RejectedRateFollower(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure ReservedCapacityParksWake(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure ReviewResetCheckpoint(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure ActiveResetInsideStart(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure ExpiredWidenedValidity(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure ReplayCollision(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure OffsetPhaseCollision(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure ReviewExpiredPlanRestore(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure ReviewResetExecutionLimit(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure IntervalRevocationPositions(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure IntervalExpiryDisable(const aEngine: string);
+    [TestCase('scan', 'scan')]
+    [TestCase('heap', 'heap')]
+    [TestCase('shadow', 'shadow')]
+    procedure IntervalCheckpointPositions(const aEngine: string);
     [TestCase('scan', 'scan')]
     [TestCase('heap', 'heap')]
     [TestCase('shadow', 'shadow')]
@@ -1481,6 +1602,2049 @@ begin
   end;
 end;
 
+function CaptureIntervalPosition(const aCron: TmaxCron; const aStore: IMaxCronScheduleStore;
+  const aUtcUs: Int64; const aFirstUnsettled: Integer): TIntervalSavedPosition;
+begin
+  Result.UtcUs := aUtcUs;
+  Result.FirstUnsettled := aFirstUnsettled;
+  Assert.AreEqual(1, aCron.SaveScheduleState, 'interval snapshot size');
+  Assert.IsTrue(aStore.TryLoad(Result.State), 'interval snapshot read');
+  Assert.AreEqual<NativeInt>(1, Length(Result.State), 'interval snapshot state');
+end;
+
+procedure CollectIntervalIdentity(var aSlots: TArray<Int64>);
+var
+  lUtcUs, lMonoUs: Int64;
+begin
+  Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs), 'interval callback identity');
+  aSlots := aSlots + [lUtcUs div cCronUsPerMs];
+end;
+
+procedure AssertIntervalSlots(const aExpected, aActual: TArray<Int64>; const aContext: string;
+  const aStart: Integer = 0);
+var
+  i: Integer;
+begin
+  Assert.AreEqual<NativeInt>(Length(aExpected) - aStart, Length(aActual), aContext + ' count');
+  for i := 0 to High(aActual) do
+    Assert.AreEqual<Int64>(aExpected[aStart + i], aActual[i], aContext + ' slot ' + IntToStr(i));
+end;
+
+procedure TTestRestartCatchUp.IntervalHistorical(const aEngine: string; const aExample: Integer);
+const
+  cSecond = 1000;
+  cMinute = 60000;
+  cHour = 3600000;
+var
+  lEnvironment: TTestEnvSnapshot;
+  lZone: ICronZoneRules;
+  lLive, lRestored: TmaxCron;
+  lLiveEvent, lRestoredEvent: IMaxCronEvent;
+  lStore, lReplayStore: IMaxCronScheduleStore;
+  lPositions: TArray<TIntervalSavedPosition>;
+  lPosition, lFinal: TIntervalSavedPosition;
+  lExpected, lActual, lReplay: TArray<Int64>;
+  lTransition, lStart, lWake, lFromMs, lToMs, lExpectedCheckpoint: Int64;
+  lPolicy: TmaxCronMisfirePolicy;
+  lIntervalMs, i: Integer;
+  lContext: string;
+begin
+  lEnvironment := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  lLive := nil;
+  lRestored := nil;
+  try
+    SetTestEnvironmentVariable('MAXCRON_ENGINE', aEngine);
+    lZone := CreateCronZone('Warsaw historical interval validity', FakeZoneSource(0));
+    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(lZone));
+    SetMaxCronUtcClockHook(function: Int64 begin Result := fNow; end);
+    SetMaxCronMonotonicClockHook(function: Int64 begin Result := fMono; end);
+    SetMaxCronWallClockHook(
+      function: Int64
+      begin
+        Result := lZone.UtcToLocalMs(fNow div cCronUsPerMs) * cCronUsPerMs;
+      end);
+    lContext := Format('historical interval case=%d engine=%s', [aExample, aEngine]);
+    lTransition := ZoneMs(2026, 10, 25, 1);
+    lIntervalMs := cSecond;
+    lPolicy := mpCatchUpAll;
+    lFromMs := 0;
+    case aExample of
+      1, 6:
+        begin
+          lStart := lTransition - 3 * cSecond;
+          lWake := lTransition + 2 * cSecond;
+          lFromMs := lTransition + 2 * cHour - 2 * cSecond;
+          lToMs := lTransition + 2 * cHour - 500;
+          lExpected := [lTransition - 2 * cSecond, lTransition - cSecond];
+          if aExample = 6 then
+          begin
+            lPolicy := mpFireOnceNow;
+            lExpected := [lTransition - cSecond];
+          end;
+        end;
+      2:
+        begin
+          lPolicy := mpFireOnceNow;
+          lStart := lTransition - 3500;
+          lWake := lTransition + 500;
+          lToMs := lTransition + 2 * cHour - cSecond;
+          lExpected := [lTransition - 1500];
+        end;
+      3:
+        begin
+          lIntervalMs := 7 * cMinute;
+          lStart := lTransition - 17 * cMinute;
+          lWake := lTransition + 53 * cMinute;
+          lFromMs := lTransition + cHour + 39 * cMinute + 30 * cSecond;
+          lToMs := lTransition + cHour + 62 * cMinute;
+          lExpected := [lTransition - 10 * cMinute, lTransition - 3 * cMinute,
+            lTransition + 46 * cMinute, lTransition + 53 * cMinute];
+        end;
+    else
+      lTransition := ZoneMs(2026, 3, 29, 1);
+      lStart := lTransition - 2 * cSecond;
+      lWake := lTransition + 2 * cSecond;
+      lFromMs := lTransition + cHour + 2 * cSecond;
+      lToMs := lTransition + 2 * cHour + 2 * cSecond;
+      if aExample = 4 then
+      begin
+        lPolicy := mpFireOnceNow;
+        lExpected := [lWake];
+      end else begin
+        lExpected := [lTransition, lTransition + cSecond, lWake];
+      end;
+    end;
+
+    fNow := lStart * cCronUsPerMs;
+    fMono := 100000000;
+    lStore := TRestartStore.Create;
+    lLive := TmaxCron.Create(ctPortable);
+    lLive.ScheduleStore := lStore;
+    lLive.DefaultMisfirePolicy := lPolicy;
+    lLive.DefaultMisfireCatchUpLimit := 10;
+    lLiveEvent := lLive.AddInterval('historical interval', lIntervalMs);
+    lLiveEvent.InvokeMode := imMainThread;
+    lLiveEvent.ValidFrom := CronMsToDateTime(lFromMs);
+    lLiveEvent.ValidTo := CronMsToDateTime(lToMs);
+    lLiveEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        if aExample = 3 then
+          lPositions := lPositions + [CaptureIntervalPosition(lLive, lStore, fNow, Length(lActual))];
+        CollectIntervalIdentity(lActual);
+      end;
+    lLiveEvent.Run;
+    if aExample in [4, 5] then
+      lPositions := [CaptureIntervalPosition(lLive, lStore, fNow, 0)];
+    Inc(fMono, (lWake - lStart) * cCronUsPerMs);
+    fNow := lWake * cCronUsPerMs;
+    lLive.TickAtUtcUs(fNow);
+    AssertIntervalSlots(lExpected, lActual, lContext + ' live');
+    lFinal := CaptureIntervalPosition(lLive, lStore, fNow, Length(lActual));
+    Assert.AreEqual<Int64>(lExpected[High(lExpected)],
+      CronDateTimeToMs(lFinal.State[0].CompletedThrough), lContext + ' live checkpoint');
+    if aExample in [2, 3] then
+      lPositions := lPositions + [lFinal];
+
+    for i := 0 to High(lPositions) do
+    begin
+      lPosition := lPositions[i];
+      lExpectedCheckpoint := lStart;
+      if lPosition.FirstUnsettled > 0 then
+        lExpectedCheckpoint := lExpected[lPosition.FirstUnsettled - 1];
+      Assert.AreEqual<Int64>(lExpectedCheckpoint, CronDateTimeToMs(lPosition.State[0].CompletedThrough),
+        lContext + ' saved position ' + IntToStr(i));
+      lReplayStore := TRestartStore.Create;
+      lReplayStore.Save(lPosition.State);
+      lRestored := TmaxCron.Create(ctPortable);
+      lRestored.ScheduleStore := lReplayStore;
+      lRestored.DefaultMisfirePolicy := lPolicy;
+      lRestored.DefaultMisfireCatchUpLimit := 10;
+      lReplay := nil;
+      Assert.AreEqual(1, lRestored.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aSaved: TMaxCronPersistedEvent)
+        begin
+          lRestoredEvent := aEvent;
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              CollectIntervalIdentity(lReplay);
+            end;
+        end), lContext + ' restore');
+      lRestored.TickAtUtcUs(fNow);
+      if aExample = 2 then
+      begin
+        Inc(fMono, lIntervalMs * cCronUsPerMs);
+        Inc(fNow, lIntervalMs * cCronUsPerMs);
+        lLive.TickAtUtcUs(fNow);
+        lRestored.TickAtUtcUs(fNow);
+        Assert.IsFalse(lLiveEvent.Enabled, lContext + ' live expiry');
+        Assert.IsFalse(lRestoredEvent.Enabled, lContext + ' restored expiry');
+        AssertIntervalSlots(lExpected, lActual, lContext + ' live after expiry');
+      end else
+        lRestored.TickAtUtcUs(fNow);
+      AssertIntervalSlots(lExpected, lReplay, lContext + ' replay position ' + IntToStr(i),
+        lPosition.FirstUnsettled);
+      lFinal := CaptureIntervalPosition(lRestored, lReplayStore, fNow, 0);
+      Assert.AreEqual<Int64>(lExpected[High(lExpected)],
+        CronDateTimeToMs(lFinal.State[0].CompletedThrough), lContext + ' replay checkpoint position ' + IntToStr(i));
+      lRestoredEvent := nil;
+      FreeAndNil(lRestored);
+    end;
+  finally
+    lRestoredEvent := nil;
+    lLiveEvent := nil;
+    lRestored.Free;
+    lLive.Free;
+    SetMaxCronWallClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+    SetMaxCronUtcClockHook(nil);
+    SetCronSystemTimeZoneForTests(nil);
+    RestoreTestEnvironmentVariable(lEnvironment);
+  end;
+end;
+
+function IntervalReferenceWall(const aZone: TIntervalReferenceZone; const aUtcMs: Int64): Int64;
+begin
+  if aUtcMs < aZone.TransitionMs then
+    Exit(aUtcMs + aZone.BeforeMs);
+  Result := aUtcMs + aZone.AfterMs;
+end;
+
+function IntervalReferenceFirstUtc(const aZone: TIntervalReferenceZone; const aFromMs: Int64): Int64;
+begin
+  if aFromMs = 0 then Exit(Low(Int64));
+  Result := aFromMs - aZone.BeforeMs;
+  if Result < aZone.TransitionMs then Exit;
+  Result := aFromMs - aZone.AfterMs;
+  if Result < aZone.TransitionMs then
+    Result := aZone.TransitionMs;
+end;
+
+function IntervalReferenceSaved(const aState: TIntervalReferenceState; const aPeriodMs: Int64): Int64;
+begin
+  Result := aState.ThroughMs;
+  if aState.Enabled and (aState.DeadlineMs - aPeriodMs < Result) then
+    Result := aState.DeadlineMs - aPeriodMs;
+end;
+
+function IntervalReferencePass(var aState: TIntervalReferenceState; const aCase: TIntervalReferenceCase;
+  const aNow: Int64; const aLimit: Integer): TArray<Int64>;
+var
+  lSlot, lWall, lThrough: Int64;
+  lSawEligible, lSkip: Boolean;
+begin
+  Result := nil;
+  if not aState.Enabled or (aNow < aState.WakeMs) then Exit;
+  lSlot := aState.DeadlineMs;
+  lThrough := aState.ThroughMs;
+  lSawEligible := False;
+  lSkip := False;
+  while True do
+  begin
+    lWall := IntervalReferenceWall(aCase.Zone, lSlot);
+    if (aCase.ToMs <> 0) and ((lWall > aCase.ToMs) or (aCase.FromMs > aCase.ToMs)) then
+    begin
+      if lSlot <= aNow then aState.Enabled := False;
+      Break;
+    end;
+    if (aCase.FromMs = 0) or (lWall >= aCase.FromMs) then
+    begin
+      if (lSlot > aNow) or ((aCase.Policy = mpCatchUpAll) and (Length(Result) = aLimit)) then Break;
+      if not lSawEligible then
+      begin
+        lSawEligible := True;
+        lSkip := (aCase.Policy = mpSkip) and (aNow - lSlot >= aCase.PeriodMs);
+      end;
+      if aCase.Mode = ivFixedDelay then
+      begin
+        if not lSkip then Result := [lSlot];
+        lThrough := aNow;
+        lSlot := aNow + aCase.PeriodMs;
+        Break;
+      end;
+      if not lSkip then
+      begin
+        if aCase.Policy = mpFireOnceNow then
+          Result := [lSlot]
+        else
+          Result := Result + [lSlot];
+        lThrough := lSlot;
+      end;
+    end;
+    // Suppression includes due indices below ValidFrom, up through M.
+    if lSkip and (lSlot <= aNow) then lThrough := lSlot;
+    Inc(lSlot, aCase.PeriodMs);
+  end;
+  aState.DeadlineMs := lSlot;
+  aState.WakeMs := lSlot;
+  if aState.Enabled and (lSlot <= aNow) then
+    aState.WakeMs := aNow + aCase.PeriodMs;
+  if lThrough > aState.ThroughMs then
+    aState.ThroughMs := lThrough;
+end;
+
+function IntervalReferenceZone(const aIndex: Integer): TIntervalReferenceZone;
+const
+  cMinute = 60000;
+begin
+  case aIndex of
+    0: Result.TransitionMs := ZoneMs(2026, 6, 12, 1);
+    1: Result.TransitionMs := ZoneMs(2026, 3, 29, 1);
+    2: Result.TransitionMs := ZoneMs(2026, 10, 25, 1);
+    3: Result.TransitionMs := ZoneMs(2026, 10, 3, 15, 30);
+  else
+    Result.TransitionMs := ZoneMs(2026, 4, 4, 15);
+  end;
+  case aIndex of
+    0: begin Result.BeforeMs := 0; Result.AfterMs := 0; end;
+    1: begin Result.BeforeMs := 60 * cMinute; Result.AfterMs := 120 * cMinute; end;
+    2: begin Result.BeforeMs := 120 * cMinute; Result.AfterMs := 60 * cMinute; end;
+    3: begin Result.BeforeMs := 630 * cMinute; Result.AfterMs := 660 * cMinute; end;
+  else
+    Result.BeforeMs := 660 * cMinute;
+    Result.AfterMs := 630 * cMinute;
+  end;
+end;
+
+function DrawIntervalScenario(var aSeed: UInt64; const aBound: Integer): Integer;
+begin
+  aSeed := (aSeed * 1664525 + 1013904223) and UInt64($FFFFFFFF);
+  Result := Integer((aSeed shr 3) mod UInt64(aBound));
+end;
+
+procedure MakeIntervalBound(var aBoundMs: Int64; out aBoundDate: TDateTime; const aFraction: Integer);
+const
+  cDayMs = 86400000;
+  cTieUnit = 84375;
+var
+  lOdd: Int64;
+begin
+  if aBoundMs = 0 then
+  begin
+    aBoundDate := 0;
+    Exit;
+  end;
+  if aFraction = 2 then
+  begin
+    // Odd multiples of 1/2048 day are exact half-millisecond ties in TDateTime.
+    lOdd := (aBoundMs * 2 div cTieUnit) or 1;
+    aBoundDate := lOdd / 2048;
+    aBoundMs := lOdd * cTieUnit div 2;
+    if Odd(aBoundMs) then Inc(aBoundMs);
+  end else begin
+    aBoundDate := CronMsToDateTime(aBoundMs) + aFraction / (4 * cDayMs);
+    if aFraction = 3 then Inc(aBoundMs);
+  end;
+end;
+
+function GeneratedIntervalCase(var aSeed: UInt64; const aZone, aMode, aPolicy, aPeriod,
+  aBounds, aWake, aPhase: Integer): TIntervalReferenceCase;
+const
+  cHour = 3600000;
+  cPeriods: array[0..3] of Integer = (37, 250, 1000, 420000);
+var
+  lTransition, lWall, lPass: Int64;
+  lCount, i, lFromFraction, lToFraction: Integer;
+begin
+  Result := Default(TIntervalReferenceCase);
+  Result.Zone := IntervalReferenceZone(aZone);
+  lTransition := Result.Zone.TransitionMs;
+  Result.Mode := TmaxCronIntervalMode(aMode);
+  Result.Policy := TmaxCronMisfirePolicy(Ord(mpSkip) + aPolicy);
+  Result.Limit := 1 + DrawIntervalScenario(aSeed, 5);
+  if aPolicy = 3 then
+  begin
+    Result.ExplicitCatchUp := True;
+    Result.Policy := mpCatchUpAll;
+    Result.Limit := 1;
+  end;
+  Result.PeriodMs := cPeriods[aPeriod];
+  Result.PhaseUs := aPhase * 437;
+  Result.StartMs := lTransition - 2 * cHour + DrawIntervalScenario(aSeed, 4 * cHour + 1);
+  if aBounds in [3, 4, 9] then
+    Result.StartMs := lTransition - 2 * Result.PeriodMs - DrawIntervalScenario(aSeed, Result.PeriodMs);
+  lWall := IntervalReferenceWall(Result.Zone, Result.StartMs + Result.PeriodMs);
+  lFromFraction := 0;
+  lToFraction := 0;
+  case aBounds of
+    1: Result.FromMs := lWall + DrawIntervalScenario(aSeed, 3) - 1;
+    2: Result.ToMs := lWall + DrawIntervalScenario(aSeed, 3) - 1;
+    3: Result.FromMs := lTransition + (Result.Zone.BeforeMs + Result.Zone.AfterMs) div 2;
+    4: Result.FromMs := IntervalReferenceWall(Result.Zone,
+         lTransition + (2 * DrawIntervalScenario(aSeed, 2) - 1) * 900000);
+    5: begin Result.FromMs := lWall; Result.ToMs := lWall; end;
+    6: begin Result.FromMs := lWall + 1; Result.ToMs := lWall; end;
+    7: Result.FromMs := lWall + 240 * Int64(cHour);
+    8: begin Result.FromMs := lWall - 1; Result.ToMs := lWall + 2 * Result.PeriodMs - 1;
+         lFromFraction := 1; lToFraction := 3; end;
+    9: begin Result.FromMs := lTransition + (Result.Zone.BeforeMs + Result.Zone.AfterMs) div 2;
+         lToFraction := 2; Result.ToMs := Result.FromMs + 4 * Result.PeriodMs; end;
+    10: Result.FromMs := lWall + Result.PeriodMs + 1;
+    11: begin Result.FromMs := lWall - 1; Result.ToMs := lWall;
+          lFromFraction := 3; lToFraction := 1; end;
+  end;
+  MakeIntervalBound(Result.FromMs, Result.FromDate, lFromFraction);
+  MakeIntervalBound(Result.ToMs, Result.ToDate, lToFraction);
+
+  lPass := Result.StartMs + Result.PeriodMs;
+  case aWake of
+    1: Dec(lPass);
+    2: Inc(lPass, Result.PeriodMs div 2);
+    3: Inc(lPass, (3 + DrawIntervalScenario(aSeed, 6)) * Result.PeriodMs);
+  end;
+  lCount := 1 + DrawIntervalScenario(aSeed, 4);
+  SetLength(Result.Passes, lCount);
+  for i := 0 to lCount - 1 do
+  begin
+    Result.Passes[i] := lPass;
+    Inc(lPass, 1 + DrawIntervalScenario(aSeed, 3 * Result.PeriodMs));
+  end;
+end;
+
+function LiteralIntervalCase(const aExample: Integer): TIntervalReferenceCase;
+const
+  cHour = 3600000;
+  cMinute = 60000;
+var
+  lTransition: Int64;
+begin
+  Result := Default(TIntervalReferenceCase);
+  Result.Policy := mpCatchUpAll;
+  Result.PeriodMs := 1000;
+  Result.Limit := 2;
+  case aExample of
+    0:
+      begin
+        Result.Zone := IntervalReferenceZone(1);
+        lTransition := Result.Zone.TransitionMs;
+        Result.StartMs := lTransition - 2300;
+        Result.FromMs := lTransition + cHour + 2000;
+        Result.ToMs := lTransition + 2 * cHour + 3000;
+        Result.Passes := [lTransition, lTransition + 2000];
+      end;
+    1:
+      begin
+        Result.Zone := IntervalReferenceZone(0);
+        lTransition := Result.Zone.TransitionMs;
+        Result.StartMs := lTransition;
+        Result.PhaseUs := 437;
+        Result.ToMs := lTransition + 1000;
+        Result.Passes := [lTransition + 1000];
+      end;
+    2, 3:
+      begin
+        Result.Zone := IntervalReferenceZone(2);
+        lTransition := Result.Zone.TransitionMs;
+        Result.StartMs := lTransition - 3000;
+        Result.FromMs := lTransition + 2 * cHour - 2025;
+        if aExample = 2 then
+          Result.Passes := [lTransition + 5000, lTransition + cHour]
+        else begin
+          Result.Mode := ivFixedDelay;
+          Result.Passes := [lTransition - 1000, lTransition + 2000,
+            lTransition + cHour - 2010, lTransition + cHour];
+        end;
+      end;
+    4:
+      begin
+        Result.Zone := IntervalReferenceZone(2);
+        lTransition := Result.Zone.TransitionMs;
+        Result.PeriodMs := 7 * cMinute;
+        Result.StartMs := lTransition - 17 * cMinute;
+        Result.FromMs := lTransition + cHour + 39 * cMinute + 30000;
+        Result.Limit := 5;
+        Result.Passes := [lTransition + 53 * cMinute];
+      end;
+  else
+    Result.Zone := IntervalReferenceZone(0);
+    lTransition := Result.Zone.TransitionMs;
+    Result.StartMs := lTransition;
+    Result.Limit := 1;
+    Result.ExplicitCatchUp := True;
+    Result.Passes := [lTransition + 5000, lTransition + 6000, lTransition + 7000];
+  end;
+  MakeIntervalBound(Result.FromMs, Result.FromDate, 0);
+  MakeIntervalBound(Result.ToMs, Result.ToDate, 0);
+end;
+
+procedure SetDrainIntervalLimit(const aCron: TmaxCron; const aEvent: IMaxCronEvent;
+  const aCase: TIntervalReferenceCase);
+begin
+  if (aCase.Policy <> mpCatchUpAll) or (aCase.Mode <> ivFixedRate) then Exit;
+  aCron.DefaultMisfirePolicy := mpCatchUpAll;
+  aCron.DefaultMisfireCatchUpLimit := 100000;
+  if aCase.ExplicitCatchUp then aEvent.MisfirePolicy := mpDefault;
+end;
+
+procedure CheckIntervalSavedThrough(const aPosition: TIntervalSavedPosition; const aExpectedMs: Int64;
+  const aContext: string);
+begin
+  Assert.AreEqual<Int64>(aExpectedMs, CronDateTimeToMs(aPosition.State[0].CompletedThrough),
+    aContext + ' CompletedThrough');
+end;
+
+procedure TTestRestartCatchUp.SetIntervalScenarioClock(const aCase: TIntervalReferenceCase;
+  const aMs: Int64);
+begin
+  fNow := aMs * cCronUsPerMs + aCase.PhaseUs;
+  fMono := 100000000 + (aMs - aCase.StartMs) * cCronUsPerMs + aCase.PhaseUs;
+end;
+
+function TTestRestartCatchUp.CaptureSteppedPosition(const aCron: TmaxCron; const aStore: IMaxCronScheduleStore;
+  const aFirstUnsettled: Integer): TIntervalSavedPosition;
+const
+  cStepsUs: array[0..3] of Integer = (-1, 1, 400, -400);
+var
+  lBaseline: TIntervalSavedPosition;
+  lStep, lSkew, lMonoReads, lUtcReads: Integer;
+  lContext: string;
+begin
+  lBaseline := CaptureIntervalPosition(aCron, aStore, fNow, aFirstUnsettled);
+  try
+    for lStep in cStepsUs do
+    begin
+      lSkew := lStep;
+      lMonoReads := 0;
+      lUtcReads := 0;
+      SetMaxCronUtcClockHook(
+        function: Int64
+        begin
+          Inc(lUtcReads);
+          Result := fNow;
+          if lSkew > 0 then Inc(Result, lSkew);
+        end);
+      SetMaxCronMonotonicClockHook(
+        function: Int64
+        begin
+          Inc(lMonoReads);
+          Result := fMono;
+          if (lMonoReads = 2) and (lSkew < 0) then Dec(Result, lSkew);
+        end);
+      Result := CaptureIntervalPosition(aCron, aStore, fNow, aFirstUnsettled);
+      lContext := ' save offset ' + IntToStr(lSkew);
+      Assert.AreEqual(2, lMonoReads, 'accepted monotonic reads' + lContext);
+      Assert.AreEqual(2, lUtcReads, 'accepted UTC reads' + lContext);
+      Assert.AreEqual<TDateTime>(lBaseline.State[0].CompletedThrough, Result.State[0].CompletedThrough,
+        'checkpoint' + lContext);
+      Assert.AreEqual<TDateTime>(lBaseline.State[0].NextSchedule, Result.State[0].NextSchedule,
+        'saved deadline' + lContext);
+    end;
+  finally
+    SetMaxCronUtcClockHook(function: Int64 begin Result := fNow; end);
+    SetMaxCronMonotonicClockHook(function: Int64 begin Result := fMono; end);
+  end;
+end;
+
+procedure TTestRestartCatchUp.CheckIntervalCheckpointCase(const aCase: TIntervalReferenceCase;
+  const aContext: string);
+var
+  lChange: TZoneChange;
+  lLive, lRestored: TmaxCron;
+  lLiveEvent, lRestoredEvent: IMaxCronEvent;
+  lStore, lReplayStore: IMaxCronScheduleStore;
+  lState: TIntervalReferenceState;
+  lPositions: TArray<TIntervalSavedPosition>;
+  lPosition: TIntervalSavedPosition;
+  lActual, lExpected, lBatch, lReplay: TArray<Int64>;
+  lFirst, lPriorThrough, lExpectedThrough, lNow, lDrain: Int64;
+  lBefore, lBeforePositions, i, j: Integer;
+  lCapture: Boolean;
+begin
+  lChange.UtcMs := aCase.Zone.TransitionMs;
+  lChange.OffsetMs := aCase.Zone.AfterMs;
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(CreateCronZone('checkpoint test',
+    TFakeZoneSource.Create(aCase.Zone.BeforeMs, [lChange]))));
+  // The reference wall clock is the explicit offset table, independent of product rules.
+  SetMaxCronWallClockHook(
+    function: Int64
+    begin
+      Result := IntervalReferenceWall(aCase.Zone, fNow div cCronUsPerMs) * cCronUsPerMs + aCase.PhaseUs;
+    end);
+  SetIntervalScenarioClock(aCase, aCase.StartMs);
+  lState.ThroughMs := aCase.StartMs;
+  lState.DeadlineMs := aCase.StartMs + aCase.PeriodMs;
+  lFirst := IntervalReferenceFirstUtc(aCase.Zone, aCase.FromMs);
+  if lFirst > lState.DeadlineMs then lState.DeadlineMs := lFirst;
+  lState.WakeMs := lState.DeadlineMs;
+  lState.Enabled := (aCase.ToMs = 0) or
+    (IntervalReferenceWall(aCase.Zone, aCase.StartMs) * cCronUsPerMs + aCase.PhaseUs <=
+      aCase.ToMs * cCronUsPerMs);
+
+  lLive := TmaxCron.Create(ctPortable);
+  lRestored := nil;
+  try
+    lStore := TRestartStore.Create;
+    lLive.ScheduleStore := lStore;
+    lLive.DefaultMisfirePolicy := aCase.Policy;
+    lLive.DefaultMisfireCatchUpLimit := aCase.Limit;
+    lLiveEvent := lLive.AddInterval('interval checkpoint positions', aCase.PeriodMs, aCase.Mode);
+    if aCase.ExplicitCatchUp then lLiveEvent.MisfirePolicy := mpCatchUpAll;
+    lLiveEvent.ValidFrom := aCase.FromDate;
+    lLiveEvent.ValidTo := aCase.ToDate;
+    lLiveEvent.InvokeMode := imMainThread;
+    lCapture := True;
+    lLiveEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        if lCapture then
+          lPositions := lPositions + [CaptureSteppedPosition(lLive, lStore, Length(lActual))];
+        CollectIntervalIdentity(lActual);
+      end;
+    lLiveEvent.Run;
+    lPosition := CaptureSteppedPosition(lLive, lStore, 0);
+    CheckIntervalSavedThrough(lPosition, IntervalReferenceSaved(lState, aCase.PeriodMs), aContext + ' before delivery');
+    lPositions := [lPosition];
+
+    for lNow in aCase.Passes do
+    begin
+      SetIntervalScenarioClock(aCase, lNow);
+      lBefore := Length(lActual);
+      lBeforePositions := Length(lPositions);
+      lPriorThrough := lState.ThroughMs;
+      lBatch := IntervalReferencePass(lState, aCase, lNow, aCase.Limit);
+      lLive.TickAtUtcUs(fNow);
+      AssertIntervalSlots(lBatch, Copy(lActual, lBefore), aContext + ' live pass');
+      Assert.AreEqual(lState.Enabled, lLiveEvent.Enabled, aContext + ' pass enabled');
+      Assert.AreEqual<NativeInt>(Length(lBatch), Length(lPositions) - lBeforePositions, aContext + ' in-flight positions');
+      for j := 0 to High(lBatch) do
+      begin
+        if j > 0 then lPriorThrough := lBatch[j - 1];
+        lExpectedThrough := lBatch[j] - aCase.PeriodMs;
+        if lPriorThrough < lExpectedThrough then lExpectedThrough := lPriorThrough;
+        CheckIntervalSavedThrough(lPositions[lBeforePositions + j], lExpectedThrough, aContext + ' in flight');
+      end;
+      lExpected := lExpected + lBatch;
+      lPosition := CaptureSteppedPosition(lLive, lStore, Length(lActual));
+      CheckIntervalSavedThrough(lPosition, IntervalReferenceSaved(lState, aCase.PeriodMs), aContext + ' after pass');
+      lPositions := lPositions + [lPosition];
+    end;
+
+    lCapture := False;
+    lDrain := aCase.Passes[High(aCase.Passes)] + aCase.PeriodMs;
+    SetDrainIntervalLimit(lLive, lLiveEvent, aCase);
+    lExpected := lExpected + IntervalReferencePass(lState, aCase, lDrain, 100000);
+    SetIntervalScenarioClock(aCase, lDrain);
+    lLive.TickAtUtcUs(fNow);
+    AssertIntervalSlots(lExpected, lActual, aContext + ' live with drain');
+    Assert.AreEqual(lState.Enabled, lLiveEvent.Enabled, aContext + ' final live enabled');
+    lExpectedThrough := IntervalReferenceSaved(lState, aCase.PeriodMs);
+    CheckIntervalSavedThrough(CaptureSteppedPosition(lLive, lStore, Length(lActual)),
+      lExpectedThrough, aContext + ' final live');
+
+    for i := 0 to High(lPositions) do
+    begin
+      lPosition := lPositions[i];
+      SetIntervalScenarioClock(aCase, lPosition.UtcUs div cCronUsPerMs);
+      lReplayStore := TRestartStore.Create;
+      lReplayStore.Save(lPosition.State);
+      lReplay := nil;
+      lRestored := TmaxCron.Create(ctPortable);
+      lRestored.ScheduleStore := lReplayStore;
+      lRestored.DefaultMisfirePolicy := aCase.Policy;
+      lRestored.DefaultMisfireCatchUpLimit := aCase.Limit;
+      Assert.AreEqual(1, lRestored.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aSaved: TMaxCronPersistedEvent)
+        begin
+          lRestoredEvent := aEvent;
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              CollectIntervalIdentity(lReplay);
+            end;
+        end), aContext + ' restored row');
+      lRestored.TickAtUtcUs(fNow);
+      for lNow in aCase.Passes do
+        if lNow > lPosition.UtcUs div cCronUsPerMs then
+        begin
+          SetIntervalScenarioClock(aCase, lNow);
+          lRestored.TickAtUtcUs(fNow);
+        end;
+      SetDrainIntervalLimit(lRestored, lRestoredEvent, aCase);
+      SetIntervalScenarioClock(aCase, lDrain);
+      lRestored.TickAtUtcUs(fNow);
+      AssertIntervalSlots(lActual, lReplay, aContext + ' replay position ' + IntToStr(i), lPosition.FirstUnsettled);
+      Assert.AreEqual(lState.Enabled, lRestoredEvent.Enabled, aContext + ' final restored enabled');
+      CheckIntervalSavedThrough(CaptureSteppedPosition(lRestored, lReplayStore, 0),
+        lExpectedThrough, aContext + ' final restored');
+      if lPosition.State[0].Enabled then
+        Assert.AreEqual<UInt64>(lLiveEvent.NumOfExecutionsPerformed, lRestoredEvent.NumOfExecutionsPerformed,
+          aContext + ' restored execution count');
+      lRestoredEvent := nil;
+      FreeAndNil(lRestored);
+    end;
+  finally
+    lRestoredEvent := nil;
+    lLiveEvent := nil;
+    lRestored.Free;
+    lLive.Free;
+    SetMaxCronWallClockHook(nil);
+  end;
+end;
+
+procedure TTestRestartCatchUp.CheckIntervalBatchEdit(const aSize, aPosition: Integer;
+  const aEdit: TIntervalBatchEdit; const aMode: TmaxCronIntervalMode; const aPolicy: TmaxCronMisfirePolicy; const aWait: TIntervalEditWait;
+  const aExpires: Boolean);
+var
+  lSelected, lExpected, lActual: TArray<Int64>;
+  i, lSlot, lUpper, lLower: Integer;
+  lWakeUs: Int64;
+  lDidEdit: Boolean;
+  lThread: TThread;
+  lPublished, lEntered, lWaiting, lEdited: TEvent;
+  lAdmissions: Integer;
+  lStarted: UInt64;
+  lContext: string;
+begin
+  Start;
+  lEntered := TEvent.Create(nil, True, False, '');
+  lWaiting := TEvent.Create(nil, True, False, '');
+  lEdited := TEvent.Create(nil, True, False, '');
+  try
+    lAdmissions := 0;
+    if aWait in [iewPermit, iewWorker] then
+    begin
+      fEvent.InvokeMode := imThread;
+      fEvent.OverlapMode := omAllowOverlap;
+      if aWait = iewPermit then fCron.GlobalMaxConcurrentCallbacks := 1;
+      SetMaxCronAdmissionHook(
+        procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+        begin
+          // Publish ticket two only when ticket one owns the first callback.
+          if (aPoint = cCronBeforeExecutionForTests) and (TInterlocked.Increment(lAdmissions) = 2) then
+            if lEntered.WaitFor(10000) <> wrSignaled then raise Exception.Create('first callback timeout');
+          if (aWait = iewPermit) and (aPoint = cCronPermitWaitForTests) then lWaiting.SetEvent;
+          if (aWait = iewWorker) and (aPoint = cCronWorkerClaimForTests) and
+            (lEntered.WaitFor(0) = wrSignaled) then
+          begin
+            lWaiting.SetEvent;
+            // The test checks the edit and both terminal outcomes after draining.
+            lEdited.WaitFor(10000);
+          end;
+        end);
+    end;
+    if aWait = iewSerial then fEvent.OverlapMode := omSerialize;
+    if aWait = iewCoalesce then fEvent.OverlapMode := omSerializeCoalesce;
+    fCron.DefaultMisfireCatchUpLimit := aSize + 1;
+    fCron.DefaultMisfirePolicy := aPolicy;
+    if aMode = ivFixedDelay then fEvent.EventPlan := '@every 1s fixed-delay'
+    else fEvent.EventPlan := '@every 1s';
+    lWakeUs := Int64(aSize) * 1000000 + 500000;
+    if aExpires then
+    begin
+      fEvent.ValidTo := CronInstantUsToDateTime(fBase + aSize * 1000000);
+      Inc(lWakeUs, 500000);
+    end else
+      fEvent.ValidTo := CronInstantUsToDateTime(fBase + (aSize + 10) * 1000000);
+    // Skip delivers only when a single slot is due. Fixed delay selects the
+    // first eligible slot and fixed-rate fire-once selects the last.
+    if aPolicy = mpSkip then
+    begin
+      if (aSize = 1) and not aExpires then lSelected := [Int64(1)];
+    end else if aMode = ivFixedDelay then
+      lSelected := [Int64(1)]
+    else if aPolicy = mpFireOnceNow then
+      lSelected := [Int64(aSize)]
+    else
+      for i := 1 to aSize do
+        lSelected := lSelected + [Int64(i)];
+    lUpper := aPosition + (aSize - aPosition) div 2;
+    lLower := aPosition + 2;
+    for i := 0 to High(lSelected) do
+    begin
+      lSlot := Integer(lSelected[i]);
+      if (i < aPosition) or (aEdit = ibeNone) or
+        ((aEdit = ibeEnable) and not aExpires) or
+        (aExpires and (((aEdit = ibeValidTo) and (lSlot <= lUpper)) or
+          ((aEdit = ibeValidFrom) and (lSlot >= lLower)))) then
+        lExpected := lExpected + [fBase div cCronUsPerMs + lSlot * 1000];
+    end;
+    lDidEdit := False;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        CollectIntervalIdentity(lActual);
+        if Length(lActual) <> aPosition then Exit;
+        if aWait in [iewPermit, iewWorker] then
+        begin
+          lEntered.SetEvent;
+          if lWaiting.WaitFor(10000) <> wrSignaled then Exit;
+        end;
+        lDidEdit := True;
+        case aEdit of
+          ibeDisable: aSender.Enabled := False;
+          ibeValidTo: aSender.ValidTo := CronInstantUsToDateTime(fBase + lUpper * 1000000);
+          ibeValidFrom: aSender.ValidFrom := CronInstantUsToDateTime(fBase + lLower * 1000000);
+          ibeInterval: aSender.EventPlan := '@every 2s';
+          ibeCron: aSender.EventPlan := '0 0 1 1 * 2027 0 0';
+          ibeStop: aSender.Stop;
+          ibeDelete: fCron.Delete(aSender);
+          ibeEnable: aSender.Enabled := True;
+          ibeReenable:
+            begin
+              aSender.Enabled := False;
+              aSender.Enabled := True;
+            end;
+        end;
+        lEdited.SetEvent;
+      end;
+    fEvent.Run;
+    if aWait in [iewMain, iewSerial, iewCoalesce] then
+    begin
+      // Publish the entire batch before pumping callback k.
+      Inc(fNow, lWakeUs);
+      Inc(fMono, lWakeUs);
+      lPublished := TEvent.Create(nil, True, False, '');
+      try
+        lThread := TThread.CreateAnonymousThread(
+          procedure
+          begin
+            try
+              fCron.TickAtUtcUs(fNow);
+            finally
+              lPublished.SetEvent;
+            end;
+          end);
+        lThread.FreeOnTerminate := False;
+        try
+          lThread.Start;
+          Assert.IsTrue(lPublished.WaitFor(5000) = wrSignaled, 'expiry batch published');
+          lThread.WaitFor;
+          while CheckSynchronize(0) do
+          begin
+            // A serialized successor can be queued by the preceding callback.
+          end;
+        finally
+          lThread.Free;
+        end;
+      finally
+        lPublished.Free;
+      end;
+    end else
+      Advance(lWakeUs);
+    if aWait in [iewWorker, iewPermit] then
+    begin
+      lStarted := TThread.GetTickCount64;
+      while (GetMaxCronLiveExecutionsForTests(fCron) <> 0) and (TThread.GetTickCount64 - lStarted < 12000) do
+        TThread.Sleep(1);
+      Assert.AreEqual(0, GetMaxCronLiveExecutionsForTests(fCron), 'both background executions finished');
+    end;
+    lContext := Format('size=%d callback=%d edit=%d mode=%d policy=%d wait=%d expires=%d',
+      [aSize, aPosition, Ord(aEdit), Ord(aMode), Ord(aPolicy), Ord(aWait), Ord(aExpires)]);
+    Assert.AreEqual(aPosition <= Length(lSelected), lDidEdit, lContext + ' callback reached');
+    AssertIntervalSlots(lExpected, lActual, lContext);
+    if (aEdit = ibeDisable) and lDidEdit then
+    begin
+      Assert.IsFalse(fEvent.Enabled);
+      Assert.IsFalse(Saved.Enabled, 'explicit disable intent survives save');
+    end;
+    if (aWait <> iewInline) and (aEdit in [ibeNone, ibeValidFrom, ibeValidTo]) then
+    begin
+      Assert.AreEqual<UInt64>(Length(lExpected), fEvent.NumOfExecutionsPerformed, lContext + ' starts');
+      if aExpires or (aEdit = ibeNone) then lWakeUs := aSize * 1000000;
+      Assert.AreEqual<Int64>(fBase + lWakeUs, GetMaxCronCompletedThroughForTests(fEvent),
+        lContext + ' settled prefix');
+    end;
+  finally
+    lWaiting.SetEvent;
+    lEdited.SetEvent;
+    Finish;
+    SetMaxCronAdmissionHook(nil);
+    lEntered.Free;
+    lWaiting.Free;
+    lEdited.Free;
+  end;
+end;
+
+// Pawel's CRON-130 decision: a save during an interval edit uses ordinary
+// checkpoint recovery. Enumerate slots without consulting the live queue.
+function EditedRowDeliveries(const aRows: TArray<TMaxCronPersistedEvent>; const aDefaultPolicy: TmaxCronMisfirePolicy;
+  const aWakeMs: Int64; const aLastPass: Integer): TArray<Int64>;
+var
+  lCase: TIntervalReferenceCase;
+  lState: TIntervalReferenceState;
+  lRow: TMaxCronPersistedEvent;
+  lPlan: TCronIntervalPlan;
+  lBatch: TArray<Int64>;
+  lRemaining, i: Integer;
+  lError: string;
+begin
+  Result := nil;
+  if Length(aRows) = 0 then Exit;
+  lRow := aRows[0];
+  if not lRow.Enabled then Exit;
+  if lRow.EventPlan = '0 0 1 1 * 2027 0 0' then
+  begin
+    // The fixture stops in November 2026, before the replacement cron plan fires.
+    Assert.IsTrue(aWakeMs + Int64(aLastPass) * 1000 < ZoneMs(2027, 1, 1, 0));
+    Exit;
+  end;
+  Assert.IsTrue(TryParseCronIntervalPlan(lRow.EventPlan, lPlan, lError), lRow.EventPlan);
+  lCase := Default(TIntervalReferenceCase);
+  lCase.PeriodMs := lPlan.IntervalMs;
+  lCase.Mode := ivFixedRate;
+  if lPlan.FixedDelay then lCase.Mode := ivFixedDelay;
+  lCase.Policy := lRow.MisfirePolicy;
+  if lCase.Policy = mpDefault then lCase.Policy := aDefaultPolicy;
+  lCase.FromMs := CronDateTimeToMs(lRow.ValidFrom);
+  lCase.ToMs := CronDateTimeToMs(lRow.ValidTo);
+  lState := Default(TIntervalReferenceState);
+  lState.Enabled := True;
+  lState.ThroughMs := CronDateTimeToMs(lRow.CompletedThrough);
+  Assert.IsTrue(lState.ThroughMs > 0, 'edited interval fixture has a UTC checkpoint');
+  lState.DeadlineMs := lState.ThroughMs + lCase.PeriodMs;
+  if lState.DeadlineMs > aWakeMs + lCase.PeriodMs then lState.DeadlineMs := aWakeMs + lCase.PeriodMs;
+  if lState.DeadlineMs < lCase.FromMs then lState.DeadlineMs := lCase.FromMs;
+  lState.WakeMs := lState.DeadlineMs;
+  lRemaining := High(Integer);
+  if lPlan.ExecutionLimit <> 0 then lRemaining := Integer(lPlan.ExecutionLimit) - Integer(lRow.NumOfExecutionsPerformed);
+  for i := 0 to aLastPass do
+  begin
+    if lRemaining <= 0 then Break;
+    lBatch := IntervalReferencePass(lState, lCase, aWakeMs + Int64(i) * 1000, 10);
+    if Length(lBatch) > lRemaining then SetLength(lBatch, lRemaining);
+    Result := Result + lBatch;
+    Dec(lRemaining, Length(lBatch));
+  end;
+end;
+
+procedure TTestRestartCatchUp.CheckRevocationCase(const aEdit: TIntervalBatchEdit; const aMode: TmaxCronIntervalMode;
+  const aPolicy: TmaxCronMisfirePolicy; const aLimit: Integer; const aExpires: Boolean; const aExample: Integer);
+type
+  TPosition = record
+    Rows: TArray<TMaxCronPersistedEvent>;
+    Prefix: TArray<Int64>;
+    InWindow: Boolean;
+  end;
+var
+  lPositions: TArray<TPosition>;
+  lActual, lReference, lCombined: TArray<Int64>;
+  lPublished: TEvent;
+  lThread: TThread;
+  lReplay, lMatched: TmaxCron;
+  lStore: IMaxCronScheduleStore;
+  lEvent: IMaxCronEvent;
+  lPlan, lContext, lCaptureError: string;
+  lWake, lMono, lBaseMs, lSlotsDue: Int64;
+  lReferenceEnabled, lReplayEnabled, lHorizonEnabled: Boolean;
+  i, j, lCountBefore, lPublishedCount: Integer;
+  lCapture: TThreadProcedure;
+  lEditApplied, lInsideCallback, lInWindow, lCompareDrain: Boolean;
+
+  procedure TickHorizon(const aCron: TmaxCron);
+  var
+    k: Integer;
+  begin
+    for k := 1 to 5 do
+    begin
+      fNow := lWake + Int64(k) * 1000000;
+      fMono := lMono + Int64(k) * 1000000;
+      aCron.TickAtUtcUs(fNow);
+    end;
+  end;
+
+begin
+  lCapture := procedure
+  var
+    lPos: TPosition;
+  begin
+    if (aEdit = ibeInsideReset) and not lEditApplied and (lPublishedCount > 0) then Exit;
+    // A reset settles the queued followers. Only the callback making the edit is still running.
+    lPos.InWindow := lInWindow and ((aEdit <> ibeInsideReset) or lInsideCallback);
+    fCron.SaveScheduleState;
+    Assert.IsTrue(fStore.TryLoad(lPos.Rows), lContext + ' saved');
+    if Length(lPos.Rows) > 0 then
+      Assert.AreEqual<UInt64>(Length(lActual) - Ord(lInsideCallback), lPos.Rows[0].NumOfExecutionsPerformed, lContext + ' saved charges');
+    lPos.Prefix := Copy(lActual);
+    lPositions := lPositions + [lPos];
+  end;
+  lEditApplied := False;
+  lInsideCallback := False;
+  lInWindow := False;
+  lPublishedCount := 0;
+  lReferenceEnabled := False;
+  lHorizonEnabled := False;
+  Start;
+  lThread := nil;
+  lPublished := TEvent.Create(nil, True, False, '');
+  try
+    lContext := Format('edit=%d mode=%d policy=%d limit=%d expires=%d',
+      [Ord(aEdit), Ord(aMode), Ord(aPolicy), aLimit, Ord(aExpires)]);
+    lBaseMs := fBase div cCronUsPerMs;
+    fCron.DefaultMisfirePolicy := aPolicy;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    lPlan := '@every 1s';
+    if aMode = ivFixedDelay then lPlan := lPlan + ' fixed-delay';
+    if not (aExample in [1, 4, 5]) then lPlan := lPlan + ' limit ' + IntToStr(aLimit);
+    fEvent.EventPlan := lPlan;
+    fEvent.OverlapMode := omAllowOverlap;
+    if aExpires then fEvent.ValidTo := CronInstantUsToDateTime(fBase + aLimit * 1000000)
+    else fEvent.ValidTo := CronInstantUsToDateTime(fBase + 20000000);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        CollectIntervalIdentity(lActual);
+        if (aEdit = ibeInsideReset) and (lPublishedCount > 0) and not lEditApplied then
+        begin
+          lEditApplied := True;
+          lInWindow := True;
+          lInsideCallback := True;
+          try
+            if aExample = 4 then aSender.ValidTo := CronInstantUsToDateTime(fBase + 10000000)
+            else aSender.EventPlan := '@every 500ms limit ' + IntToStr(aLimit);
+            lCapture();
+          finally
+            lInsideCallback := False;
+          end;
+        end;
+      end;
+    fEvent.Run;
+    lSlotsDue := aLimit;
+    if (aPolicy = mpSkip) and not aExpires then lSlotsDue := 1;
+    fNow := fBase + lSlotsDue * 1000000 + 500000 + Ord(aExpires) * 500000;
+    fMono := 100000000 + fNow - fBase;
+    if aExample = 5 then
+    begin
+      fNow := fBase + 5500000;
+      fMono := 100000000 + 5500000;
+    end;
+    lWake := fNow;
+    lMono := fMono;
+    lThread := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          fCron.TickAtUtcUs(fNow);
+        finally
+          lPublished.SetEvent;
+        end;
+      end);
+    lThread.FreeOnTerminate := False;
+    ResetMaxCronExecutionCountsForTests;
+    lThread.Start;
+    Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'batch published');
+    Assert.AreEqual<NativeInt>(0, Length(lActual), 'queue held before edit');
+    lPublishedCount := GetMaxCronExecutionCountsForTests.Admitted;
+    lInWindow := (lPublishedCount > 0) and not (aEdit in [ibeNone, ibeSamePlan, ibeInsideReset]) and
+      ((aEdit <> ibeEnable) or not fEvent.Enabled);
+    case aEdit of
+      ibeDisable: fEvent.Enabled := False;
+      ibeValidFrom: fEvent.ValidFrom := CronInstantUsToDateTime(fBase + aLimit * 1000000);
+      ibeValidTo:
+        if aExpires then fEvent.ValidTo := CronInstantUsToDateTime(fBase + 1000000)
+        else fEvent.ValidTo := CronInstantUsToDateTime(fBase + 10000000);
+      ibeInterval: fEvent.EventPlan := '@every 500ms limit ' + IntToStr(aLimit);
+      ibeCron: fEvent.EventPlan := '0 0 1 1 * 2027 0 0';
+      ibeStop: fEvent.Stop;
+      ibeDelete: fCron.Delete(fEvent);
+      ibeWiden: fEvent.ValidTo := CronInstantUsToDateTime(fBase + 10000000);
+      ibeEnable: fEvent.Enabled := True;
+      ibeSamePlan: fEvent.EventPlan := lPlan;
+      ibeRun: fEvent.Run;
+      ibeReenable:
+        begin
+          fEvent.Enabled := False;
+          fEvent.Enabled := True;
+        end;
+    end;
+    lCapture();
+    SetMaxCronBeforeQueuedAcquireHook(
+      procedure(const aEvent: IMaxCronEvent)
+      begin
+        try
+          lCapture();
+        except
+          on E: Exception do lCaptureError := E.Message;
+        end;
+      end);
+    while CheckSynchronize(0) do
+    begin
+      // The hook captures the boundary before each queued execution is claimed.
+    end;
+    SetMaxCronBeforeQueuedAcquireHook(nil);
+    Assert.AreEqual('', lCaptureError, 'snapshot inside the queue hook');
+    lInWindow := False;
+    lCapture();
+    if (aEdit = ibeInsideReset) and (lPublishedCount > 0) then
+      Assert.AreEqual<NativeInt>(lPublishedCount + 1, Length(lPositions), lContext + ' all post-edit positions')
+    else Assert.AreEqual<NativeInt>(lPublishedCount + 2, Length(lPositions), lContext + ' all drain positions');
+    if aExample in [1, 2, 3] then
+    begin
+      Assert.AreEqual<NativeInt>(5, Length(lPositions), 'three physical queue entries');
+      Assert.AreEqual<NativeInt>(0, Length(lActual), 'no superseded callback started');
+    end;
+    if aExpires and (aEdit = ibeValidFrom) and (aMode = ivFixedRate) and (aPolicy = mpCatchUpAll) then
+      AssertIntervalSlots([lBaseMs + Int64(aLimit) * 1000], lActual, 'only the surviving expired slot');
+    if aExample = 4 then
+      AssertIntervalSlots([lBaseMs + 1000], lActual, 'only the first live callback survives the reset');
+    if aExample = 5 then
+    begin
+      AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lActual, 'expired live batch');
+      Assert.IsFalse(fEvent.Enabled, 'widened event stays expired live');
+    end;
+    lCountBefore := Length(lActual);
+    Assert.AreEqual<UInt64>(lCountBefore, GetMaxCronExecutionChargesForTests(fEvent), lContext + ' drained charges');
+    TickHorizon(fCron);
+    Assert.AreEqual<UInt64>(Length(lActual), GetMaxCronExecutionChargesForTests(fEvent), lContext + ' live charges');
+    if aExample = 3 then
+      AssertIntervalSlots([lBaseMs + 4500, lBaseMs + 5500, lBaseMs + 6500], lActual, 'live capacity after reset');
+    // Establish the reference with the fully drained snapshot first.
+    for i := High(lPositions) downto 0 do
+    begin
+      lCombined := Copy(lPositions[i].Prefix);
+      lCompareDrain := not lPositions[i].InWindow or not (aEdit in [ibeInsideReset, ibeWiden]);
+      fNow := lWake;
+      fMono := lMono;
+      lStore := TRestartStore.Create;
+      lStore.Save(lPositions[i].Rows);
+      lReplay := TmaxCron.Create(ctPortable);
+      try
+        lReplay.ScheduleStore := lStore;
+        lReplay.DefaultMisfirePolicy := aPolicy;
+        lReplay.DefaultMisfireCatchUpLimit := 10;
+        Assert.AreEqual<Integer>(Length(lPositions[i].Rows), lReplay.RestoreScheduleState(True,
+          procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+          begin
+            lEvent := aEvent;
+            aEvent.OnScheduleProc :=
+              procedure(aSender: IMaxCronEvent)
+              begin
+                CollectIntervalIdentity(lCombined);
+              end;
+          end), 'restored rows');
+        if lEvent <> nil then
+          Assert.AreEqual<UInt64>(lPositions[i].Rows[0].NumOfExecutionsPerformed, lEvent.NumOfExecutionsPerformed, 'persisted starts');
+        if Length(lPositions[i].Rows) > 0 then
+          Assert.AreEqual(lPositions[i].Rows[0].Enabled and
+            ((aEdit = ibeCron) or (aExample in [1, 4, 5]) or (lEvent.NumOfExecutionsPerformed < UInt64(aLimit))),
+            lEvent.Enabled, lContext + ' restored enabled intent');
+        lReplay.TickAtUtcUs(fNow);
+        if lPositions[i].InWindow then
+          AssertIntervalSlots(EditedRowDeliveries(lPositions[i].Rows, aPolicy, lWake div cCronUsPerMs, 0),
+            Copy(lCombined, Length(lPositions[i].Prefix)), lContext + ' ordinary restore at the first wake');
+        if (aExample = 4) and (lPositions[i].Rows[0].NumOfExecutionsPerformed = 0) then
+          AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000],
+            Copy(lCombined, Length(lPositions[i].Prefix)), 'reset at +3.5 s replays the checkpoint phase');
+        if (aExample = 5) and (i = 0) then
+          AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000, lBaseMs + 4000, lBaseMs + 5000],
+            lCombined, 'widened persisted intent admits +4 and +5 s');
+        // Compare restored intent at the same completed prefix. In particular,
+        // restore enforces a reached limit even before the next live limit check.
+        lReplay.SaveScheduleState;
+        lMatched := TmaxCron.Create(ctPortable);
+        try
+          lMatched.ScheduleStore := lStore;
+          lReplayEnabled := lMatched.RestoreScheduleState <> 0;
+          if lReplayEnabled then lReplayEnabled := lMatched.Snapshot[0].Enabled;
+        finally
+          lMatched.Free;
+        end;
+        if i = High(lPositions) then lReferenceEnabled := lReplayEnabled
+        else if lCompareDrain then Assert.AreEqual(lReferenceEnabled, lReplayEnabled, lContext + ' enabled after replay');
+        TickHorizon(lReplay);
+        lReplayEnabled := (lEvent <> nil) and lEvent.Enabled;
+        if i = High(lPositions) then lHorizonEnabled := lReplayEnabled
+        else if lCompareDrain then Assert.AreEqual(lHorizonEnabled, lReplayEnabled, lContext + ' enabled after common wakes');
+        if aExample = 1 then
+          AssertIntervalSlots([lBaseMs + 4500, lBaseMs + 5500, lBaseMs + 6500, lBaseMs + 7500, lBaseMs + 8500], lCombined, 'restored reset deadlines');
+        if aExample = 2 then
+        begin
+          Assert.IsFalse(lPositions[i].Rows[0].Enabled, 'disabled replacement persisted');
+          Assert.AreEqual<NativeInt>(0, Length(lCombined), 'disabled replacement replay');
+        end;
+        if lEvent <> nil then
+        begin
+          Assert.AreEqual<UInt64>(lPositions[i].Rows[0].NumOfExecutionsPerformed + UInt64(Length(lCombined) - Length(lPositions[i].Prefix)), lEvent.NumOfExecutionsPerformed, lContext + ' total starts');
+          Assert.AreEqual<UInt64>(lPositions[i].Rows[0].NumOfExecutionsPerformed + UInt64(Length(lCombined) - Length(lPositions[i].Prefix)), GetMaxCronExecutionChargesForTests(lEvent), lContext + ' replay charges');
+        end;
+        if lPositions[i].InWindow then
+          AssertIntervalSlots(EditedRowDeliveries(lPositions[i].Rows, aPolicy, lWake div cCronUsPerMs, 5),
+            Copy(lCombined, Length(lPositions[i].Prefix)), lContext + ' ordinary restore through final wake');
+        if not lCompareDrain then Continue;
+        if i = High(lPositions) then lReference := Copy(lCombined)
+        else AssertIntervalSlots(lReference, lCombined, lContext + ' save position ' + IntToStr(i));
+        Assert.AreEqual<NativeInt>(Length(lActual), Length(lCombined), lContext + ' live limit capacity');
+        for j := lCountBefore to High(lActual) do
+          Assert.AreEqual<Int64>(lActual[j], lCombined[j], lContext + ' live suffix');
+      finally
+        lEvent := nil;
+        lReplay.Free;
+      end;
+    end;
+  finally
+    SetMaxCronBeforeQueuedAcquireHook(nil);
+    if lThread <> nil then lThread.Free;
+    while CheckSynchronize(0) do
+    begin
+      // Release queued references on an assertion failure.
+    end;
+    lCapture := nil;
+    Finish;
+    lPublished.Free;
+  end;
+end;
+
+procedure TTestRestartCatchUp.CheckReservedWake(const aRefund: Boolean);
+var
+  lPublisher: TThread;
+  lPublished: TEvent;
+  lSlots: TArray<Int64>;
+  lTicks, lSpins, lErrors, lStart: UInt64;
+  lReject: Boolean;
+begin
+  Start;
+  lPublisher := nil;
+  lPublished := TEvent.Create(nil, True, False, '');
+  try
+    fEvent.EventPlan := '@every 1s limit 1';
+    fEvent.OverlapMode := omAllowOverlap;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        CollectIntervalIdentity(lSlots);
+      end;
+    fEvent.Run;
+    Inc(fNow, 1000000);
+    Inc(fMono, 1000000);
+    ResetMaxCronExecutionCountsForTests;
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          fCron.TickAtUtcUs(fNow);
+        finally
+          lPublished.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'first ticket published');
+    Assert.AreEqual(1, GetMaxCronExecutionCountsForTests.Admitted, 'one reservation');
+
+    Inc(fNow, 1250000);
+    Inc(fMono, 1250000);
+    fCron.StartTimerForTests(1000);
+    lStart := TThread.GetTickCount64;
+    repeat
+      TThread.Sleep(1);
+      fCron.GetTimerDiagnosticsForTests(lTicks, lSpins, lErrors);
+    until (lTicks > 0) or (TThread.GetTickCount64 - lStart > 5000);
+    // Keep both clocks and the queued callback fixed across the overdue wake.
+    TThread.Sleep(150);
+    fCron.GetTimerDiagnosticsForTests(lTicks, lSpins, lErrors);
+    Assert.AreEqual<NativeInt>(0, Length(lSlots), 'queue held');
+    Assert.IsTrue((lTicks > 0) and (lTicks <= 20), 'ticks during hold ' + UIntToStr(lTicks));
+    Assert.AreEqual<UInt64>(0, lSpins, 'spin guards during hold');
+    Assert.AreEqual<UInt64>(0, lErrors, 'timer errors');
+    Assert.AreEqual<Int64>(fBase + 2000000, CronDateTimeToInstantUs(fEvent.NextSchedule), 'retained deadline');
+
+    lReject := aRefund;
+    SetMaxCronBeforeQueuedAcquireHook(
+      procedure(const aEvent: IMaxCronEvent)
+      begin
+        if lReject then
+        begin
+          lReject := False;
+          raise Exception.Create('release the first unstarted reservation');
+        end;
+      end);
+    lStart := TThread.GetTickCount64;
+    repeat
+      CheckSynchronize(0);
+      if (Length(lSlots) <> 0) and (aRefund or not fEvent.Enabled) then Break;
+      TThread.Sleep(1);
+    until TThread.GetTickCount64 - lStart > 5000;
+    if aRefund then
+      AssertIntervalSlots([fBase div cCronUsPerMs + 2000], lSlots, 'refund wakes the retained due slot')
+    else begin
+      AssertIntervalSlots([fBase div cCronUsPerMs + 1000], lSlots, 'reserved slot actually started');
+      Assert.IsFalse(fEvent.Enabled, 'parked limit rechecked after start');
+    end;
+    Assert.AreEqual<UInt64>(1, GetMaxCronExecutionChargesForTests(fEvent), 'one actual start charged');
+  finally
+    SetMaxCronBeforeQueuedAcquireHook(nil);
+    fEvent.Stop;
+    lPublisher.Free;
+    while CheckSynchronize(0) do
+    begin
+      // Drain any queued reference before releasing the fixture.
+    end;
+    Finish;
+    lPublished.Free;
+  end;
+end;
+
+procedure TTestRestartCatchUp.ReservedCapacityParksWake(const aEngine: string);
+var
+  lEnvironment: TTestEnvSnapshot;
+begin
+  lEnvironment := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  try
+    SetTestEnvironmentVariable('MAXCRON_ENGINE', aEngine);
+    CheckReservedWake(False);
+    CheckReservedWake(True);
+  finally
+    RestoreTestEnvironmentVariable(lEnvironment);
+  end;
+end;
+
+procedure TTestRestartCatchUp.CheckStartedRevocation;
+var
+  lCalls, lReplayCalls: TArray<Int64>;
+  lInside: TMaxCronPersistedEvent;
+  lStore: IMaxCronScheduleStore;
+  lReplay: TmaxCron;
+begin
+  Start;
+  try
+    fEvent.EventPlan := '@every 1s limit 3';
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 3000000);
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 3;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        CollectIntervalIdentity(lCalls);
+        aSender.ValidTo := CronInstantUsToDateTime(fBase + 1000000);
+        lInside := Saved;
+      end;
+    fEvent.Run;
+    Advance(4000000);
+    AssertIntervalSlots([fBase div cCronUsPerMs + 1000], lCalls, 'started callback survives the edit');
+    Assert.AreEqual<UInt64>(1, GetMaxCronExecutionChargesForTests(fEvent), 'started ticket keeps its charge');
+    Assert.IsTrue(lInside.Enabled, 'in-flight occurrence remains replayable');
+    Assert.AreEqual<UInt64>(0, lInside.NumOfExecutionsPerformed, 'in-flight start is outside the saved prefix');
+    lStore := TRestartStore.Create;
+    lStore.Save([lInside]);
+    lReplay := TmaxCron.Create(ctPortable);
+    try
+      lReplay.ScheduleStore := lStore;
+      lReplay.DefaultMisfirePolicy := mpCatchUpAll;
+      lReplay.DefaultMisfireCatchUpLimit := 3;
+      Assert.AreEqual(1, lReplay.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              CollectIntervalIdentity(lReplayCalls);
+            end;
+        end));
+      lReplay.TickAtUtcUs(fNow);
+      AssertIntervalSlots(lCalls, lReplayCalls, 'only the already-started callback replays');
+    finally
+      lReplay.Free;
+    end;
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.RunRevocationExamples(const aEngine: string; const aExample: Integer);
+var
+  lEnvironment: TTestEnvSnapshot;
+  lMode: TmaxCronIntervalMode;
+  lPolicy: TmaxCronMisfirePolicy;
+  lEdit: TIntervalBatchEdit;
+  lLimit: Integer;
+  lExpires: Boolean;
+begin
+  lEnvironment := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  try
+    SetTestEnvironmentVariable('MAXCRON_ENGINE', aEngine);
+    case aExample of
+      4: CheckRevocationCase(ibeInsideReset, ivFixedRate, mpCatchUpAll, 3, False, aExample);
+      5: CheckRevocationCase(ibeWiden, ivFixedRate, mpCatchUpAll, 3, True, aExample);
+      1, 3: CheckRevocationCase(ibeValidTo, ivFixedRate, mpCatchUpAll, 3, False, aExample);
+      2:
+        begin
+          CheckRevocationCase(ibeInterval, ivFixedRate, mpCatchUpAll, 3, True, aExample);
+          CheckStartedRevocation;
+        end;
+    else
+      for lMode := ivFixedRate to ivFixedDelay do
+        for lPolicy := mpSkip to mpCatchUpAll do
+          for lLimit := 1 to 3 do
+            for lExpires := False to True do
+              for lEdit := Low(TIntervalBatchEdit) to High(TIntervalBatchEdit) do
+                if not (((lEdit = ibeWiden) and not lExpires) or ((lEdit = ibeInsideReset) and lExpires)) then
+                  CheckRevocationCase(lEdit, lMode, lPolicy, lLimit, lExpires);
+    end;
+  finally
+    RestoreTestEnvironmentVariable(lEnvironment);
+  end;
+end;
+
+// CRON-130: the maintainer chose ordinary saved-row recovery during the edit window.
+procedure TTestRestartCatchUp.ActiveResetInsideStart(const aEngine: string);
+begin
+  RunRevocationExamples(aEngine, 4);
+end;
+
+procedure TTestRestartCatchUp.ExpiredWidenedValidity(const aEngine: string);
+begin
+  RunRevocationExamples(aEngine, 5);
+end;
+
+procedure TTestRestartCatchUp.CheckReplayCollision(const aEngine: string; const aOffsetChange: Boolean);
+var
+  lEnvironment: TTestEnvSnapshot;
+  lScale, lBatchWake, lSaveWake: Int64;
+  lNormal, lReset: TMaxCronPersistedEvent;
+
+  procedure SetClock(const aOffsetMs: Int64);
+  begin
+    fNow := fBase + aOffsetMs * cCronUsPerMs;
+    fMono := 100000000 + aOffsetMs * cCronUsPerMs;
+  end;
+
+  procedure StartHistory;
+  begin
+    Start;
+    if aOffsetChange then
+    begin
+      // Warsaw jumps from UTC+1 to UTC+2 at elapsed hour 7.5.
+      fBase := (ZoneMs(2026, 3, 29, 1) - 15 * lScale div 2) * cCronUsPerMs;
+      SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(CreateCronZone('Warsaw', FakeZoneSource(0))));
+      SetMaxCronWallClockHook(
+        function: Int64
+        begin
+          Result := CronSystemZoneRules.UtcToLocalMs(fNow div cCronUsPerMs) * cCronUsPerMs;
+        end);
+    end;
+    SetClock(0);
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+  end;
+
+  procedure History(const aReset: Boolean; out aRow: TMaxCronPersistedEvent);
+  var
+    lPublisher: TThread;
+    lPublished: TEvent;
+    lRows: TArray<TMaxCronPersistedEvent>;
+    lSlots: TArray<Int64>;
+    lOrigin: Int64;
+  begin
+    StartHistory;
+    lPublisher := nil;
+    lPublished := TEvent.Create(nil, True, False, '');
+    try
+      lOrigin := fBase div cCronUsPerMs;
+      if aOffsetChange then
+      begin
+        fEvent.EventPlan := '@every 2h';
+        if not aReset then fEvent.ValidTo := CronMsToDateTime(lOrigin + 24 * lScale);
+      end else if aReset then fEvent.EventPlan := '@every 3s'
+      else fEvent.EventPlan := '@every 1s';
+      fEvent.OverlapMode := omAllowOverlap;
+      fEvent.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          CollectIntervalIdentity(lSlots);
+          if aReset and (Length(lSlots) = 1) then
+          begin
+            if aOffsetChange then aSender.ValidTo := CronMsToDateTime(lOrigin + 24 * lScale)
+            else aSender.EventPlan := '@every 1s';
+            fCron.SaveScheduleState;
+          end;
+        end;
+      fEvent.Run;
+      SetClock(lBatchWake);
+      lPublisher := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            fCron.TickAtUtcUs(fNow);
+          finally
+            lPublished.SetEvent;
+          end;
+        end);
+      lPublisher.FreeOnTerminate := False;
+      lPublisher.Start;
+      Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'batch published');
+      Assert.AreEqual<NativeInt>(0, Length(lSlots), 'save before drain');
+      if not aReset then
+      begin
+        SetClock(lSaveWake);
+        fCron.SaveScheduleState;
+      end;
+      while CheckSynchronize(0) do
+      begin
+        // The reset history saves from its first callback.
+      end;
+      Assert.IsTrue(fStore.TryLoad(lRows));
+      Assert.AreEqual<NativeInt>(1, Length(lRows));
+      aRow := lRows[0];
+      if aOffsetChange then
+      begin
+        SetClock(8 * lScale);
+        fCron.TickAtUtcUs(fNow);
+        SetClock(9 * lScale);
+        fCron.TickAtUtcUs(fNow);
+        if aReset then AssertIntervalSlots([lOrigin + 2 * lScale, lOrigin + 9 * lScale], lSlots, 'reset live phase')
+        else AssertIntervalSlots([lOrigin + 2 * lScale, lOrigin + 4 * lScale, lOrigin + 6 * lScale, lOrigin + 8 * lScale], lSlots, 'unedited live phase');
+      end else begin
+        SetClock(7 * lScale);
+        fCron.TickAtUtcUs(fNow);
+        if aReset then AssertIntervalSlots([lOrigin + 3 * lScale, lOrigin + 7 * lScale], lSlots, 'changed interval live')
+        else AssertIntervalSlots([lOrigin + lScale, lOrigin + 2 * lScale, lOrigin + 3 * lScale, lOrigin + 4 * lScale,
+          lOrigin + 5 * lScale, lOrigin + 6 * lScale, lOrigin + 7 * lScale], lSlots, 'unchanged interval live');
+      end;
+    finally
+      lPublisher.Free;
+      Finish;
+      lPublished.Free;
+    end;
+  end;
+
+  procedure Replay(const aRow: TMaxCronPersistedEvent);
+  var
+    lSlots, lExpected: TArray<Int64>;
+    lOrigin: Int64;
+    i: Integer;
+  begin
+    StartHistory;
+    try
+      lOrigin := fBase div cCronUsPerMs;
+      SetClock(lSaveWake);
+      fStore.Save([aRow]);
+      Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aSaved: TMaxCronPersistedEvent)
+        begin
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              CollectIntervalIdentity(lSlots);
+            end;
+        end));
+      fCron.TickAtUtcUs(fNow);
+      if aOffsetChange then
+      begin
+        SetClock(8 * lScale);
+        fCron.TickAtUtcUs(fNow);
+        SetClock(9 * lScale);
+        lExpected := [lOrigin + 2 * lScale, lOrigin + 4 * lScale, lOrigin + 6 * lScale, lOrigin + 8 * lScale];
+      end else begin
+        SetClock(7 * lScale);
+        for i := 1 to 7 do lExpected := lExpected + [lOrigin + i*lScale];
+      end;
+      fCron.TickAtUtcUs(fNow);
+      AssertIntervalSlots(lExpected, lSlots, 'ordinary UTC checkpoint recovery');
+    finally
+      Finish;
+    end;
+  end;
+
+begin
+  lEnvironment := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  try
+    SetTestEnvironmentVariable('MAXCRON_ENGINE', aEngine);
+    lScale := 1000;
+    lBatchWake := 6 * lScale;
+    lSaveWake := lBatchWake;
+    if aOffsetChange then
+    begin
+      lScale := 3600000;
+      lBatchWake := 7 * lScale;
+      lSaveWake := lBatchWake + 3 * lScale div 4;
+    end;
+    History(False, lNormal);
+    History(True, lReset);
+    // CRON-130: indistinguishable snapshots must use the same ordinary restore,
+    // even when a UTC-offset change hides the replacement's live UTC phase.
+    Assert.IsTrue(lNormal.Name = lReset.Name, 'Name');
+    Assert.IsTrue(lNormal.EventPlan = lReset.EventPlan, 'EventPlan');
+    Assert.IsTrue(lNormal.Enabled = lReset.Enabled, 'Enabled');
+    Assert.IsTrue(lNormal.InvokeMode = lReset.InvokeMode, 'InvokeMode');
+    Assert.IsTrue(lNormal.OverlapMode = lReset.OverlapMode, 'OverlapMode');
+    Assert.IsTrue(lNormal.DayMatchMode = lReset.DayMatchMode, 'DayMatchMode');
+    Assert.IsTrue(lNormal.Dialect = lReset.Dialect, 'Dialect');
+    Assert.IsTrue(lNormal.MisfirePolicy = lReset.MisfirePolicy, 'MisfirePolicy');
+    Assert.IsTrue(lNormal.TimeZoneId = lReset.TimeZoneId, 'TimeZoneId');
+    Assert.IsTrue(lNormal.DstSpringPolicy = lReset.DstSpringPolicy, 'DstSpringPolicy');
+    Assert.IsTrue(lNormal.DstFallPolicy = lReset.DstFallPolicy, 'DstFallPolicy');
+    Assert.IsTrue(lNormal.WeekdaysOnly = lReset.WeekdaysOnly, 'WeekdaysOnly');
+    Assert.IsTrue(lNormal.ExcludedDatesCsv = lReset.ExcludedDatesCsv, 'ExcludedDatesCsv');
+    Assert.IsTrue(lNormal.BlackoutStartTime = lReset.BlackoutStartTime, 'BlackoutStartTime');
+    Assert.IsTrue(lNormal.BlackoutEndTime = lReset.BlackoutEndTime, 'BlackoutEndTime');
+    Assert.IsTrue(lNormal.ValidFrom = lReset.ValidFrom, 'ValidFrom');
+    Assert.IsTrue(lNormal.ValidTo = lReset.ValidTo, 'ValidTo');
+    Assert.IsTrue(lNormal.Tag = lReset.Tag, 'Tag');
+    Assert.IsTrue(lNormal.NumOfExecutionsPerformed = lReset.NumOfExecutionsPerformed, 'NumOfExecutionsPerformed');
+    Assert.IsTrue(lNormal.LastExecution = lReset.LastExecution, 'LastExecution');
+    Assert.IsTrue(lNormal.NextSchedule = lReset.NextSchedule, 'NextSchedule');
+    Assert.IsTrue(lNormal.NextScheduleNeedsResolve = lReset.NextScheduleNeedsResolve, 'NextScheduleNeedsResolve');
+    Assert.IsTrue(lNormal.RetryMaxAttempts = lReset.RetryMaxAttempts, 'RetryMaxAttempts');
+    Assert.IsTrue(lNormal.RetryInitialDelayMs = lReset.RetryInitialDelayMs, 'RetryInitialDelayMs');
+    Assert.IsTrue(lNormal.RetryBackoffMultiplier = lReset.RetryBackoffMultiplier, 'RetryBackoffMultiplier');
+    Assert.IsTrue(lNormal.RetryMaxDelayMs = lReset.RetryMaxDelayMs, 'RetryMaxDelayMs');
+    Assert.IsTrue(lNormal.CompletedThrough = lReset.CompletedThrough, 'CompletedThrough');
+    Replay(lNormal);
+    Replay(lReset);
+  finally
+    RestoreTestEnvironmentVariable(lEnvironment);
+  end;
+end;
+
+procedure TTestRestartCatchUp.ReplayCollision(const aEngine: string);
+begin
+  CheckReplayCollision(aEngine, False);
+end;
+
+procedure TTestRestartCatchUp.OffsetPhaseCollision(const aEngine: string);
+begin
+  CheckReplayCollision(aEngine, True);
+end;
+
+procedure TTestRestartCatchUp.ReviewResetCheckpoint(const aEngine: string);
+begin
+  RunRevocationExamples(aEngine, 1);
+end;
+
+procedure TTestRestartCatchUp.ReviewExpiredPlanRestore(const aEngine: string);
+begin
+  RunRevocationExamples(aEngine, 2);
+end;
+
+procedure TTestRestartCatchUp.ReviewResetExecutionLimit(const aEngine: string);
+begin
+  RunRevocationExamples(aEngine, 3);
+end;
+
+procedure TTestRestartCatchUp.IntervalRevocationPositions(const aEngine: string);
+begin
+  RunRevocationExamples(aEngine, 0);
+end;
+
+procedure TTestRestartCatchUp.CheckSerializedFollower(const aEngine: string; const aRateLimited: Boolean);
+var
+  lEnvironment: TTestEnvSnapshot;
+  lRelease: TEvent;
+  lActual: TArray<Int64>;
+  lEdited, lThirdWaits: Integer;
+  lStarted: UInt64;
+  lCounts: TMaxCronExecutionCountsForTests;
+begin
+  lEnvironment := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  SetTestEnvironmentVariable('MAXCRON_ENGINE', aEngine);
+  Start;
+  lRelease := TEvent.Create(nil, True, False, '');
+  try
+    lEdited := 0;
+    lThirdWaits := 0;
+    ResetMaxCronExecutionCountsForTests;
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 3;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.InvokeMode := imThread;
+    fEvent.OverlapMode := omSerialize;
+    if aRateLimited then
+    begin
+      fEvent.ValidTo := CronInstantUsToDateTime(fBase + 3000000);
+      fCron.GlobalMaxDispatchPerSecond := 1;
+      SetMaxCronAdmissionHook(
+        procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+        begin
+          if aPoint <> cCronPermitWaitForTests then Exit;
+          case GetMaxCronExecutionCountsForTests.Completed of
+            1:
+              if TInterlocked.CompareExchange(lEdited, 1, 0) = 0 then
+                fEvent.ValidFrom := CronInstantUsToDateTime(fBase + 3000000);
+            2: TInterlocked.Increment(lThirdWaits);
+          end;
+        end);
+    end else
+      fEvent.ValidTo := CronInstantUsToDateTime(fBase + 10000000);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        CollectIntervalIdentity(lActual);
+        if Length(lActual) <> 1 then Exit;
+        if lRelease.WaitFor(10000) <> wrSignaled then Exit;
+        if not aRateLimited then
+        begin
+          aSender.ValidFrom := CronInstantUsToDateTime(fBase + 3000000);
+          TInterlocked.Increment(lEdited);
+        end;
+      end;
+    fEvent.Run;
+    if aRateLimited then Advance(4000000) else Advance(3500000);
+    Assert.AreEqual(3, GetMaxCronExecutionCountsForTests.Admitted, 'all old tickets reserved');
+    lRelease.SetEvent;
+    lStarted := TThread.GetTickCount64;
+    while (GetMaxCronLiveExecutionsForTests(fCron) <> 0) and (TThread.GetTickCount64 - lStarted < 10000) do
+      TThread.Sleep(1);
+    Assert.AreEqual(0, GetMaxCronLiveExecutionsForTests(fCron), 'serial chain drained');
+    lCounts := GetMaxCronExecutionCountsForTests;
+    Assert.AreEqual(3, lCounts.Completed, 'three old tickets settled');
+    Assert.AreEqual(1, lEdited, 'edit applied while followers outstanding');
+    if aRateLimited then
+    begin
+      AssertIntervalSlots([fBase div 1000 + 1000, fBase div 1000 + 3000], lActual, 'eligible rate follower');
+      Assert.AreEqual(0, lThirdWaits, 'eligible +3s callback shares the available rate window with rejected +2s');
+      Assert.AreEqual<Int64>(fBase + 3000000, GetMaxCronCompletedThroughForTests(fEvent), 'expired prefix');
+    end else begin
+      AssertIntervalSlots([fBase div 1000 + 1000], lActual, 'old schedule');
+      Assert.AreEqual<Int64>(fBase + 3500000, GetMaxCronCompletedThroughForTests(fEvent), 'settled to reset');
+      fEvent.InvokeMode := imMainThread;
+      Advance(999999);
+      AssertIntervalSlots([fBase div 1000 + 1000], lActual, 'before first reset deadline');
+      Advance(1);
+      Advance(1000000);
+      AssertIntervalSlots([fBase div 1000 + 1000, fBase div 1000 + 4500, fBase div 1000 + 5500],
+        lActual, 'old callback and new schedule');
+    end;
+  finally
+    lRelease.SetEvent;
+    Finish;
+    SetMaxCronAdmissionHook(nil);
+    lRelease.Free;
+    RestoreTestEnvironmentVariable(lEnvironment);
+  end;
+end;
+
+procedure TTestRestartCatchUp.ReviewEnabledFollower(const aEngine: string);
+begin
+  CheckSerializedFollower(aEngine, False);
+end;
+
+procedure TTestRestartCatchUp.RejectedRateFollower(const aEngine: string);
+begin
+  CheckSerializedFollower(aEngine, True);
+end;
+
+procedure TTestRestartCatchUp.IntervalExpiryDisable(const aEngine: string);
+var
+  lEnvironment: TTestEnvSnapshot;
+  lSize, lPosition: Integer;
+  lMode: TmaxCronIntervalMode;
+  lPolicy: TmaxCronMisfirePolicy;
+  lEdit: TIntervalBatchEdit;
+  lWait: TIntervalEditWait;
+  lExpires: Boolean;
+begin
+  lEnvironment := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  try
+    SetTestEnvironmentVariable('MAXCRON_ENGINE', aEngine);
+    for lSize := 1 to 5 do
+      for lPosition := 1 to lSize do
+        for lMode := ivFixedRate to ivFixedDelay do
+          for lPolicy := mpSkip to mpCatchUpAll do
+            for lEdit := Low(TIntervalBatchEdit) to ibeReenable do
+              for lExpires := False to True do
+                CheckIntervalBatchEdit(lSize, lPosition, lEdit, lMode, lPolicy, iewInline, lExpires);
+    for lEdit := Low(TIntervalBatchEdit) to ibeReenable do
+    begin
+      for lWait := iewMain to iewSerial do
+        for lExpires := False to True do
+          CheckIntervalBatchEdit(5, 2, lEdit, ivFixedRate, mpCatchUpAll, lWait, lExpires);
+      for lWait := iewCoalesce to iewWorker do
+        for lExpires := False to True do
+          CheckIntervalBatchEdit(2, 1, lEdit, ivFixedRate, mpCatchUpAll, lWait, lExpires);
+    end;
+  finally
+    RestoreTestEnvironmentVariable(lEnvironment);
+  end;
+end;
+
+procedure TTestRestartCatchUp.CheckSubMsCheckpoint(const aPhaseUs, aWakeOffsetUs: Integer;
+  const aMode: TmaxCronIntervalMode; const aPolicy: TmaxCronMisfirePolicy; const aAfterPass: Boolean);
+const
+  cPeriodUs = 1000000;
+var
+  lRestored: TmaxCron;
+  lLiveSlots, lReplaySlots, lExpected: TArray<Int64>;
+  lDueUs: Int64;
+  lContext: string;
+begin
+  Start;
+  lRestored := nil;
+  try
+    Inc(fNow, aPhaseUs);
+    Inc(fMono, aPhaseUs);
+    if aMode = ivFixedDelay then fEvent.EventPlan := '@every 1s fixed-delay'
+    else fEvent.EventPlan := '@every 1s';
+    fEvent.MisfirePolicy := aPolicy;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        CollectIntervalIdentity(lLiveSlots);
+      end;
+    fEvent.Run;
+    lDueUs := fBase + cPeriodUs;
+    if aAfterPass then
+    begin
+      // Complete at a fractional millisecond, or suppress a late slot with mpSkip.
+      if aPolicy = mpSkip then Advance(2 * cPeriodUs)
+      else Advance(cPeriodUs);
+      lDueUs := (fNow - aPhaseUs) + cPeriodUs;
+      lLiveSlots := nil;
+    end;
+    CaptureSteppedPosition(fCron, fStore, 0);
+    lRestored := TmaxCron.Create(ctPortable);
+    lRestored.ScheduleStore := fStore;
+    Assert.AreEqual(1, lRestored.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aSaved: TMaxCronPersistedEvent)
+      begin
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            CollectIntervalIdentity(lReplaySlots);
+          end;
+      end));
+    lContext := Format('phase=%d wake=%d mode=%d policy=%d afterPass=%s',
+      [aPhaseUs, aWakeOffsetUs, Ord(aMode), Ord(aPolicy), BoolToStr(aAfterPass, True)]);
+    Advance(lDueUs + aWakeOffsetUs - fNow);
+    lRestored.TickAtUtcUs(fNow);
+    AssertIntervalSlots(lLiveSlots, lReplaySlots, lContext + ' live vs restored');
+    if aWakeOffsetUs >= 0 then lExpected := [lDueUs div cCronUsPerMs];
+    AssertIntervalSlots(lExpected, lLiveSlots, lContext + ' first wake');
+  finally
+    lRestored.Free;
+    Finish;
+  end;
+end;
+
+procedure CollectIntervalIdentityUs(var aSlots: TArray<Int64>);
+var
+  lUtcUs, lMonoUs: Int64;
+begin
+  if not CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs) then
+    raise Exception.Create('Missing interval identity');
+  aSlots := aSlots + [lUtcUs];
+end;
+
+procedure TTestRestartCatchUp.CheckRestoreJitter(const aSkew, aOffset: Integer;
+  const aPosition: TIntervalCheckpointKind; const aMode: TmaxCronIntervalMode;
+  const aPolicy: TmaxCronMisfirePolicy);
+const
+  cPeriodUs = 1000000;
+var
+  lOracle, lReplay: TmaxCron;
+  lOracleEvent: IMaxCronEvent;
+  lCheckpoint: TIntervalSavedPosition;
+  lLiveSlots, lReplaySlots: TArray<Int64>;
+  lCompareUs, lWakeUs, lDeadlineUs, lShift: Int64;
+  lArmed, lSampled: Boolean;
+  lContext: string;
+
+
+begin
+  Start;
+  lOracle := TmaxCron.Create(ctPortable);
+  lReplay := nil;
+  try
+    Inc(fNow, 437);
+    Inc(fMono, 437);
+    if aMode = ivFixedDelay then fEvent.EventPlan := '@every 1s fixed-delay'
+    else fEvent.EventPlan := '@every 1s';
+    fCron.DefaultMisfirePolicy := aPolicy;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    lOracle.DefaultMisfirePolicy := aPolicy;
+    lOracle.DefaultMisfireCatchUpLimit := 10;
+    lOracleEvent := lOracle.AddInterval('live clock reference', 1000, aMode);
+    lOracleEvent.InvokeMode := imMainThread;
+    lOracleEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        CollectIntervalIdentityUs(lLiveSlots);
+      end;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        if aPosition = ickInFlight then lCheckpoint := CaptureSteppedPosition(fCron, fStore, 0);
+      end;
+    fEvent.Run;
+    lOracleEvent.Run;
+    if aPosition in [ickInFlight, ickSettled] then
+    begin
+      Advance(cPeriodUs);
+      if aPosition = ickSettled then lOracle.TickAtUtcUs(fNow);
+      lLiveSlots := nil;
+    end;
+    if aPosition <> ickInFlight then
+    begin
+      lCheckpoint := CaptureSteppedPosition(fCron, fStore, 0);
+    end;
+    Assert.AreEqual<NativeInt>(1, Length(lCheckpoint.State), 'checkpoint captured');
+    if aPosition = ickLegacy then
+    begin
+      lCheckpoint.State[0].CompletedThrough := 0;
+      fStore.Save(lCheckpoint.State);
+    end;
+    // A new process has its own monotonic origin. Skew only the UTC read of
+    // the restore pair; subsequent reads use the ordinary clock mapping.
+    lReplay := TmaxCron.Create(ctPortable);
+    lReplay.ScheduleStore := fStore;
+    lReplay.DefaultMisfirePolicy := aPolicy;
+    lReplay.DefaultMisfireCatchUpLimit := 10;
+    Inc(fMono, 50000000);
+    lArmed := False;
+    lSampled := False;
+    SetMaxCronUtcClockHook(
+      function: Int64
+      begin
+        Result := fNow;
+        if lArmed then
+        begin
+          Inc(Result, aSkew);
+          lArmed := False;
+          lSampled := True;
+        end;
+      end);
+    Assert.AreEqual(1, lReplay.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aSaved: TMaxCronPersistedEvent)
+      begin
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            CollectIntervalIdentityUs(lReplaySlots);
+          end;
+        lArmed := True;
+      end));
+    Assert.IsTrue(lSampled, 'restore sampled the skewed clock');
+    lDeadlineUs := fBase + cPeriodUs;
+    if aPosition in [ickInFlight, ickSettled] then Inc(lDeadlineUs, cPeriodUs);
+    lWakeUs := lDeadlineUs + aOffset;
+    if Abs(aOffset) >= cCronUsPerMs then lShift := 0 else lShift := aSkew;
+    lCompareUs := lWakeUs + lShift;
+    fNow := lCompareUs;
+    fMono := 100000000 + (lCompareUs - fBase);
+    lOracle.TickAtUtcUs(fNow);
+    fNow := lWakeUs;
+    fMono := 150000000 + (lWakeUs - fBase);
+    lReplay.TickAtUtcUs(fNow);
+    lContext := Format('restore skew=%d offset=%d checkpoint=%d mode=%d policy=%d',
+      [aSkew, aOffset, Ord(aPosition), Ord(aMode), Ord(aPolicy)]);
+    AssertIntervalSlots(lLiveSlots, lReplaySlots, lContext);
+    if aMode = ivFixedRate then
+    begin
+      fNow := lDeadlineUs + 2 * cPeriodUs + 10000;
+      fMono := 100000000 + (fNow - fBase);
+      lOracle.TickAtUtcUs(fNow);
+      Inc(fMono, 50000000);
+      lReplay.TickAtUtcUs(fNow);
+      AssertIntervalSlots(lLiveSlots, lReplaySlots, lContext + ' next pass');
+    end;
+  finally
+    lOracleEvent := nil;
+    lReplay.Free;
+    lOracle.Free;
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.CheckProjectedValidityMillisecond(const aStepUs: Integer);
+var
+  lSlots: TArray<Int64>;
+  lLastMs: Int64;
+begin
+  Start;
+  try
+    lLastMs := (fBase + 1000000 + aStepUs) div cCronUsPerMs;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.ValidTo := CronMsToDateTime(lLastMs);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        CollectIntervalIdentity(lSlots);
+      end;
+    fEvent.Run;
+    // The pass projects its monotonic deadline using a different UTC sample.
+    Inc(fNow, aStepUs);
+    Advance(2000000);
+    AssertIntervalSlots([lLastMs], lSlots, 'inclusive projected millisecond');
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.IntervalCheckpointPositions(const aEngine: string);
+const
+  cSeed = 107109110;
+  cPhases: array[0..1] of Integer = (437, 999);
+var
+  lEnvironment: TTestEnvSnapshot;
+  lSeed: UInt64;
+  lCases, i, lZone, lMode, lPolicy, lPeriod, lBounds, lWake, lPhase: Integer;
+  lCase: TIntervalReferenceCase;
+  lStarted: UInt64;
+  lOffset, lSkew: Integer;
+  lPosition: TIntervalCheckpointKind;
+  lIntervalMode: TmaxCronIntervalMode;
+  lMisfire: TmaxCronMisfirePolicy;
+  lAfterPass: Boolean;
+begin
+  lEnvironment := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  lSeed := cSeed;
+  lCases := 0;
+  lStarted := TThread.GetTickCount64;
+  try
+    SetTestEnvironmentVariable('MAXCRON_ENGINE', aEngine);
+    for lSkew in TArray<Integer>.Create(-999, -400, -1, 1, 400, 999) do
+      for lOffset in TArray<Integer>.Create(-1000, -1, 0, 1, 1000) do
+        for lPosition := Low(TIntervalCheckpointKind) to High(TIntervalCheckpointKind) do
+          for lIntervalMode := ivFixedRate to ivFixedDelay do
+            for lMisfire := mpSkip to mpCatchUpAll do
+            begin
+              CheckRestoreJitter(lSkew, lOffset, lPosition, lIntervalMode, lMisfire);
+              Inc(lCases);
+            end;
+    CheckProjectedValidityMillisecond(437);
+    CheckProjectedValidityMillisecond(937);
+    CheckProjectedValidityMillisecond(1437);
+    for lPhase in cPhases do
+      for lOffset in TArray<Integer>.Create(-1, 0, 100, lPhase - 1, lPhase, 999500) do
+        for lIntervalMode in [ivFixedRate, ivFixedDelay] do
+          for lMisfire in [mpFireOnceNow, mpSkip, mpCatchUpAll] do
+            for lAfterPass := False to True do
+            begin
+              CheckSubMsCheckpoint(lPhase, lOffset, lIntervalMode, lMisfire, lAfterPass);
+              Inc(lCases);
+            end;
+    SetMaxCronUtcClockHook(function: Int64 begin Result := fNow; end);
+    SetMaxCronMonotonicClockHook(function: Int64 begin Result := fMono; end);
+    for i := 0 to 5 do
+    begin
+      CheckIntervalCheckpointCase(LiteralIntervalCase(i), Format('%s literal %d', [aEngine, i]));
+      Inc(lCases);
+    end;
+    {$IFDEF MAXCRON_LONG_TESTS}
+    for lZone := 0 to 4 do
+      for lMode := 0 to 1 do
+        for lPolicy := 0 to 3 do
+          for lPeriod := 0 to 3 do
+            for lBounds := 0 to 11 do
+              for lWake := 0 to 3 do
+                for lPhase := 0 to 1 do
+                begin
+    {$ELSE}
+    for i := 1 to 800 do
+    begin
+      lZone := DrawIntervalScenario(lSeed, 5);
+      lMode := DrawIntervalScenario(lSeed, 2);
+      lPolicy := DrawIntervalScenario(lSeed, 4);
+      lPeriod := DrawIntervalScenario(lSeed, 4);
+      lBounds := DrawIntervalScenario(lSeed, 12);
+      lWake := DrawIntervalScenario(lSeed, 4);
+      lPhase := DrawIntervalScenario(lSeed, 2);
+    {$ENDIF}
+      lCase := GeneratedIntervalCase(lSeed, lZone, lMode, lPolicy, lPeriod, lBounds, lWake, lPhase);
+      CheckIntervalCheckpointCase(lCase,
+        Format('%s seed=%d case=%d zone=%d mode=%d policy=%d period=%d bounds=%d wake=%d phase=%d',
+          [aEngine, cSeed, lCases, lZone, lMode, lPolicy, lPeriod, lBounds, lWake, lPhase]));
+      Inc(lCases);
+    end;
+    System.WriteLn('INTERVAL_CHECKPOINT_POSITIONS engine=', aEngine, ' cases=', lCases,
+      ' elapsed_ms=', TThread.GetTickCount64 - lStarted);
+  finally
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+    SetCronSystemTimeZoneForTests(nil);
+    RestoreTestEnvironmentVariable(lEnvironment);
+  end;
+end;
+
 procedure TTestRestartCatchUp.PositiveIntervalOutcomes(const aEngine: string);
 const
   cIntervals: array[0..2] of Int64 = (1000, 100000, 5000000);
@@ -1490,10 +3654,11 @@ var
   lState: TMaxCronPersistedEvent;
   lStates: TArray<TMaxCronPersistedEvent>;
   lRestored: TmaxCron;
-  lI, lDelta, lC, lDue, lWake, lExpectedC, lPersistedC, lFrom, lTo, lCursor, lLast, lThrough: Int64;
-  lDues: TArray<Int64>;
-  lSize, lMode, lPolicy, lOffset, lBounds, lCap, lStep, lCalls, lExpectedCalls, lTake, i, lCases: Integer;
-  lEnabled: Boolean;
+  lI, lDelta, lC, lDue, lPersistedC, lFrom, lTo, lLast: Int64;
+  lBatch: TArray<Int64>;
+  lCase: TIntervalReferenceCase;
+  lReference: TIntervalReferenceState;
+  lSize, lMode, lPolicy, lOffset, lBounds, lCap, lStep, lCalls, lExpectedCalls, lCases: Integer;
 begin
   lSavedEngine := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
   try
@@ -1533,8 +3698,23 @@ begin
       lState.ValidFrom := CronInstantUsToDateTime(lFrom);
       lState.ValidTo := CronInstantUsToDateTime(lTo);
       fStore.Save([lState]);
-      lDue := lC + lI; if lDue > fNow + lI then lDue := fNow + lI;
-      lWake := lDue; lExpectedC := lC; lExpectedCalls := 0; lCalls := 0; lLast := 0; lEnabled := True;
+      // Interval eligibility design section 7 item 2. Clamp C + I before applying the anchor floor.
+      lDue := lC + lI;
+      if lDue > fNow + lI then lDue := fNow + lI;
+      if lDue < lFrom then lDue := lFrom;
+      lReference.DeadlineMs := lDue div 1000;
+      lReference.WakeMs := lReference.DeadlineMs;
+      lReference.ThroughMs := lC div 1000;
+      lReference.Enabled := True;
+      lCase := Default(TIntervalReferenceCase);
+      lCase.PeriodMs := lI div 1000;
+      lCase.Mode := TmaxCronIntervalMode(lMode);
+      lCase.Policy := TmaxCronMisfirePolicy(lPolicy);
+      lCase.FromMs := lFrom div 1000;
+      lCase.ToMs := lTo div 1000;
+      lExpectedCalls := 0;
+      lCalls := 0;
+      lLast := 0;
       lContext := Format('positive interval engine=%s I=%d mode=%d policy=%d delta=%d bounds=%d L=%d',
         [aEngine,lI,lMode,lPolicy,lOffset,lBounds,lCap]);
       lRestored := TmaxCron.Create(ctPortable);
@@ -1547,58 +3727,21 @@ begin
           begin aEvent.OnScheduleProc := procedure(aSender: IMaxCronEvent) begin Inc(lCalls); end; end);
         for lStep := 0 to 3 do
         begin
-          if lEnabled and (lWake <= fNow) then
-          begin
-            // Phase 2 4.8 gates the projected first due before choosing outcomes.
-            if (lTo > 0) and (lDue > lTo) then lEnabled := False
-            else if lDue < lFrom then
-            begin
-              lDue := lFrom; lWake := lFrom;
-            end else begin
-              lDues := nil; lCursor := lDue;
-              while lCursor <= fNow do
-              begin
-                lDues := lDues + [lCursor]; Inc(lCursor,lI);
-              end;
-              lTake := Length(lDues);
-              if lPolicy = Ord(mpSkip) then
-              begin if lTake > 1 then lTake := 0; end
-              else if lPolicy = Ord(mpFireOnceNow) then lTake := 1
-              else if lTake > lCap then lTake := lCap;
-              if lMode = 1 then
-              begin
-                if lTake > 0 then
-                begin
-                  lTake := 1; lLast := lDue;
-                end;
-                lThrough := fNow; lDue := fNow + lI;
-              end else if lPolicy = Ord(mpCatchUpAll) then
-              begin
-                for i := 0 to lTake - 1 do lLast := lDues[i];
-                lThrough := lDues[lTake - 1]; lDue := lThrough + lI;
-              end else begin
-                if lTake > 0 then
-                  if lPolicy = Ord(mpFireOnceNow) then lLast := lDues[High(lDues)] else lLast := lDues[0];
-                lThrough := lDues[High(lDues)]; lDue := lCursor;
-              end;
-              // A future checkpoint clamps the due to one interval but never
-              // moves the already completed prefix backwards (ledger C1).
-              if lThrough > lExpectedC then lExpectedC := lThrough;
-              Inc(lExpectedCalls,lTake);
-              lWake := lDue; if lWake <= fNow then lWake := fNow + lI;
-            end;
-          end;
+          // Section 7 items 1 and 6: select on the phase and end at the first
+          // expired slot due in this pass. Items 4 and 5 govern skip and its ledger mark.
+          lBatch := IntervalReferencePass(lReference, lCase, fNow div 1000, lCap);
+          Inc(lExpectedCalls, Length(lBatch));
+          if Length(lBatch) <> 0 then lLast := lBatch[High(lBatch)];
           lRestored.TickAtUtcUs(fNow);
           Assert.AreEqual(lExpectedCalls,lCalls,lContext + ' reference outcomes');
-          Assert.AreEqual(lEnabled,lRestored.Snapshot[0].Enabled,lContext + ' validity outcome');
-          if lEnabled then Assert.AreEqual<Int64>(lDue div 1000,CronDateTimeToMs(lRestored.Snapshot[0].NextSchedule),lContext + ' next');
-          if lExpectedCalls > 0 then Assert.AreEqual<Int64>(lLast div 1000,CronDateTimeToMs(lRestored.Snapshot[0].LastExecution),lContext + ' last outcome');
+          Assert.AreEqual(lReference.Enabled,lRestored.Snapshot[0].Enabled,lContext + ' validity outcome');
+          if lReference.Enabled then Assert.AreEqual<Int64>(lReference.DeadlineMs,
+            CronDateTimeToMs(lRestored.Snapshot[0].NextSchedule),lContext + ' next');
+          if lExpectedCalls > 0 then Assert.AreEqual<Int64>(lLast,
+            CronDateTimeToMs(lRestored.Snapshot[0].LastExecution),lContext + ' last outcome');
           lRestored.SaveScheduleState; fStore.TryLoad(lStates);
-          // R2: save is bounded by the predecessor of the live due because
-          // restore adds I. Ledger C1 still applies only to the in-memory C.
-          lPersistedC := lExpectedC;
-          if lEnabled and (lPersistedC > lDue - lI) then lPersistedC := lDue - lI;
-          Assert.AreEqual<Int64>(lPersistedC,CronDateTimeToInstantUs(lStates[0].CompletedThrough),lContext + ' prefix');
+          lPersistedC := IntervalReferenceSaved(lReference, lCase.PeriodMs);
+          Assert.AreEqual<Int64>(lPersistedC,CronDateTimeToMs(lStates[0].CompletedThrough),lContext + ' prefix');
           Inc(fNow,lI); Inc(fMono,lI);
         end;
       finally
