@@ -773,7 +773,7 @@ begin
         lFreed := True;
       except
         on E: Exception do
-          if E.Message <> 'TmaxCron.Free cannot be called from one of its own callbacks' then
+          if E.Message <> 'TmaxCron.Free timed out waiting for scheduler work to finish' then
             raise;
       end;
     end;

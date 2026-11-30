@@ -119,6 +119,8 @@ begin
 
     // give time for a possible coalesced second run
     TThread.Sleep(800);
+    // Under contention the coalesced worker can start late. Drain admitted work before Free.
+    Assert.IsTrue(Cron.Shutdown(5000, TMaxCronShutdownPolicy.spWait), 'Admitted coalesced work must drain');
 
     Assert.IsTrue(TInterlocked.CompareExchange(ExecCount, 0, 0) <= 2, 'Expected backlog capped to <= 1 pending run');
   finally

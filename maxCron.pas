@@ -4879,20 +4879,15 @@ begin
       if Assigned(gMaxCronDestroyDrainHook) then
         gMaxCronDestroyDrainHook(1);
       {$ENDIF}
-      if (lSharedState.GetInFlightCount > 0) or (lSharedState.GetRunningCount > 0) then
+      lWait := TStopwatch.StartNew;
+      while (lSharedState.GetInFlightCount > 0) or (lSharedState.GetRunningCount > 0) do
       begin
-        lWait := TStopwatch.StartNew;
-        while ((lSharedState.GetInFlightCount > 0) or (lSharedState.GetRunningCount > 0)) and
-          (lWait.ElapsedMilliseconds < cCallbackDrainGraceMs) do
-        begin
-          if TThread.CurrentThread.ThreadID = MainThreadID then
-            CheckSynchronize(1)
-          else
-            TThread.Sleep(1);
-        end;
-
-        if (lSharedState.GetInFlightCount > 0) or (lSharedState.GetRunningCount > 0) then
-          raise Exception.Create('TmaxCron.Free cannot be called from one of its own callbacks');
+        if lWait.ElapsedMilliseconds >= cCallbackDrainGraceMs then
+          raise Exception.Create('TmaxCron.Free timed out waiting for scheduler work to finish');
+        if TThread.CurrentThread.ThreadID = MainThreadID then
+          CheckSynchronize(1)
+        else
+          TThread.Sleep(1);
       end;
     except
       if lDetachedSharedState then

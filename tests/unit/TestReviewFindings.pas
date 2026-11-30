@@ -37,13 +37,12 @@ var
   lCallbackEntered: TEvent;
   lCallbackFinished: TEvent;
   lWaitRes: TWaitResult;
-  lFreeRaised: Integer;
+  lFreeError: string;
 begin
   lCron := nil;
   lCronToFree := nil;
   lCallbackEntered := TEvent.Create(nil, True, False, '');
   lCallbackFinished := TEvent.Create(nil, True, False, '');
-  lFreeRaised := 0;
   try
     lCron := TmaxCron.Create(ctPortable);
     lCronToFree := lCron;
@@ -58,8 +57,8 @@ begin
         try
           lCronToFree.Free;
         except
-          on Exception do
-            TInterlocked.Exchange(lFreeRaised, 1);
+          on E: Exception do
+            lFreeError := E.Message;
         end;
         lCallbackFinished.SetEvent;
       end;
@@ -73,8 +72,7 @@ begin
     lWaitRes := lCallbackFinished.WaitFor(1500);
     Assert.AreEqual(TWaitResult.wrSignaled, lWaitRes,
       'Free called from callback should fail fast instead of deadlocking');
-    Assert.AreEqual(1, TInterlocked.CompareExchange(lFreeRaised, 0, 0),
-      'Expected re-entrant free protection when freeing from own callback');
+    Assert.AreEqual('TmaxCron.Free cannot be called from one of its own callbacks', lFreeError);
   finally
     if lCron <> nil then
       lCron.Free;
@@ -87,25 +85,13 @@ procedure TTestReviewFindings.Free_FromOtherThreadWhileCallbackRunning_ShouldFai
 var
   lCron: TmaxCron;
   lEvent: IMaxCronEvent;
-  lCallbackEntered: TEvent;
-  lCallbackGate: TEvent;
-  lFreeDone: TEvent;
-  lFreeRaised: Integer;
-  lFreeSucceeded: Integer;
-  lFreeReturned: Integer;
-  lWaitRes: TWaitResult;
-  lFreeThread: TThread;
+  lCallbackEntered, lCallbackGate: TEvent;
 begin
   lCron := nil;
   lCallbackEntered := TEvent.Create(nil, True, False, '');
   lCallbackGate := TEvent.Create(nil, True, False, '');
-  lFreeDone := TEvent.Create(nil, True, False, '');
-  lFreeRaised := 0;
-  lFreeSucceeded := 0;
-  lFreeReturned := 0;
   try
     lCron := TmaxCron.Create(ctPortable);
-
     lEvent := lCron.Add('CrossThreadFree');
     lEvent.EventPlan := '* * * * * * * 1';
     lEvent.InvokeMode := imThread;
@@ -114,48 +100,31 @@ begin
       procedure(aSender: IMaxCronEvent)
       begin
         lCallbackEntered.SetEvent;
-        lCallbackGate.WaitFor(3000);
+        lCallbackGate.WaitFor(5000);
       end;
     lEvent.Run;
-
     lCron.TickAt(lEvent.NextSchedule);
+    Assert.AreEqual(TWaitResult.wrSignaled, lCallbackEntered.WaitFor(2000), 'Callback did not start');
 
-    lWaitRes := lCallbackEntered.WaitFor(2000);
-    Assert.AreEqual(TWaitResult.wrSignaled, lWaitRes, 'Callback did not start');
-
-    lFreeThread := TThread.CreateAnonymousThread(
+    Assert.WillRaiseWithMessage(
       procedure
       begin
-        try
-          lCron.Free;
-          TInterlocked.Exchange(lFreeSucceeded, 1);
-        except
-          on Exception do
-            TInterlocked.Exchange(lFreeRaised, 1);
-        end;
-        TInterlocked.Exchange(lFreeReturned, 1);
-        lFreeDone.SetEvent;
-      end);
-    lFreeThread.FreeOnTerminate := True;
-    lFreeThread.Start;
-
-    TThread.Sleep(100);
-    lCallbackGate.SetEvent;
-
-    lWaitRes := lFreeDone.WaitFor(3000);
-    Assert.AreEqual(TWaitResult.wrSignaled, lWaitRes, 'Free did not return in time');
-    Assert.AreEqual(1, TInterlocked.CompareExchange(lFreeRaised, 0, 0),
-      'Expected fail-fast re-entrant free protection while callback is active');
+        lCron.Free;
+        lCron := nil;
+      end,
+      Exception, 'TmaxCron.Free timed out waiting for scheduler work to finish');
   finally
     lCallbackGate.SetEvent;
-    lFreeDone.WaitFor(3000);
-    if (lCron <> nil) and
-      (TInterlocked.CompareExchange(lFreeSucceeded, 0, 0) = 0) and
-      (TInterlocked.CompareExchange(lFreeReturned, 0, 0) = 1) then
-      lCron.Free;
-    lFreeDone.Free;
-    lCallbackGate.Free;
-    lCallbackEntered.Free;
+    try
+      if lCron <> nil then
+      begin
+        Assert.IsTrue(lCron.Shutdown(3000, spWait), 'Released callback must drain');
+        lCron.Free;
+      end;
+    finally
+      lCallbackGate.Free;
+      lCallbackEntered.Free;
+    end;
   end;
 end;
 
