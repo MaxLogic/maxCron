@@ -1162,6 +1162,8 @@ type
     fFromHandoff: Boolean;
     function TryMove(const aFrom, aTo: TCronExecutionState): Boolean;
     procedure ApplyTerminal(const aFrom, aTo: TCronExecutionState);
+    procedure SettleAndDispatchFollowers(const aTo: TCronExecutionState;
+      const aChain: TArray<ICronExecution>; const aSuccessor: ICronExecution);
     procedure EnterRunning;
     procedure LeaveCallback;
     procedure Launch;
@@ -7089,10 +7091,27 @@ begin
   end;
 end;
 
+procedure TCronExecution.SettleAndDispatchFollowers(const aTo: TCronExecutionState;
+  const aChain: TArray<ICronExecution>; const aSuccessor: ICronExecution);
+var
+  lMember: ICronExecution;
+begin
+  try
+    if aTo <> TCronExecutionState.cesCompleted then
+      fEvent.RollbackReservedExecution;
+    fEvent.FinishDispatch(fTicket, aTo = TCronExecutionState.cesDiscarded);
+  finally
+    for lMember in aChain do
+      lMember.AsObject.Finish(TCronExecutionState.cesPending, aTo);
+    if aSuccessor <> nil then
+      aSuccessor.AsObject.StartSuccessor;
+  end;
+end;
+
 procedure TCronExecution.ApplyTerminal(const aFrom, aTo: TCronExecutionState);
 var
   lChain: TArray<ICronExecution>;
-  lMember, lSuccessor: ICronExecution;
+  lSuccessor: ICronExecution;
   lNext: TCronExecution;
 begin
   try
@@ -7130,16 +7149,9 @@ begin
       end;
     end;
 
-    try
-      if aTo <> TCronExecutionState.cesCompleted then
-        fEvent.RollbackReservedExecution;
-      fEvent.FinishDispatch(fTicket, aTo = TCronExecutionState.cesDiscarded);
-    finally
-      for lMember in lChain do
-        lMember.AsObject.Finish(TCronExecutionState.cesPending, aTo);
-      if lSuccessor <> nil then
-        lSuccessor.AsObject.StartSuccessor;
-    end;
+    // On Delphi Linux64 a raise inside a nested finally can skip the outer
+    // finally in the same frame. Keep the handoff in a separate routine.
+    SettleAndDispatchFollowers(aTo, lChain, lSuccessor);
   finally
     if fLive then
     begin
