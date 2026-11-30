@@ -95,6 +95,11 @@ type
     [Test] procedure RetryOutcomes;
     [Test] procedure IntervalCheckpoints;
     [Test] procedure RestoreAndBinder;
+    [Test] procedure ReplacementBinderFailurePreservesEvents;
+    [Test] procedure ReplacementRestoreAfterShutdownSkipsBinder;
+    [TestCase('Replace', '1')]
+    [TestCase('Merge', '0')]
+    procedure RestoreConcurrentDelete(const aReplace: Integer);
     [Test] procedure RestoreAutomaticReplay;
     [Test] procedure GeneratedPlainRestore;
     [Test] procedure IntervalRestoreMatrix;
@@ -104,6 +109,19 @@ type
     [Test] procedure QueuedAndAbandonedWindows;
     [Test] procedure QuiescentEquivalence;
     [Test] procedure UtcOverlapCheckpoint;
+    [TestCase('Plan', '0')]
+    [TestCase('Duplicate', '1')]
+    [TestCase('Zone', '2')]
+    procedure InvalidReplacementPreservesEvents(const aInvalidRow: Integer);
+    [Test] procedure SaveSkipsUnnamedEvent;
+    [TestCase('Replace', '1')]
+    [TestCase('Merge', '0')]
+    procedure RestoreSkipsLegacyUnnamedRow(const aReplace: Integer);
+    [Test] procedure StoppedCronHistory;
+    [Test] procedure ExpiredIntervalHistory;
+    [TestCase('Backward', '0')]
+    [TestCase('ForwardAmbiguous', '1')]
+    procedure LegacyFoldNextDue(const aCase: Integer);
     [Test] procedure IntervalBatchCrashWindow;
     [Test] procedure CheckpointBoundaryRepresentations;
     [Test] procedure IntervalBatchDispatchFailure;
@@ -508,7 +526,7 @@ begin
     lRestored.Clear;
     lRaised := False;
     try
-      lRestored.RestoreScheduleState(True,
+      lRestored.RestoreScheduleState(False,
         procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
         begin raise Exception.Create('binder failure'); end);
     except
@@ -523,6 +541,181 @@ begin
       CronDateTimeToInstantUs(lRestored.Snapshot[0].NextSchedule), 'binder plan applies before search');
   finally
     lRestored.Free;
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.ReplacementBinderFailurePreservesEvents;
+var
+  lOther, lFirstBound, lSecondBound: IMaxCronEvent;
+  lFirst, lSecond, lThird: TMaxCronPersistedEvent;
+  lEvents: TArray<IMaxCronEvent>;
+  lBeforeFirst, lBeforeOther: TDateTime;
+  lError: string;
+  lBinderCalls, lCallbackCalls: Integer;
+begin
+  Start;
+  try
+    fEvent.Run;
+    lOther := fCron.Add('other');
+    lOther.EventPlan := '@every 2s';
+    lOther.Run;
+    lBeforeFirst := fEvent.NextSchedule;
+    lBeforeOther := lOther.NextSchedule;
+    lFirst := Default(TMaxCronPersistedEvent);
+    lFirst.Name := 'first';
+    lFirst.EventPlan := '@every 1s';
+    lFirst.Enabled := True;
+    lFirst.InvokeMode := imMainThread;
+    lSecond := lFirst;
+    lSecond.Name := 'second';
+    lThird := lFirst;
+    lThird.Name := 'third';
+    fStore.Save([lFirst, lSecond, lThird]);
+    lError := '';
+    lBinderCalls := 0;
+    lCallbackCalls := 0;
+    try
+      fCron.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+        begin
+          Inc(lBinderCalls);
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              if aSender = aEvent then Inc(lCallbackCalls);
+            end;
+          if aState.Name = 'second' then
+          begin
+            lSecondBound := aEvent;
+            raise EInvalidOp.Create('second binder rejected configuration');
+          end;
+          lFirstBound := aEvent;
+        end);
+    except
+      on E: EInvalidOp do lError := E.Message;
+    end;
+    Assert.AreEqual('second binder rejected configuration', lError);
+    Assert.AreEqual(2, lBinderCalls);
+    Assert.IsTrue(fEvent.Enabled and lOther.Enabled, 'both incumbents stay enabled');
+    lEvents := fCron.Snapshot;
+    Assert.AreEqual<NativeInt>(2, Length(lEvents));
+    Assert.IsTrue((lEvents[0] = fEvent) and (lEvents[1] = lOther), 'only the incumbents are registered');
+    Assert.AreEqual<TDateTime>(lBeforeFirst, fEvent.NextSchedule);
+    Assert.AreEqual<TDateTime>(lBeforeOther, lOther.NextSchedule);
+    Assert.IsFalse(lFirstBound.Enabled or lSecondBound.Enabled);
+    Assert.IsFalse(Assigned(lFirstBound.OnScheduleProc) or Assigned(lSecondBound.OnScheduleProc),
+      'discard releases callbacks even when the binder kept event handles');
+    Advance(1000000);
+    Assert.AreEqual(0, lCallbackCalls, 'discarded interval did not dispatch');
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.ReplacementRestoreAfterShutdownSkipsBinder;
+var
+  lState: TMaxCronPersistedEvent;
+  lError: string;
+  lBinderCalls: Integer;
+begin
+  Start;
+  try
+    lState := Default(TMaxCronPersistedEvent);
+    lState.Name := 'incoming';
+    lState.EventPlan := '@every 1s';
+    lState.Enabled := True;
+    fStore.Save([lState]);
+    Assert.IsTrue(fCron.Shutdown(5000));
+    lError := '';
+    lBinderCalls := 0;
+    try
+      fCron.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          Inc(lBinderCalls);
+        end);
+    except
+      on E: Exception do lError := E.Message;
+    end;
+    Assert.AreEqual('Scheduler is shut down', lError);
+    Assert.AreEqual(0, lBinderCalls, 'shutdown rejects replacement before calling the binder');
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.RestoreConcurrentDelete(const aReplace: Integer);
+var
+  lFirst, lSecond: TMaxCronPersistedEvent;
+  lDeletedEvent, lSecondBound: IMaxCronEvent;
+  lThread: TThread;
+  lDone: TEvent;
+  lRemoved: Boolean;
+  lRestoredCount: Integer;
+  lEvents: TArray<IMaxCronEvent>;
+begin
+  Start;
+  lThread := nil;
+  lDone := TEvent.Create;
+  try
+    lFirst := Default(TMaxCronPersistedEvent);
+    lFirst.Name := 'first';
+    lFirst.EventPlan := '@every 1s';
+    lFirst.Enabled := True;
+    lSecond := lFirst;
+    lSecond.Name := 'second';
+    fStore.Save([lFirst, lSecond]);
+    lRemoved := False;
+    lRestoredCount := fCron.RestoreScheduleState(aReplace = 1,
+      procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+      begin
+        if aState.Name = 'second' then lSecondBound := aEvent;
+        if ((aReplace = 1) and (aState.Name = 'first')) or
+          ((aReplace = 0) and (aState.Name = 'second')) then
+        begin
+          lThread := TThread.CreateAnonymousThread(
+            procedure
+            var
+              lEvent: IMaxCronEvent;
+            begin
+              try
+                for lEvent in fCron.Snapshot do
+                  if lEvent.Name = 'second' then lDeletedEvent := lEvent;
+                lRemoved := fCron.Delete('second');
+              finally
+                lDone.SetEvent;
+              end;
+            end);
+          lThread.FreeOnTerminate := False;
+          lThread.Start;
+          Assert.IsTrue(lDone.WaitFor(5000) = TWaitResult.wrSignaled, 'deletion completes while binder runs');
+        end;
+      end);
+    lEvents := fCron.Snapshot;
+    if lRemoved then
+    begin
+      Assert.IsTrue(lDeletedEvent <> nil);
+      Assert.IsFalse(lDeletedEvent.Enabled, 'a successfully deleted event must stay disabled');
+    end;
+    if aReplace = 1 then
+    begin
+      Assert.IsFalse(lRemoved, 'replacement rows are invisible until publication');
+      Assert.AreEqual<NativeInt>(2, Length(lEvents));
+      Assert.AreEqual<NativeInt>(Length(lEvents), lRestoredCount);
+      Assert.IsTrue(lEvents[1] = lSecondBound);
+      Assert.IsTrue(lSecondBound.Enabled);
+      Assert.IsTrue(fCron.Delete(lSecondBound), 'deletion wins after publication');
+      Assert.IsFalse(lSecondBound.Enabled);
+    end else begin
+      Assert.IsTrue(lRemoved, 'merge binder still runs on a registered event');
+      Assert.IsTrue(lDeletedEvent = lSecondBound);
+      Assert.AreEqual<NativeInt>(2, Length(lEvents), 'one incumbent and one restored row');
+      Assert.AreEqual(1, lRestoredCount, 'do not count a row deleted during binding');
+    end;
+  finally
+    lThread.Free;
+    lDone.Free;
     Finish;
   end;
 end;
@@ -1118,6 +1311,255 @@ begin
     Assert.AreEqual(1, lCalls, 'second repeated-hour instance retained');
   finally
     lRestored.Free;
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.InvalidReplacementPreservesEvents(const aInvalidRow: Integer);
+var
+  lOther: IMaxCronEvent;
+  lFirst, lSecond: TMaxCronPersistedEvent;
+  lBeforeFirst, lBeforeSecond: TDateTime;
+  lExpectedError: string;
+  lEvents: TArray<IMaxCronEvent>;
+  lBinderCalls: Integer;
+  lRaised: Boolean;
+begin
+  Start;
+  try
+    fEvent.Run;
+    lOther := fCron.Add('other');
+    lOther.EventPlan := '*/10 * * * *';
+    lOther.Run;
+    lBeforeFirst := fEvent.NextSchedule;
+    lBeforeSecond := lOther.NextSchedule;
+    lFirst := Default(TMaxCronPersistedEvent);
+    lFirst.Name := 'replacement';
+    lFirst.EventPlan := '* * * * *';
+    lFirst.TimeZoneId := 'UTC';
+    lFirst.Enabled := True;
+    lSecond := lFirst;
+    lSecond.Name := 'invalid';
+    case aInvalidRow of
+      0:
+        begin
+          lSecond.EventPlan := 'invalid';
+          lExpectedError := 'Cron plan must have exactly 5 fields';
+        end;
+      1:
+        begin
+          lSecond.Name := ' REPLACEMENT ';
+          lExpectedError := 'already exists';
+        end;
+    else
+      begin
+        lSecond.TimeZoneId := 'bad zone!';
+        lExpectedError := 'Invalid timezone';
+      end;
+    end;
+    fStore.Save([lFirst, lSecond]);
+    lBinderCalls := 0;
+    lRaised := False;
+    try
+      fCron.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aSaved: TMaxCronPersistedEvent)
+        begin
+          Inc(lBinderCalls);
+        end);
+    except
+      on E: Exception do
+      begin
+        Assert.IsTrue(Pos(lExpectedError, E.Message) > 0, E.Message);
+        lRaised := True;
+      end;
+    end;
+    lEvents := fCron.Snapshot;
+    Assert.AreEqual<NativeInt>(2, Length(lEvents));
+    Assert.IsTrue(lEvents[0] = fEvent, 'first original event retained');
+    Assert.IsTrue(lEvents[1] = lOther, 'second original event retained');
+    Assert.IsTrue(fEvent.Enabled and lOther.Enabled, 'both originals stay enabled');
+    Assert.AreEqual<TDateTime>(lBeforeFirst, fEvent.NextSchedule);
+    Assert.AreEqual<TDateTime>(lBeforeSecond, lOther.NextSchedule);
+    Assert.IsTrue(lRaised, 'invalid replacement must raise');
+    Assert.AreEqual(0, lBinderCalls, 'no binder calls for invalid replacement');
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.SaveSkipsUnnamedEvent;
+var
+  lUnnamed: IMaxCronEvent;
+  lOldRow: TMaxCronPersistedEvent;
+  lRows: TArray<TMaxCronPersistedEvent>;
+begin
+  Start;
+  try
+    lOldRow := Default(TMaxCronPersistedEvent);
+    lOldRow.Name := 'old stored event';
+    fStore.Save([lOldRow]);
+    lUnnamed := fCron.Add('');
+    lUnnamed.EventPlan := '* * * * *';
+    Assert.AreEqual(1, fCron.SaveScheduleState, 'only named events count as saved');
+    Assert.IsTrue(fStore.TryLoad(lRows));
+    Assert.AreEqual<NativeInt>(1, Length(lRows), 'only the named event is saved');
+    Assert.AreEqual('restart', lRows[0].Name);
+    Assert.IsTrue(fCron.Delete(fEvent));
+    Assert.AreEqual(0, fCron.SaveScheduleState);
+    Assert.IsTrue(fStore.TryLoad(lRows));
+    Assert.AreEqual<NativeInt>(0, Length(lRows), 'an all-unnamed save still replaces the stored rows');
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.RestoreSkipsLegacyUnnamedRow(const aReplace: Integer);
+var
+  lFirst, lUnnamed, lSecond: TMaxCronPersistedEvent;
+  lEvents: TArray<IMaxCronEvent>;
+  lBinderCalls: Integer;
+begin
+  Start;
+  try
+    fEvent.Run;
+    lFirst := Default(TMaxCronPersistedEvent);
+    lFirst.Name := 'first';
+    lFirst.EventPlan := '* * * * *';
+    lFirst.TimeZoneId := 'UTC';
+    lFirst.Enabled := True;
+    lSecond := lFirst;
+    lSecond.Name := 'second';
+    lUnnamed := lFirst;
+    lUnnamed.Name := ' ';
+    lUnnamed.EventPlan := 'ignored';
+    fStore.Save([lFirst, lUnnamed, lSecond]);
+    lBinderCalls := 0;
+    Assert.AreEqual(2, fCron.RestoreScheduleState(aReplace = 1,
+      procedure(const aEvent: IMaxCronEvent; const aSaved: TMaxCronPersistedEvent)
+      begin
+        Inc(lBinderCalls);
+      end));
+    Assert.AreEqual(2, lBinderCalls);
+    lEvents := fCron.Snapshot;
+    Assert.AreEqual<NativeInt>(3 - aReplace, Length(lEvents));
+    Assert.AreEqual('first', lEvents[1 - aReplace].Name);
+    Assert.AreEqual('second', lEvents[2 - aReplace].Name);
+    Assert.IsTrue(lEvents[1 - aReplace].Enabled and lEvents[2 - aReplace].Enabled);
+    Assert.AreEqual(aReplace = 0, fEvent.Enabled, 'the incumbent follows the restore mode');
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.StoppedCronHistory;
+var
+  lBefore, lAfter: TMaxCronPersistedEvent;
+  lEvent: IMaxCronEvent;
+  i: Integer;
+begin
+  Start;
+  try
+    fEvent.OnScheduleProc := procedure(aSender: IMaxCronEvent) begin end;
+    fEvent.Run;
+    for i := 1 to 3 do
+      Advance(1000000);
+    fEvent.Stop;
+    lBefore := Saved;
+    Assert.AreEqual<UInt64>(3, lBefore.NumOfExecutionsPerformed);
+    Assert.AreEqual<Int64>(fNow, CronDateTimeToInstantUs(lBefore.LastExecution));
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True));
+    lEvent := fCron.Snapshot[0];
+    Assert.IsTrue(lEvent <> fEvent, 'valid replacement installs a new event');
+    Assert.IsFalse(lEvent.Enabled);
+    Assert.AreEqual<UInt64>(3, lEvent.NumOfExecutionsPerformed);
+    Assert.AreEqual<TDateTime>(lBefore.LastExecution, lEvent.LastExecution);
+    lAfter := Saved;
+    Assert.AreEqual<UInt64>(3, lAfter.NumOfExecutionsPerformed);
+    Assert.AreEqual<TDateTime>(lBefore.LastExecution, lAfter.LastExecution);
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.ExpiredIntervalHistory;
+var
+  lBefore, lAfter: TMaxCronPersistedEvent;
+  lCalls: Integer;
+begin
+  Start;
+  try
+    lCalls := 0;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.ValidTo := CronInstantUsToDateTime(fNow + 1000000);
+    fEvent.OnScheduleProc := procedure(aSender: IMaxCronEvent) begin Inc(lCalls); end;
+    fEvent.Run;
+    Advance(1000000);
+    Advance(1000000);
+    Assert.AreEqual(1, lCalls);
+    lBefore := Saved;
+    Assert.IsFalse(lBefore.Enabled, 'interval expired before save');
+    Assert.AreEqual<UInt64>(1, lBefore.NumOfExecutionsPerformed);
+    Assert.AreEqual<Int64>(fBase + 1000000, CronDateTimeToInstantUs(lBefore.LastExecution));
+    Assert.AreEqual<Int64>(fBase + 1000000, CronDateTimeToInstantUs(lBefore.CompletedThrough));
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True));
+    lAfter := Saved;
+    Assert.IsFalse(lAfter.Enabled);
+    Assert.AreEqual<UInt64>(1, lAfter.NumOfExecutionsPerformed);
+    Assert.AreEqual<TDateTime>(lBefore.LastExecution, lAfter.LastExecution);
+    Assert.AreEqual<TDateTime>(lBefore.CompletedThrough, lAfter.CompletedThrough);
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.LegacyFoldNextDue(const aCase: Integer);
+var
+  lRow: TMaxCronPersistedEvent;
+  lDueUtcUs, lMonoUs, lFirstDueUtcUs: Int64;
+  lCalls: Integer;
+begin
+  Start;
+  try
+    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(CreateCronZone('legacy Warsaw', FakeZoneSource(0))));
+    lRow := Default(TMaxCronPersistedEvent);
+    lRow.Name := 'fold';
+    lRow.EventPlan := '0,30 2 * * *';
+    lRow.Enabled := True;
+    lRow.TimeZoneId := 'LOCAL';
+    lRow.DstFallPolicy := dfpRunTwice;
+    lRow.InvokeMode := imMainThread;
+    lRow.MisfirePolicy := mpCatchUpAll;
+    if aCase = 0 then
+    begin
+      lRow.LastExecution := EncodeDateTime(2026, 10, 25, 2, 30, 0, 0);
+      lRow.NextSchedule := EncodeDateTime(2026, 10, 25, 2, 0, 0, 0);
+      fNow := ZoneMs(2026, 10, 25, 0, 45) * cCronUsPerMs;
+    end else begin
+      lRow.LastExecution := EncodeDateTime(2026, 10, 25, 2, 0, 0, 0);
+      lRow.NextSchedule := EncodeDateTime(2026, 10, 25, 2, 30, 0, 0);
+      fNow := ZoneMs(2026, 10, 25, 1, 15) * cCronUsPerMs;
+    end;
+    fStore.Save([lRow]);
+    lCalls := 0;
+    lFirstDueUtcUs := 0;
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aSaved: TMaxCronPersistedEvent)
+      begin
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            Inc(lCalls);
+            if (lCalls = 1) and CurrentMaxCronOccurrenceForTests(lDueUtcUs, lMonoUs) then
+              lFirstDueUtcUs := lDueUtcUs;
+          end;
+      end));
+    fCron.TickAtUtcUs(fNow);
+    Assert.AreEqual(0, lCalls, 'do not replay the first mapping of the saved due');
+    fNow := ZoneMs(2026, 10, 25, 1, 30 * aCase) * cCronUsPerMs;
+    fCron.TickAtUtcUs(fNow);
+    Assert.AreEqual(1, lCalls, 'the second mapping remains due');
+    Assert.AreEqual<Int64>(fNow, lFirstDueUtcUs, 'the restored UTC occurrence');
+  finally
     Finish;
   end;
 end;
@@ -2267,9 +2709,8 @@ begin
       Assert.AreEqual(lState.Enabled, lRestoredEvent.Enabled, aContext + ' final restored enabled');
       CheckIntervalSavedThrough(CaptureSteppedPosition(lRestored, lReplayStore, 0),
         lExpectedThrough, aContext + ' final restored');
-      if lPosition.State[0].Enabled then
-        Assert.AreEqual<UInt64>(lLiveEvent.NumOfExecutionsPerformed, lRestoredEvent.NumOfExecutionsPerformed,
-          aContext + ' restored execution count');
+      Assert.AreEqual<UInt64>(lLiveEvent.NumOfExecutionsPerformed, lRestoredEvent.NumOfExecutionsPerformed,
+        aContext + ' restored execution count');
       lRestoredEvent := nil;
       FreeAndNil(lRestored);
     end;

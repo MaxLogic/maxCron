@@ -73,6 +73,7 @@ var
   lBeforeSecondary: IMaxCronEvent;
   lAfterPrimary: IMaxCronEvent;
   lAfterSecondary: IMaxCronEvent;
+  lPrevious: IMaxCronEvent;
   lSavedCount: Integer;
   lRestoredCount: Integer;
 begin
@@ -125,6 +126,9 @@ begin
   lRestoredCron := TmaxCron.Create(ctPortable);
   try
     lRestoredCron.ScheduleStore := lStore;
+    lPrevious := lRestoredCron.Add('PersistentPrimary');
+    lPrevious.EventPlan := '0 * * * *';
+    lPrevious.Run;
     lRestoredCount := lRestoredCron.RestoreScheduleState;
     Assert.AreEqual(2, lRestoredCount, 'Expected two events to be restored');
 
@@ -135,6 +139,9 @@ begin
     lAfterSecondary := FindEventByName(lAfter, 'PersistentSecondary');
     Assert.IsNotNull(lAfterPrimary, 'Expected primary event after restore');
     Assert.IsNotNull(lAfterSecondary, 'Expected secondary event after restore');
+    Assert.IsTrue(lAfterPrimary <> lPrevious, 'Replacement installs a new event with the same name');
+    Assert.IsFalse(lPrevious.Enabled, 'The old event is retired');
+    Assert.IsTrue(lAfterPrimary.Enabled, 'The replacement stays enabled');
 
     Assert.AreEqual(lBeforePrimary.EventPlan, lAfterPrimary.EventPlan, 'Primary plan should be restored');
     Assert.AreEqual(Integer(lBeforePrimary.InvokeMode), Integer(lAfterPrimary.InvokeMode),

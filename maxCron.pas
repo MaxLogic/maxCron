@@ -453,6 +453,8 @@ type
     fAsyncLock: TCriticalSection;
     function EventNameKey(const aName: string): string;
     function NormalizeEventName(const aName: string): string;
+    function CreateDetachedEvent(const aNormalizedName: string; const aReservedId: Int64 = 0): IMaxCronEvent;
+    procedure RegisterEventLocked(const aEvent: IMaxCronEvent);
     function FindIndexByNameLocked(const aName: string): Integer;
     function FindIndexByIdLocked(const aId: Int64): Integer;
     function TryGetEventByIdLocked(const aId: Int64; out aEventItem: IMaxCronEvent): Boolean;
@@ -932,6 +934,7 @@ type
       TCronTimeZoneKind = (ctzLocal, ctzUtc, ctzFixedOffset, ctzNamed);
   private
     fSharedState: ICronSharedState;
+    fRegistered: Boolean;
     fScheduler: TCronSchedulePlan;
     fScheduleKind: TCronScheduleKind;
     fIntervalMs: Cardinal;
@@ -1017,6 +1020,7 @@ type
     function GetIntervalMs: Cardinal;
     function GetIntervalMode: TmaxCronIntervalMode;
     function GetExecutionLimitLocked: LongWord;
+    procedure MarkSchedulerHeapDirty;
     procedure PublishIntervalWakeLocked;
     procedure ResumeCapacityWakeLocked;
     procedure SetIntervalWakeLocked(const aWakeUs: Int64; const aHasDeadline: Boolean = True);
@@ -1025,6 +1029,7 @@ type
     procedure ResetIntervalScheduleLocked;
     procedure RestoreIntervalCheckpointLocked(const aCheckUs: Int64);
     function RestoreIntervalDueLocked(const aSavedNext: TDateTime): Boolean;
+    function RestoreExecutionState(const aState: TMaxCronPersistedEvent): Boolean;
     function CompleteIntervalRun(const aRunGeneration: UInt64): Int64;
     procedure ProcessIntervalDue(const aClock: TmaxCron.TIntervalPassClock; var aDispatchError: TObject);
     function GetEventPlan: string;
@@ -1930,8 +1935,14 @@ end;
 
 procedure TmaxCronEvent.PublishIntervalWakeLocked;
 begin
-  if fSharedState <> nil then
+  if fRegistered and (fSharedState <> nil) then
     fSharedState.PublishIntervalWake(fId, fIntervalWakeUs, fIntervalHasDeadline and not fIntervalWakeParked);
+end;
+
+procedure TmaxCronEvent.MarkSchedulerHeapDirty;
+begin
+  if fRegistered and (fSharedState <> nil) then
+    fSharedState.MarkHeapDirty;
 end;
 
 procedure TmaxCronEvent.ResumeCapacityWakeLocked;
@@ -2322,14 +2333,14 @@ begin
   lFindResult := FindNextDueUtc(lBaseUtcMs, CronSystemZoneRules, lDueUtcMs);
   fNextScheduleNeedsResolve := lFindResult = TFindNextScheduleResult.fnsSearchLimitReached;
   if lFindResult = TFindNextScheduleResult.fnsNotFound then DisableAutomaticallyLocked;
-  if fSharedState <> nil then fSharedState.MarkHeapDirty;
+  MarkSchedulerHeapDirty;
 end;
 
 function TmaxCronEvent.RestoreCronDueLocked(const aNext, aLast: TDateTime; const aNeedsResolve: Boolean): Boolean;
 var
   lHost: ICronZoneRules;
-  lMap: TCronLocalMapping;
-  lDueUtcMs, lNextMs: Int64;
+  lMap, lLastMap: TCronLocalMapping;
+  lBaseUtcMs, lDueUtcMs, lNextMs: Int64;
   lFindResult: TFindNextScheduleResult;
 begin
   Result := False;
@@ -2353,14 +2364,26 @@ begin
     fNextDueUtcMs := lMap.FirstUtcMs;
     fDueBaseUtcMs := lMap.FirstUtcMs - cCronMsPerSecond;
     if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then fDueHostZone := lHost;
-  end else if (lMap.Kind = clkOverlap) and (CronDateTimeToMs(aLast) = lNextMs) then
-  begin
-    fNextDueUtcMs := lMap.SecondUtcMs;
-    fLastDueUtcMs := lMap.FirstUtcMs;
-    fDueBaseUtcMs := lMap.FirstUtcMs;
-    if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then fDueHostZone := lHost;
   end else begin
-    lFindResult := FindNextDueUtc(lMap.FirstUtcMs - cCronMsPerSecond, lHost, lDueUtcMs);
+    lBaseUtcMs := lMap.FirstUtcMs - cCronMsPerSecond;
+    if (lMap.Kind = clkOverlap) and (fLastDueUtcMs <> Low(Int64)) then
+    begin
+      // An increasing wall-clock pair can fit in either pass through the
+      // fold. Favor the later history if the policy allows that pass.
+      if (fLastDueUtcMs < lMap.FirstUtcMs) and
+        ((fTimeZoneKind <> TCronTimeZoneKind.ctzLocal) or
+        (fDstFallPolicy in [dfpRunTwice, dfpRunOncePreferSecondInstance])) then
+      begin
+        lLastMap := lHost.MapLocal(CronDateTimeToMs(aLast));
+        if (lLastMap.Kind = clkOverlap) and (lLastMap.SecondUtcMs >= lMap.FirstUtcMs) and
+          (lLastMap.SecondUtcMs < lMap.SecondUtcMs) then
+          fLastDueUtcMs := lLastMap.SecondUtcMs;
+      end;
+      // A decreasing or equal wall-clock pair can still be successive UTC
+      // dues. Search after the last run instead of replaying the first mapping.
+      if lMap.FirstUtcMs <= fLastDueUtcMs then lBaseUtcMs := fLastDueUtcMs;
+    end;
+    lFindResult := FindNextDueUtc(lBaseUtcMs, lHost, lDueUtcMs);
     if lFindResult = TFindNextScheduleResult.fnsNotFound then Exit;
     if lFindResult = TFindNextScheduleResult.fnsSearchLimitReached then
     begin
@@ -2463,8 +2486,7 @@ begin
     fLock.Release;
   end;
 
-  if fSharedState <> nil then
-    fSharedState.MarkHeapDirty;
+  MarkSchedulerHeapDirty;
 end;
 
 procedure TmaxCronEvent.SetEventPlan(const Value: string);
@@ -2523,7 +2545,7 @@ begin
     fAutomaticallyDisabled := False;
     if fScheduleKind = TCronScheduleKind.Cron then RevokeIneligibleIntervalTicketsLocked;
     ResetSchedule;
-    if fSharedState <> nil then fSharedState.MarkHeapDirty;
+    MarkSchedulerHeapDirty;
   finally
     fLock.Release;
   end;
@@ -2621,26 +2643,17 @@ begin
     fLock.Release;
   end;
 
-  if fSharedState <> nil then
-    fSharedState.MarkHeapDirty;
+  MarkSchedulerHeapDirty;
 end;
 
 { TSchEventList }
 
-function TmaxCron.Add(const aName: string): IMaxCronEvent;
+function TmaxCron.CreateDetachedEvent(const aNormalizedName: string; const aReservedId: Int64): IMaxCronEvent;
 var
   lEvent: TmaxCronEvent;
-  lEventInterface: IMaxCronEvent;
-  lSharedState: ICronSharedState;
-  lNormalizedName: string;
   lDefaultDayMatchMode: TmaxCronDayMatchMode;
   lDefaultDialect: TmaxCronDialect;
 begin
-  lNormalizedName := NormalizeEventName(aName);
-  Result := nil;
-  if IsShutdownRequested then
-    raise Exception.Create('Scheduler is shut down');
-
   fDefaultsLock.Acquire;
   try
     lDefaultDayMatchMode := fDefaultDayMatchMode;
@@ -2649,30 +2662,57 @@ begin
     fDefaultsLock.Release;
   end;
 
-  fItemsLock.Acquire;
-  try
-    if (lNormalizedName <> '') and (FindIndexByNameLocked(lNormalizedName) >= 0) then
-      raise Exception.CreateFmt('Event name "%s" already exists', [lNormalizedName]);
+  lEvent := TmaxCronEvent.Create;
+  Result := lEvent as IMaxCronEvent;
+  // Detached events use the scheduler clock and defaults. They cannot change
+  // either scheduling queue until registered.
+  Supports(fSharedState, ICronSharedState, lEvent.fSharedState);
+  lEvent.fId := aReservedId;
+  lEvent.fScheduler.DayMatchMode := lDefaultDayMatchMode;
+  lEvent.fDialect := lDefaultDialect;
+  lEvent.fScheduler.Dialect := lDefaultDialect;
+  lEvent.FName := aNormalizedName;
+  if aNormalizedName <> '' then lEvent.fScheduler.HashSeed := lEvent.GetHashSeed;
+end;
 
-    lEvent := TmaxCronEvent.Create;
-    lEventInterface := lEvent as IMaxCronEvent;
-    if Supports(fSharedState, ICronSharedState, lSharedState) then
-      lEvent.fSharedState := lSharedState;
-    lEvent.fScheduler.DayMatchMode := lDefaultDayMatchMode;
-    lEvent.fDialect := lDefaultDialect;
-    lEvent.fScheduler.Dialect := lDefaultDialect;
-    lEvent.fId := TInterlocked.Increment(fNextId);
-    lEvent.FName := lNormalizedName;
-    lEvent.fScheduler.HashSeed := lEvent.GetHashSeed;
-    fItems.Add(lEventInterface);
+procedure TmaxCron.RegisterEventLocked(const aEvent: IMaxCronEvent);
+var
+  lEvent: TmaxCronEvent;
+begin
+  if not TryGetCronEvent(aEvent, lEvent) then
+    raise EInvalidCast.Create('Expected a scheduler event');
+  lEvent.fLock.Acquire;
+  try
+    if lEvent.fId = 0 then lEvent.fId := TInterlocked.Increment(fNextId);
+    if lEvent.FName = '' then lEvent.fScheduler.HashSeed := lEvent.GetHashSeed;
+    fItems.Add(aEvent);
     try
-      IndexEventLocked(lEventInterface, fItems.Count - 1);
+      IndexEventLocked(aEvent, fItems.Count - 1);
     except
       fItems.Delete(fItems.Count - 1);
       raise;
     end;
-    MarkHeapDirty;
-    Result := lEventInterface;
+    lEvent.fRegistered := True;
+    if lEvent.fIntervalHasDeadline then lEvent.PublishIntervalWakeLocked;
+  finally
+    lEvent.fLock.Release;
+  end;
+  MarkHeapDirty;
+end;
+
+function TmaxCron.Add(const aName: string): IMaxCronEvent;
+var
+  lNormalizedName: string;
+begin
+  lNormalizedName := NormalizeEventName(aName);
+  Result := CreateDetachedEvent(lNormalizedName);
+  fItemsLock.Acquire;
+  try
+    if IsShutdownRequested then
+      raise Exception.Create('Scheduler is shut down');
+    if (lNormalizedName <> '') and (FindIndexByNameLocked(lNormalizedName) >= 0) then
+      raise Exception.CreateFmt('Event name "%s" already exists', [lNormalizedName]);
+    RegisterEventLocked(Result);
   finally
     fItemsLock.Release;
   end;
@@ -4957,6 +4997,8 @@ begin
     {$ENDIF}
     lState := Default(TMaxCronPersistedEvent);
     lState.Name := lEvent.Name;
+    if lState.Name = '' then
+      Continue;
     lState.EventPlan := lEvent.EventPlan;
     lState.Enabled := lEvent.Enabled;
     lState.InvokeMode := lEvent.InvokeMode;
@@ -5047,6 +5089,71 @@ begin
   Result := RestoreScheduleState(aReplaceExisting, nil);
 end;
 
+function TmaxCronEvent.RestoreExecutionState(const aState: TMaxCronPersistedEvent): Boolean;
+var
+  lHasSavedDue: Boolean;
+  lCheckUs, lDueUtcMs: Int64;
+  lFindResult: TFindNextScheduleResult;
+begin
+  lCheckUs := CronDateTimeToInstantUs(aState.CompletedThrough);
+  fLock.Acquire;
+  try
+    if fPendingDestroy then Exit(False);
+
+    if not aState.Enabled then Stop;
+    fNumOfExecutions := aState.NumOfExecutionsPerformed;
+    fNumOfDue := aState.NumOfExecutionsPerformed;
+    fLastExecutionTime := aState.LastExecution;
+    if not aState.Enabled then
+    begin
+      ResetSettleLedgerLocked(lCheckUs);
+      Exit(True);
+    end;
+
+    // A fresh search can be exhausted even when an eligible saved occurrence
+    // is overdue. Install the saved occurrence before deciding whether to run.
+    FEnabled := False;
+    fAutomaticallyDisabled := False;
+    if lCheckUs > 0 then
+    begin
+      ResetSettleLedgerLocked(lCheckUs);
+      fLastExecutionTime := CronMsToDateTime(CronDateTimeToMs(aState.LastExecution));
+      fLastDueUtcMs := Low(Int64);
+      if aState.LastExecution > 0 then
+        fLastDueUtcMs := SystemLocalToUtcMsEarliest(aState.LastExecution);
+      if fScheduleKind = TCronScheduleKind.Interval then
+      begin
+        RestoreIntervalCheckpointLocked(lCheckUs);
+        lHasSavedDue := True;
+      end else begin
+        lFindResult := FindNextDueUtc(
+          CronInstantFloorSecond(lCheckUs) * cCronMsPerSecond, CronSystemZoneRules, lDueUtcMs);
+        fNextScheduleNeedsResolve := lFindResult = fnsSearchLimitReached;
+        lHasSavedDue := lFindResult <> fnsNotFound;
+      end;
+    end else if fScheduleKind = TCronScheduleKind.Interval then
+      lHasSavedDue := RestoreIntervalDueLocked(aState.NextSchedule)
+    else
+      lHasSavedDue := RestoreCronDueLocked(aState.NextSchedule, aState.LastExecution,
+        aState.NextScheduleNeedsResolve);
+
+    FEnabled := (GetExecutionLimitLocked = 0) or (fNumOfDue < GetExecutionLimitLocked);
+    if (lCheckUs > 0) and not lHasSavedDue then DisableAutomaticallyLocked;
+    if (lCheckUs = 0) and FEnabled and not lHasSavedDue then
+      // Missing/invalid saved state uses the ordinary current-time bootstrap.
+      ResetSchedule;
+    if lCheckUs = 0 then
+      // Keep a legacy checkpoint absent until real work settles.
+      ResetSettleLedgerLocked(0);
+    if fScheduleKind = TCronScheduleKind.Interval then
+      SetIntervalWakeLocked(fIntervalDueUs, FEnabled);
+    MarkSchedulerHeapDirty;
+    Result := True;
+  finally
+    fLock.Release;
+  end;
+end;
+
 function TmaxCron.RestoreScheduleState(const aReplaceExisting: Boolean;
   const aBinder: TmaxCronRestoreBinder): Integer;
 var
@@ -5056,9 +5163,46 @@ var
   lEvent: IMaxCronEvent;
   lCronEvent: TmaxCronEvent;
   lIndex: Integer;
-  lHasSavedDue: Boolean;
-  lCheckUs, lDueUtcMs: Int64;
-  lFindResult: TFindNextScheduleResult;
+  lPrepared: TArray<IMaxCronEvent>;
+  lNames: TDictionary<string, Byte>;
+  lName, lKey: string;
+
+  procedure ConfigureEvent(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent);
+  begin
+    aEvent.InvokeMode := aState.InvokeMode;
+    aEvent.OverlapMode := aState.OverlapMode;
+    aEvent.DayMatchMode := aState.DayMatchMode;
+    aEvent.Dialect := aState.Dialect;
+    aEvent.MisfirePolicy := aState.MisfirePolicy;
+    aEvent.RetryMaxAttempts := aState.RetryMaxAttempts;
+    aEvent.RetryInitialDelayMs := aState.RetryInitialDelayMs;
+    aEvent.RetryBackoffMultiplier := aState.RetryBackoffMultiplier;
+    aEvent.RetryMaxDelayMs := aState.RetryMaxDelayMs;
+    aEvent.TimeZoneId := aState.TimeZoneId;
+    aEvent.DstSpringPolicy := aState.DstSpringPolicy;
+    aEvent.DstFallPolicy := aState.DstFallPolicy;
+    aEvent.WeekdaysOnly := aState.WeekdaysOnly;
+    aEvent.ExcludedDatesCsv := aState.ExcludedDatesCsv;
+    aEvent.BlackoutStartTime := aState.BlackoutStartTime;
+    aEvent.BlackoutEndTime := aState.BlackoutEndTime;
+    aEvent.ValidFrom := aState.ValidFrom;
+    aEvent.ValidTo := aState.ValidTo;
+    aEvent.Tag := aState.Tag;
+    if Trim(aState.EventPlan) <> '' then
+      aEvent.EventPlan := aState.EventPlan;
+  end;
+
+  procedure DiscardPrepared;
+  var
+    lUnpublished: IMaxCronEvent;
+    lDetached: TmaxCronEvent;
+  begin
+    for lUnpublished in lPrepared do
+      if TryGetCronEvent(lUnpublished, lDetached) and not lDetached.fRegistered then
+        // Release binder callbacks and UserData even if they retain the event.
+        lDetached.MarkPendingDestroy;
+  end;
+
 begin
   Result := 0;
   lStore := GetScheduleStore;
@@ -5068,36 +5212,67 @@ begin
     Exit;
 
   if aReplaceExisting then
-    Clear;
+  begin
+    if IsShutdownRequested then
+      raise Exception.Create('Scheduler is shut down');
+    SetLength(lPrepared, Length(lStates));
+    try
+      // Validate all rows before invoking any user code.
+      lNames := TDictionary<string, Byte>.Create;
+      try
+        for lIndex := 0 to High(lStates) do
+        begin
+          lName := NormalizeEventName(lStates[lIndex].Name);
+          if lName = '' then
+            Continue;
+          lKey := EventNameKey(lName);
+          if lNames.ContainsKey(lKey) then
+            raise Exception.CreateFmt('Event name "%s" already exists', [lName]);
+          lNames.Add(lKey, 0);
+          lPrepared[lIndex] := CreateDetachedEvent(lName, TInterlocked.Increment(fNextId));
+          ConfigureEvent(lPrepared[lIndex], lStates[lIndex]);
+        end;
+      finally
+        lNames.Free;
+      end;
 
-  for lIndex := 0 to Length(lStates) - 1 do
+      for lIndex := 0 to High(lStates) do
+      begin
+        lEvent := lPrepared[lIndex];
+        if not TryGetCronEvent(lEvent, lCronEvent) then
+          Continue;
+        if Assigned(aBinder) then aBinder(lEvent, lStates[lIndex]);
+        lCronEvent.RestoreExecutionState(lStates[lIndex]);
+      end;
+
+      fItemsLock.Acquire;
+      try
+        if IsShutdownRequested then
+          raise Exception.Create('Scheduler is shut down');
+        Clear;
+        for lEvent in lPrepared do
+        begin
+          if lEvent = nil then Continue;
+          RegisterEventLocked(lEvent);
+          Inc(Result);
+        end;
+      finally
+        fItemsLock.Release;
+      end;
+    except
+      DiscardPrepared;
+      raise;
+    end;
+    Exit;
+  end;
+
+  for lIndex := 0 to High(lStates) do
   begin
     lState := lStates[lIndex];
-    if Trim(lState.Name) = '' then
+    if NormalizeEventName(lState.Name) = '' then
       Continue;
-
     lEvent := Add(lState.Name);
-    lEvent.InvokeMode := lState.InvokeMode;
-    lEvent.OverlapMode := lState.OverlapMode;
-    lEvent.DayMatchMode := lState.DayMatchMode;
-    lEvent.Dialect := lState.Dialect;
-    lEvent.MisfirePolicy := lState.MisfirePolicy;
-    lEvent.RetryMaxAttempts := lState.RetryMaxAttempts;
-    lEvent.RetryInitialDelayMs := lState.RetryInitialDelayMs;
-    lEvent.RetryBackoffMultiplier := lState.RetryBackoffMultiplier;
-    lEvent.RetryMaxDelayMs := lState.RetryMaxDelayMs;
-    lEvent.TimeZoneId := lState.TimeZoneId;
-    lEvent.DstSpringPolicy := lState.DstSpringPolicy;
-    lEvent.DstFallPolicy := lState.DstFallPolicy;
-    lEvent.WeekdaysOnly := lState.WeekdaysOnly;
-    lEvent.ExcludedDatesCsv := lState.ExcludedDatesCsv;
-    lEvent.BlackoutStartTime := lState.BlackoutStartTime;
-    lEvent.BlackoutEndTime := lState.BlackoutEndTime;
-    lEvent.ValidFrom := lState.ValidFrom;
-    lEvent.ValidTo := lState.ValidTo;
-    lEvent.Tag := lState.Tag;
-    if Trim(lState.EventPlan) <> '' then
-      lEvent.EventPlan := lState.EventPlan;
+    ConfigureEvent(lEvent, lState);
 
     if Assigned(aBinder) then
     begin
@@ -5108,79 +5283,16 @@ begin
         raise;
       end;
     end;
-    lCheckUs := CronDateTimeToInstantUs(lState.CompletedThrough);
-    if lState.Enabled then
-    begin
-      if TryGetCronEvent(lEvent, lCronEvent) then
-      begin
-        lCronEvent.fLock.Acquire;
-        try
-          // Configuration setters and Run use a fresh search. Its exhaustion
-          // says nothing about an eligible saved occurrence already overdue.
-          // Install that occurrence before deciding whether this event runs.
-          lCronEvent.FEnabled := False;
-          lCronEvent.fNumOfExecutions := lState.NumOfExecutionsPerformed;
-          lCronEvent.fNumOfDue := lState.NumOfExecutionsPerformed;
-          lCronEvent.fAutomaticallyDisabled := False;
-          if lCheckUs > 0 then
-          begin
-            lCronEvent.ResetSettleLedgerLocked(lCheckUs);
-            lCronEvent.fLastExecutionTime := CronMsToDateTime(CronDateTimeToMs(lState.LastExecution));
-            lCronEvent.fLastDueUtcMs := Low(Int64);
-            if lState.LastExecution > 0 then
-              lCronEvent.fLastDueUtcMs := lCronEvent.SystemLocalToUtcMsEarliest(lState.LastExecution);
-            if lCronEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval then
-            begin
-              lCronEvent.RestoreIntervalCheckpointLocked(lCheckUs);
-              lHasSavedDue := True;
-            end else begin
-              lFindResult := lCronEvent.FindNextDueUtc(
-                CronInstantFloorSecond(lCheckUs) * cCronMsPerSecond, CronSystemZoneRules, lDueUtcMs);
-              lCronEvent.fNextScheduleNeedsResolve := lFindResult = fnsSearchLimitReached;
-              lHasSavedDue := lFindResult <> fnsNotFound;
-            end;
-          end else if lCronEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval then
-          begin
-            lCronEvent.fLastExecutionTime := lState.LastExecution;
-            lHasSavedDue := lCronEvent.RestoreIntervalDueLocked(lState.NextSchedule);
-          end else
-            lHasSavedDue := lCronEvent.RestoreCronDueLocked(lState.NextSchedule,
-              lState.LastExecution, lState.NextScheduleNeedsResolve);
-          lCronEvent.FEnabled := (lCronEvent.GetExecutionLimitLocked = 0) or
-            (lCronEvent.fNumOfDue < lCronEvent.GetExecutionLimitLocked);
-          if (lCheckUs > 0) and not lHasSavedDue then lCronEvent.DisableAutomaticallyLocked;
-          if (lCheckUs = 0) and lCronEvent.FEnabled and not lHasSavedDue then
-            // Missing/invalid saved state uses the ordinary current-time
-            // bootstrap. Only this fallback may disable on search exhaustion.
-            lCronEvent.ResetSchedule;
-          if lCheckUs = 0 then
-            // Installing a legacy due is not a final outcome. Keep C absent
-            // through any restore/save/restart chain until real work settles.
-            lCronEvent.ResetSettleLedgerLocked(0);
-          if lCronEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval then
-            lCronEvent.SetIntervalWakeLocked(lCronEvent.fIntervalDueUs,
-              lCronEvent.FEnabled and not lCronEvent.fPendingDestroy);
-          if lCronEvent.fSharedState <> nil then lCronEvent.fSharedState.MarkHeapDirty;
-        finally
-          lCronEvent.fLock.Release;
-        end;
-      end;
-    end else begin
-      lEvent.Stop;
-      if TryGetCronEvent(lEvent, lCronEvent) then
-      begin
-        lCronEvent.fLock.Acquire;
-        try
-          lCronEvent.ResetSettleLedgerLocked(lCheckUs);
-          lCronEvent.fNumOfExecutions := lState.NumOfExecutionsPerformed;
-          lCronEvent.fNumOfDue := lState.NumOfExecutionsPerformed;
-        finally
-          lCronEvent.fLock.Release;
-        end;
-      end;
-    end;
 
-    Inc(Result);
+    // Merge binders retain access to the registered event. Serialize the
+    // guarded activation with Delete, which marks the event pending destroy.
+    fItemsLock.Acquire;
+    try
+      if TryGetCronEvent(lEvent, lCronEvent) and lCronEvent.RestoreExecutionState(lState) then
+        Inc(Result);
+    finally
+      fItemsLock.Release;
+    end;
   end;
 end;
 
@@ -7169,8 +7281,7 @@ begin
 
   for lExecution in lPending do
     lExecution.AsObject.Finish(TCronExecutionState.cesPending, TCronExecutionState.cesDiscarded);
-  if fSharedState <> nil then
-    fSharedState.MarkHeapDirty;
+  MarkSchedulerHeapDirty;
 end;
 
 function TmaxCronEvent.CanFreeNow: Boolean;

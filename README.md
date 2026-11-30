@@ -1030,6 +1030,11 @@ CronScheduler.SaveScheduleState;
 CronScheduler.RestoreScheduleState(True); // replace existing events
 ```
 
+Only named events are persisted. `SaveScheduleState` omits unnamed events and
+returns the number of events saved. Both restore modes skip unnamed rows in
+older stores. A replacement restore validates the named rows before changing
+live events.
+
 Restore validates and installs an enabled event's saved due before deciding
 whether it can run. An eligible overdue cron or interval occurrence follows its
 misfire policy even when the plan has ended or `ValidTo` has passed since that
@@ -1047,7 +1052,14 @@ CronScheduler.RestoreScheduleState(True,
   end);
 ```
 
+During replacement restore, use the supplied `aEvent` to configure the event
+before it enters the registry. `Snapshot` and name lookups still see the
+existing schedules during binding. During merge restore, the binder receives
+an already registered event.
+
 #### Restart catch-up
+
+A binder exception aborts replacement restore and leaves the existing schedules unchanged.
 
 `SaveScheduleState` stores `CompletedThrough`, a UTC checkpoint floored to
 milliseconds, discarding less than 1 ms. Every policy instance at or before it has reached a final outcome:
@@ -1083,8 +1095,11 @@ Store implementations should persist `CompletedThrough` and read a missing
 field as 0. Zero, negative or NaN checkpoints use the `NextSchedule`
 restore path. Old stored data loads unchanged. Restoring legacy data and saving again
 before a tick keeps the checkpoint absent; only a final scheduling outcome can
-certify its pending work. UTC checkpoints distinguish both
-instances of a repeated local hour. A future checkpoint after a clock correction
+certify its pending work. For legacy schedules in a repeated local hour, restore
+uses the order of the saved wall times to avoid replaying an earlier occurrence.
+When both passes fit that order, restore favors the later one. A pending
+occurrence in the earlier pass can be skipped in that case. UTC checkpoints
+identify both instances exactly. A future checkpoint after a clock correction
 waits for the next cron occurrence after it.
 
 For cron events, `mpSkip` skips occurrences at least one second late,
@@ -1103,6 +1118,7 @@ In persisted state, `Enabled` means "should still run". Automatic disabling from
 plan exhaustion, `ValidTo`, or an execution limit is saved as `True` while tickets
 remain unsettled. An explicit `Stop` or `Enabled := False` is always saved as
 `False`. Once the tickets settle, an exhausted event saves `False` again.
+Disabled events retain their saved execution count, last execution and checkpoint.
 The saved execution count covers the settled prefix: executions still behind
 an unsettled ticket are excluded, including later callbacks that finished out of
 order. Replay can therefore repeat counted but unfinished work while execution

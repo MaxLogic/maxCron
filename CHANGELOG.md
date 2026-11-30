@@ -20,6 +20,9 @@ All notable user-visible changes to this project will be documented in this file
 - Benchmark modes for interval accuracy and CPU (`--mode=interval --interval-ms=N`), real-time idle process CPU with configurable far-future event counts and engines, and per-second firing latency with immutable per-occurrence due times and raw due/callback timestamps. Interval runs measure lateness from each callback's scheduled due time and count misses and duplicates by due slot; the 10 ms and 100 ms Linux runs met the 1.5 ms median bound with no missed or doubled slots. An empty duration run writes its CSV row and exits with code 1. The benchmarks also run as Delphi Linux64 binaries; `DEVELOPMENT.md` records the Win64 and WSL2 results.
 
 ### Changed
+- Replacement restore validates and binds named rows before removing live schedules, so a binder exception leaves them unchanged. Saving omits unnamed events and returns the number of named events written. Both restore modes skip legacy unnamed rows.
+- Replacement binders configure the supplied event before registration. Merge binders receive an already registered event.
+- Disabled schedules retain their saved execution history. Legacy restore uses the saved execution order to distinguish successive dues across a clock rollback.
 - Descriptions now name the restricted fields for plans that previously read "Custom schedule". Bounded intervals show their selected times, and short time lists can show individual clocks. Quartz descriptions include zero seconds.
 - `Free` raises after a short grace period while a dead-letter handler is still running. Shutdown remains in effect and a later `Free` can succeed after the handler returns.
 - Deleting an event discards its queued main-thread serialized follow-ups, as it does for queued first runs.

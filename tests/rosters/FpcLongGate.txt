@@ -1,6 +1,4 @@
 ﻿# Native test roster; regenerate explicitly with tests/Export-TestRosters.ps1.
-# SHA256 build-and-run-tests.bat 7feaa6e06c8efd9f1ae2d9904db2fb41cc32f615be387e0795b50abb2f7306f6
-# SHA256 build-and-run-tests.sh 72bd1d379b774bf963dba89213483101ef1a998e962632aa496a2fec6fceb72b
 # SHA256 build-and-run-tests-fpc.bat 978209579ee9f290bba04c4daa963008adf790104ae3ff73be74ca7b8b89d733
 # SHA256 build-and-run-tests-fpc.sh d233d4e03e547fb7eac2d28b66c1c82bf0797cd45b76375a27d02ae5574a0042
 # SHA256 build-and-run-tests-linux.sh 961f1b27846420caf807fe99e5e6e5d94a4516b3abb21e93704a99f35eded84c
@@ -8,6 +6,8 @@
 # SHA256 build-and-run-tests-long.sh 487b78ef93f6cbed197e48dcc2d14736c64c33d01329914d24b9242df250d3fe
 # SHA256 build-and-run-tests-stress.bat eba078776d92336cc41a8bdc33b59603cf86b31799123e31adfe100b79b2cb8d
 # SHA256 build-and-run-tests-stress.sh dad901741330bfd990784da9be732de344070dc9fe944afd9b7cebb88ddccf41
+# SHA256 build-and-run-tests.bat 7feaa6e06c8efd9f1ae2d9904db2fb41cc32f615be387e0795b50abb2f7306f6
+# SHA256 build-and-run-tests.sh 72bd1d379b774bf963dba89213483101ef1a998e962632aa496a2fec6fceb72b
 # SHA256 maxCron.inc 14058025c3363d1666ed33384914e7044713ecf2c711e9a5cbc6f218fe7ae8af
 # SHA256 maxCron.Internal.TimeZoneNames.inc a7b2a3a92fae219595920f86868fb96a7b0e27d4d74f77556f1b975a23098d92
 # SHA256 tests/Build-DelphiLinux64.Tests.ps1 a1ede4a519cc7f7afd8f867a0ac26971d7e1a447dfedc2bda6a411735f278777
@@ -17,8 +17,8 @@
 # SHA256 tests/data/describe/corpus.txt ed3f129a97e4a1fd9089a9f5022ccd305f523513464c6e073f289b174039019e
 # SHA256 tests/data/describe/describe-de.txt 8d40626ffac761e7927ef89066ef6900202b19cffa6d36c9e8b7755444a62b03
 # SHA256 tests/data/describe/describe-en.txt ee62c01c1c1631b522cade889c2168aef67cc7c4691df4a27868fcdd38d32765
-# SHA256 tests/data/describe/describe-es.txt 9d35bf2727fadcd46583ea48ec7133837fc529a32e0446aef9a44d4ab2512b95
 # SHA256 tests/data/describe/describe-es-419.txt 62a5d237be34da8197408424bcd8c0187d61aba57c492d44a1810bd0cbb97eb4
+# SHA256 tests/data/describe/describe-es.txt 9d35bf2727fadcd46583ea48ec7133837fc529a32e0446aef9a44d4ab2512b95
 # SHA256 tests/data/describe/describe-fr.txt 6ae029dafa21c2391e17bbf001197469214675a6ce9f268fa023bede2dbfebce
 # SHA256 tests/data/describe/describe-id.txt 93d0ed9ac51c7f4152720959ca5bbdc9855c197c8950124452211142e9a69afd
 # SHA256 tests/data/describe/describe-it.txt 3565043b8dd8170c5cc4039cf7637ce4096822dee23156ef3db5ecf900b2e576
@@ -33,8 +33,8 @@
 # SHA256 tests/data/describe/describe-zh-Hant.txt 5769565347e929d61476a89a0b5aab32e3e046ddd4ea60aeefe2c04aba35f071
 # SHA256 tests/data/describe/glossary-de.txt 14cf65dda25219199908042e1fc5d75ae0e134a7369960a0094b9ba79b2e43cd
 # SHA256 tests/data/describe/glossary-en.txt ffe0e18cd439503cad3f7ec2099e3c614ce17a4013b1778a56363eb33a2a0c56
-# SHA256 tests/data/describe/glossary-es.txt 8e433c7eca3774c422a06b2cb90c53344827786c8fce94666583846bbc766673
 # SHA256 tests/data/describe/glossary-es-419.txt 43dadf38b879eb4d949692ca141e6246d2372d13cc88d845390dcbc37c20d033
+# SHA256 tests/data/describe/glossary-es.txt 8e433c7eca3774c422a06b2cb90c53344827786c8fce94666583846bbc766673
 # SHA256 tests/data/describe/glossary-fr.txt f2ffb52c3e1aaf4e4819e3078c7577b22bcc8b4af1de5833930a942a3b4ca830
 # SHA256 tests/data/describe/glossary-id.txt d3ef82d5aa5b5d9402eb705162706828ec3bac4631a3f4bc08528f35322c60b1
 # SHA256 tests/data/describe/glossary-it.txt b07c77556b80dfeeb544c26279fd5921693fcf0e3e51f797babadc2c69ecf865
@@ -48,8 +48,8 @@
 # SHA256 tests/data/describe/glossary-zh-Hans.txt 5bc81388e060f39c9beaa869b31ec6bc40f3f2ad3bb87a5e3e48dfa2e6cde3a3
 # SHA256 tests/data/describe/glossary-zh-Hant.txt 126306635d42a5ee50079e97e0cc8bcff40773c86f3a7bdbda1d4cc49a402b8d
 # SHA256 tests/data/describe/modifier-matrix-base.txt 45891fb7db275043a8135d2fb3bf4b6f64b3488ce97929db30751ed566c86764
-# SHA256 tests/data/describe/translation-dispositions.tsv 83f7cabf7cc33e119516bae16d7640f27ae32e462faf3d2cd10bd14e4b58b534
 # SHA256 tests/data/describe/translation-dispositions-r2.tsv 71d571ee35f65c23230af180946f4099c91786c438d80635809dccbbe5098158
+# SHA256 tests/data/describe/translation-dispositions.tsv 83f7cabf7cc33e119516bae16d7640f27ae32e462faf3d2cd10bd14e4b58b534
 # SHA256 tests/data/F1LocalOverlapDeferredRows.jsonl 75a1cc6ea055aecc6c66f65352921e9bb32057c1d980c693d9a6ca294604fd40
 # SHA256 tests/data/footer-domain.bin.z f956fe398f688ecde4486ec34ce19c85a23b3c7fc865bef01dca01c261aade56
 # SHA256 tests/data/footer-model.bin.z 162ce1b5b9117263a691c68e4e1e2e4163232e24815320ca5f38ed95ef214d57
@@ -63,6 +63,7 @@
 # SHA256 tests/data/holidays/ics/yearly-bom-crlf.ics e336a99620ac1d35bf2d468e18800e8697372ad5cfe83cea716adae5d9b2ff15
 # SHA256 tests/data/holidays/PL.txt dfa494ee51b5b1fb96dc6928ad88cdc5b37b61b3ebc0a75d81dc7a743631a773
 # SHA256 tests/data/holidays/US-FED.txt 488b1f95a3962d4bb158c2cb59ba7d00b810354b787220d6239d307b68fa66b6
+# SHA256 tests/data/tzif-fat/Europe/Warsaw e7050a2f7950af1c6a88901dab0f223a773cd03ef274835e7a6447c4dd6625aa
 # SHA256 tests/data/tzif/America/New_York d7f2206b3a45989fc9ad63d558922532fa7352280d5f87176bf1db79cb1d1fa9
 # SHA256 tests/data/tzif/America/Sao_Paulo fa2ceb222f065c0289f3997ff0c54ba05a74a599b4522870fa86a96e24e18891
 # SHA256 tests/data/tzif/Antarctica/Troll b38cf417fb8acf1ddb88a8c4cef1f06f9eb5df65d1b3a211db67c2420956e462
@@ -576,7 +577,6 @@
 # SHA256 tests/data/tzif/Synthetic/Version4 27f1feb1602820c452149148dba2f9f7cd4b3ef369863298644a0c64e55b3eae
 # SHA256 tests/data/tzif/Synthetic/Version5 b36660c69b3bb3aadd8ec8895c7c88be9aac9f7cdd2c32e88b2a9651ab5ad242
 # SHA256 tests/data/tzif/US/Eastern d7f2206b3a45989fc9ad63d558922532fa7352280d5f87176bf1db79cb1d1fa9
-# SHA256 tests/data/tzif-fat/Europe/Warsaw e7050a2f7950af1c6a88901dab0f223a773cd03ef274835e7a6447c4dd6625aa
 # SHA256 tests/Export-LongTestNames.ps1 b0b900b3b86dcd7765e7cc70917c7a6f78c8b8479a1753efe09367190ca928a5
 # SHA256 tests/Export-TestRosters.ps1 8c6756f21a0747f6c3b7e72064762c047c9ad48bcccfa3415441cb175f033408
 # SHA256 tests/fpc/AutoFree.pas a29b153720e814d07ad137de7646f472266150e18cd89f4650cbbe1617de9c1b
@@ -648,9 +648,9 @@
 # SHA256 tests/unit/TestMisfireOnTime.pas 6341af44661aedb059785c7699b9393f778fb7bf30eabddb1369eae8f0939b1a
 # SHA256 tests/unit/TestMisfirePolicy.pas 4725959110a9782ba42bd344976509a1df82accb4c9b00236d951a618e791154
 # SHA256 tests/unit/TestNamedTimeZones.pas eadaae071b1ad02d54222b947f2a2588d9adf82dcf189cd1ae0136bd3ee83d52
-# SHA256 tests/unit/TestPersistenceRecovery.pas a22a5270aa005ea5a6ed0ded27432a810758cc5f58065327414299266dad68bc
+# SHA256 tests/unit/TestPersistenceRecovery.pas 4ad57a20cfd9487d814875f02a095c6d4dd4b66d81a62c474abc7d4cea450674
 # SHA256 tests/unit/TestPublicApiCompat.pas f438a65a6d9684e550be223a2165917b4cad869cb728d15db4ee173e0967aae3
-# SHA256 tests/unit/TestRestartCatchUp.pas 544060edee74e60dfdf31d9f91b0b04a00ea24f1b4f13d91e13b10960bc29caf
+# SHA256 tests/unit/TestRestartCatchUp.pas 8cabd6bc26d84a62df09ed1e061a2b54cf13b2bd8f9151ad45724943842af7f8
 # SHA256 tests/unit/TestRetryBackoff.pas cfb04571efb20796fc386b9e813a2c8fa3b7e2604cd229fa31ab379b49671085
 # SHA256 tests/unit/TestReviewFindings.pas 3065c12d3385566cddd918e24ad867045a7558829ce17acd627c1dd22feb0ca2
 # SHA256 tests/unit/TestRobustCoverage.pas a2cfca5fa37fdfb9d4b0ded784394ff00731f46fbc1fd4937d65f96ca9c7e656
@@ -1010,6 +1010,7 @@ FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ClockJumpRestartProperty.heap
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ClockJumpRestartProperty.scan
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ClockJumpRestartProperty.shadow
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ConcurrentAndSerializedCrashWindows
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ExpiredIntervalHistory
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ExpiredWidenedValidity.heap
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ExpiredWidenedValidity.scan
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ExpiredWidenedValidity.shadow
@@ -1048,8 +1049,13 @@ FpcLong::TestRestartCatchUp.TTestRestartCatchUp.IntervalRestoreMatrix
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.IntervalRevocationPositions.heap
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.IntervalRevocationPositions.scan
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.IntervalRevocationPositions.shadow
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.InvalidReplacementPreservesEvents.Duplicate
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.InvalidReplacementPreservesEvents.Plan
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.InvalidReplacementPreservesEvents.Zone
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.LedgerPrefixAndStaleTickets
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.LegacyAndDisabledRoundTrip
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.LegacyFoldNextDue.Backward
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.LegacyFoldNextDue.ForwardAmbiguous
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.LegacyTwoRestarts.heap
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.LegacyTwoRestarts.scan
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.LegacyTwoRestarts.shadow
@@ -1068,6 +1074,8 @@ FpcLong::TestRestartCatchUp.TTestRestartCatchUp.QuiescentEquivalence
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RejectedRateFollower.heap
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RejectedRateFollower.scan
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RejectedRateFollower.shadow
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReplacementBinderFailurePreservesEvents
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReplacementRestoreAfterShutdownSkipsBinder
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReplayCollision.heap
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReplayCollision.scan
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReplayCollision.shadow
@@ -1076,6 +1084,10 @@ FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReservedCapacityParksWake.scan
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReservedCapacityParksWake.shadow
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RestoreAndBinder
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RestoreAutomaticReplay
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RestoreConcurrentDelete.Merge
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RestoreConcurrentDelete.Replace
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RestoreSkipsLegacyUnnamedRow.Merge
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RestoreSkipsLegacyUnnamedRow.Replace
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RetryOutcomes
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReviewEnabledFollower.heap
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReviewEnabledFollower.scan
@@ -1091,6 +1103,8 @@ FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReviewResetExecutionLimit.scan
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.ReviewResetExecutionLimit.shadow
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.RunCheckpointUsesSearchBase
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.SavedDispatchWindow
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.SaveSkipsUnnamedEvent
+FpcLong::TestRestartCatchUp.TTestRestartCatchUp.StoppedCronHistory
 FpcLong::TestRestartCatchUp.TTestRestartCatchUp.UtcOverlapCheckpoint
 FpcLong::TestRunCoordination.TTestRunCoordination.ClaimWhileHeldIsBusy
 FpcLong::TestRunCoordination.TTestRunCoordination.CompletedRunIsDone
