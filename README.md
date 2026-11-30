@@ -569,6 +569,42 @@ NewSchedule.OnDeadLetterProc :=
 A positive `RetryMaxDelayMs` caps every retry delay, including the first.
 Set it to `0` for no delay cap.
 
+### Run context in callbacks
+
+Call `TryGetCurrentCronRun` from a schedule callback or a dead-letter handler
+to get the occurrence the handler is processing.
+
+```delphi
+NewSchedule.OnScheduleProc :=
+  procedure(Sender: IMaxCronEvent)
+  var
+    lRun: TMaxCronRunInfo;
+  begin
+    if TryGetCurrentCronRun(lRun) then
+      WriteLn(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', lRun.ScheduledUtc), ' UTC');
+  end;
+```
+
+- `Event` is the event interface. `ScheduledUtcUs` gives the scheduled UTC instant
+  on the `TCronInstantUs` microsecond scale. `ScheduledUtc` is the same instant
+  as a UTC `TDateTime`, floored to whole milliseconds.
+- `Attempt` starts at 1 and increases on each retry of that occurrence. The
+  dead-letter handler sees the same scheduled instant and the total attempts made.
+  `Kind` is `rkScheduled` for plan and interval occurrences, including retries
+  and runs replayed after restore. `rkRunNow` is reserved for explicitly requested extra runs.
+- Cron catch-up reports each original due time. `mpFireOnceNow` reports the
+  oldest missed due time. The two sides of a repeated local hour have distinct
+  UTC instants. Coalescing reports the due time of the occurrence that replaced
+  the pending one.
+- Interval callbacks report the UTC projection of the monotonic deadline used
+  for that dispatch. The scheduler records the same value for settlement.
+
+The context belongs to the thread executing the callback. A synchronous nested
+callback sees its own run and the outer callback's context resumes when it
+returns. Outside a callback or dead-letter handler, the accessor returns
+`False` and a default record. Work started on another thread can use a copy
+captured explicitly by the callback.
+
 ### Time zones and DST
 
 Each event can evaluate cron time in its own timezone:
@@ -1081,8 +1117,10 @@ Delivery is at least once. A crash after a callback starts and before a later
 save becomes durable can replay that occurrence. Out-of-order completions can
 also repeat later occurrences behind an unfinished earlier callback.
 **Handlers must be idempotent**: check the target state or use a durable business
-operation identifier before applying side effects. A save from inside a callback
-does not cover that callback yet.
+operation identifier before applying side effects. For a cron event, a stable
+application job identifier together with the callback's `ScheduledUtcUs` can
+identify the same occurrence across retries and replay. A save from inside a
+callback does not cover that callback yet.
 
 Save periodically, write the store atomically, and save after
 `Shutdown(timeout, spWait)` at exit. Save before `spCancel` or `spForce`, which

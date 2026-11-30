@@ -268,6 +268,22 @@ type
     property ValidTo: TDateTime read GetValidTo write SetValidTo;
   end;
 
+  TmaxCronRunKind = (
+    rkScheduled, // plan or interval occurrence, including catch-up, retry and restore replay
+    rkRunNow     // reserved for explicitly requested extra runs
+    );
+
+  TMaxCronRunInfo = record
+    Event: IMaxCronEvent;
+    /// Scheduled UTC instant on the TCronInstantUs microsecond scale.
+    ScheduledUtcUs: TCronInstantUs;
+    /// Scheduled UTC instant as a TDateTime, floored to a millisecond.
+    ScheduledUtc: TDateTime;
+    /// One-based attempt, or the total number of attempts in a dead-letter handler.
+    Attempt: Integer;
+    Kind: TmaxCronRunKind;
+  end;
+
   {$IFDEF MAXCRON_TESTS}
   TmaxCronClockHook = reference to function: Int64;
   TmaxCronRetrySleepHook = reference to procedure(const aDelayMs: Cardinal);
@@ -601,6 +617,9 @@ function MakePreview(const SchedulePlan: string; out Dates: TDates; Limit: integ
 function MakePreview(const SchedulePlan: string; const Dialect: TmaxCronDialect; out Dates: TDates;
   Limit: integer = 100): boolean; overload;
 
+/// Returns the current callback's run on this thread, or False and a default record.
+function TryGetCurrentCronRun(out aRun: TMaxCronRunInfo): Boolean;
+
 {$IFDEF MAXCRON_TESTS}
 function MaxCronIntervalSelectForTests(const aZone: ICronZoneRules; const aFromLocalMs, aToLocalMs,
   aAnchorUtcMs, aIntervalMs, aLastDueIndex: Int64; const aMode: TmaxCronIntervalMode;
@@ -804,8 +823,12 @@ begin
 end;
 {$ENDIF}
 
+type
+  PMaxCronRunInfo = ^TMaxCronRunInfo;
+
 threadvar
   gMaxCronExecutingCron: Pointer;
+  gMaxCronCurrentRun: Pointer; // points to the active ExecuteOnce stack frame
   {$IFDEF MAXCRON_TESTS}
   gMaxCronPersistenceClockValid: Boolean;
   gMaxCronPersistenceUtcUs, gMaxCronPersistenceMonoUs: Int64;
@@ -816,6 +839,8 @@ threadvar
 type
   TCronDispatchTicket = record
     RunGeneration, SettleSeq: UInt64;
+    ScheduledUtcUs: TCronInstantUs;
+    Kind: TmaxCronRunKind; // Default(TCronDispatchTicket) describes a scheduled run.
   end;
   {$SCOPEDENUMS ON}
   TCronExecutionState = (cesNew, cesQueued, cesPending, cesLaunching, cesClaimed, cesRunning,
@@ -1270,6 +1295,17 @@ end;
 const
   // Latency offset only; integer due decisions do not depend on this margin.
   cCronPassOffsetUs = 200;
+
+function TryGetCurrentCronRun(out aRun: TMaxCronRunInfo): Boolean;
+begin
+  if gMaxCronCurrentRun = nil then
+  begin
+    aRun := Default(TMaxCronRunInfo);
+    Exit(False);
+  end;
+  aRun := PMaxCronRunInfo(gMaxCronCurrentRun)^;
+  Result := True;
+end;
 
 {$IFDEF MAXCRON_TESTS}
 function CurrentMaxCronOccurrenceForTests(out aUtcUs, aMonoDueUs: Int64): Boolean;
@@ -2254,6 +2290,7 @@ begin
           lSlotDeltaUs := k * lIntervalUs;
           lLastUtcUs := lDueUtcUs + lSlotDeltaUs;
           lTickets[lTicketIndex].RunGeneration := fIntervalRunGeneration;
+          lTickets[lTicketIndex].ScheduledUtcUs := lLastUtcUs;
           lTickets[lTicketIndex].SettleSeq := OpenSettleTicketLocked(
             lLastUtcUs, fIntervalFixedDelay, lDueUs + lSlotDeltaUs, lLastUtcUs,
             fIntervalRunGeneration, lAnchorMs, lPick.After = TCronIntervalAfter.ciaExpire);
@@ -7942,7 +7979,8 @@ var
   lDeadLetterEvent: TmaxCronDeadLetterEvent;
   lDeadLetterProc: TmaxCronDeadLetterProc;
   lRunning, lSuppressed, lInvocationSucceeded: Boolean;
-  lPreviousCron: Pointer;
+  lRun: TMaxCronRunInfo;
+  lPreviousCron, lPreviousRun: Pointer;
   {$IFDEF MAXCRON_TESTS}
   lOccurrenceValid, lPreviousOccurrenceValid: Boolean;
   lOccurrenceUtcUs, lOccurrenceMonoUs, lPreviousOccurrenceUtcUs, lPreviousOccurrenceMonoUs: Int64;
@@ -7964,6 +8002,12 @@ begin
         Exit;
       aExecution.fPermitHeld := True;
     end;
+
+    lRun.Event := aExecution.fEventRef;
+    lRun.ScheduledUtcUs := aExecution.fTicket.ScheduledUtcUs;
+    lRun.ScheduledUtc := CronInstantUsToDateTime(lRun.ScheduledUtcUs);
+    lRun.Kind := aExecution.fTicket.Kind;
+    lRun.Attempt := 0;
 
     fLock.Acquire;
     try
@@ -8014,11 +8058,14 @@ begin
     lAttemptCount := 0;
     lInvocationSucceeded := False;
     lErrorText := '';
+    lPreviousRun := gMaxCronCurrentRun;
+    gMaxCronCurrentRun := @lRun;
     try
       try
         for lAttemptIndex := 0 to lRetryMaxAttempts do
         begin
           Inc(lAttemptCount);
+          lRun.Attempt := lAttemptCount;
           try
             if Assigned(aExecution.fOnEvent) then
               aExecution.fOnEvent(Self);
@@ -8071,6 +8118,7 @@ begin
         end;
       end;
     finally
+      gMaxCronCurrentRun := lPreviousRun;
       gMaxCronExecutingCron := lPreviousCron;
       {$IFDEF MAXCRON_TESTS}
       gMaxCronOccurrenceValid := lPreviousOccurrenceValid;
@@ -8287,6 +8335,7 @@ begin
       lThroughUs := lDueUs;
       if lMisfire <> mpCatchUpAll then lThroughUs := lNowBaseUtcMs * cCronUsPerMs;
       lTicket := Default(TCronDispatchTicket);
+      lTicket.ScheduledUtcUs := lDueUs;
       if lHasCallbacks then lTicket.SettleSeq := OpenSettleTicketLocked(lThroughUs, False, Low(Int64), lDueUs)
       else MarkSettledThroughLocked(lThroughUs);
     finally

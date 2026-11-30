@@ -38,6 +38,7 @@ uses
   TestLocalZoneTzif in '..\unit\TestLocalZoneTzif.pas',
   TestRestartCatchUp in '..\unit\TestRestartCatchUp.pas',
   TestRoster in '..\TestRoster.pas',
+  TestRunContext in '..\unit\TestRunContext.pas',
   TestRunCoordination in '..\unit\TestRunCoordination.pas',
   TestScheduleNext in '..\unit\TestScheduleNext.pas',
   TestTimeBoundaries in '..\unit\TestTimeBoundaries.pas',
@@ -53,6 +54,11 @@ uses
 {$I maxCronFpcRegistry.inc}
 
 begin
+  if ParamStr(1) = cRunContextChildMode then
+  begin
+    ExitCode := RunContextChild;
+    Exit;
+  end;
   if IsTestChildMode then
   begin
     ExitCode := RunTestChild;

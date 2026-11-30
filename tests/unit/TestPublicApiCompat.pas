@@ -17,6 +17,7 @@ type
     [Test] procedure CalculationAndPreview;
     [Test] procedure ExecutionLimitBoundary;
     [Test] procedure RestartCheckpointField;
+    [Test] procedure RunContextApi;
     [Test] procedure QueryApiAlias;
   end;
 
@@ -30,6 +31,16 @@ begin
   lState := Default(TMaxCronPersistedEvent);
   lValue := lState.CompletedThrough;
   Assert.AreEqual<TDateTime>(0, lValue);
+end;
+
+procedure TTestPublicApiCompat.RunContextApi;
+var
+  lRun: maxCron.TMaxCronRunInfo;
+  lKind: maxCron.TmaxCronRunKind;
+begin
+  lKind := maxCron.TmaxCronRunKind.rkScheduled;
+  Assert.IsFalse(maxCron.TryGetCurrentCronRun(lRun));
+  Assert.IsTrue(lRun.Kind = lKind);
 end;
 
 type

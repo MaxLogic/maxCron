@@ -5,6 +5,7 @@ All notable user-visible changes to this project will be documented in this file
 ## [Unreleased]
 
 ### Added
+- Schedule callbacks and dead-letter handlers can read their occurrence's scheduled UTC instant and attempt number through `TryGetCurrentCronRun`.
 - `TCronSchedulePlan.Describe(aLanguage)` and `Describe(aLanguageTag)` describe cron plans in 16 languages: en, de, fr, es, ru, tr, it, ja, ko, zh-Hans, zh-Hant, pt-BR, es-419, pl, id and nl. The new unit `maxCron.Plan.Language` holds the phrase tables, `TCronLanguage`, `CronLanguageTag` and `TryCronLanguageFromTag`; unknown tags and out-of-range `TCronLanguage` values fall back to English. `CronLanguageTable` returns a copy of a phrase table. Plain `Describe` stays English and unchanged.
 - Cron plan text supports pipe-separated unions with one occurrence per matching time. `TCronSchedulePlan.ExceptPlan` removes matching occurrences from plan queries. `Describe` lists union branches and exclusions, and `SplitCronPlanUnion` exposes segments for editing with `TPlan`. When ExceptPlan is set, the plan and ExceptPlan together can have at most 12 segments (`cCronExceptPlanMaxSegments`).
 - Immutable holiday calendars in `maxCron.Holidays`, with custom rules, PL, nationwide DE and US-FED profiles, and import of all-day iCalendar events, including from Unicode file paths.

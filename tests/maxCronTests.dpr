@@ -56,6 +56,7 @@ uses
   TestCoordinationMultiProcess in 'unit\TestCoordinationMultiProcess.pas',
   TestFileRunCoordinator in 'unit\TestFileRunCoordinator.pas',
   TestHolidays in 'unit\TestHolidays.pas',
+  TestRunContext in 'unit\TestRunContext.pas',
   TestRunCoordination in 'unit\TestRunCoordination.pas',
   TestRunCoordinatorFakes in 'unit\TestRunCoordinatorFakes.pas',
   TestCalendarTimeZone in 'unit\TestCalendarTimeZone.pas',
@@ -134,6 +135,7 @@ begin
     TDUnitX.RegisterTestFixture(TTestCoordinationMultiProcess);
     TDUnitX.RegisterTestFixture(TTestFileRunCoordinator);
     TDUnitX.RegisterTestFixture(TTestHolidays);
+    TDUnitX.RegisterTestFixture(TTestRunContext);
     TDUnitX.RegisterTestFixture(TTestRunCoordination);
     TDUnitX.RegisterTestFixture(TTestCalendarTimeZone);
     TDUnitX.RegisterTestFixture(TTestChaosFaultInjection);
