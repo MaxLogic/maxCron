@@ -166,8 +166,9 @@ foreach ($heap in $false, $true) {
     if ($source -notmatch 'RecordRosterTest\(') { $source = [regex]::new('(?m)^  Inc\(gFound\);').Replace($source, "  WriteLn('ROSTER_TEST smoke.', aName);`r`n  Inc(gFound);", 1) }
     $path = Join-Path $out 'SmokeDiscovery.dpr'
     $source = $source.Replace("in '..\TestRoster.pas'", "in '" + (Join-Path $PSScriptRoot 'TestRoster.pas') + "'")
+    $source = $source.Replace("in '..\..\maxCron.Internal.Platform.pas'", "in '" + (Join-Path $repository 'maxCron.Internal.Platform.pas') + "'")
     [IO.File]::WriteAllText($path, ($source -replace '\r?\n', "`r`n"))
-    $defines = @()
+    $defines = @('-dMAXCRON_TESTS')
     if ($heap) { $defines += '-dMAXCRON_FPC_SMOKE_NOPOOL' }
     & $fpc.Compiler @fpcArgs @defines ('-FU' + $out) ('-FE' + $out) '-Sew' $path > (Join-Path $out 'build.log') 2>&1
     if ($LASTEXITCODE -ne 0) { throw ('Smoke discovery build failed: ' + $out) }

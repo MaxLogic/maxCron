@@ -208,11 +208,11 @@ try {
     $failureExit = 1
     $testCount = Invoke-GateTest 'tests' 'maxCronFpcTests' $testArguments -Heap
     $step = 6; $failureExit = 3
-    Invoke-GateBuild 'smoke' 'tests\fpc\maxCronFpcSmoke.dpr' @('-Sew')
+    Invoke-GateBuild 'smoke' 'tests\fpc\maxCronFpcSmoke.dpr' @('-Sew', '-dMAXCRON_TESTS')
     $failureExit = 1
     [void](Invoke-GateTest 'smoke' 'maxCronFpcSmoke' @())
     $failureExit = 3
-    Invoke-GateBuild 'smoke-heaptrc' 'tests\fpc\maxCronFpcSmoke.dpr' @('-Sew', '-gh', '-dMAXCRON_FPC_SMOKE_NOPOOL')
+    Invoke-GateBuild 'smoke-heaptrc' 'tests\fpc\maxCronFpcSmoke.dpr' @('-Sew', '-dMAXCRON_TESTS', '-gh', '-dMAXCRON_FPC_SMOKE_NOPOOL')
     $failureExit = 1
     [void](Invoke-GateTest 'smoke-heaptrc' 'maxCronFpcSmoke' @() -Heap)
     Assert-RosterIdentity -Expected $gateExpected -Actual $executedGateIdentities -Name $gateEntry

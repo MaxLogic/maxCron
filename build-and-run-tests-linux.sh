@@ -204,8 +204,8 @@ if [[ -z $prebuilt && $lane != delphi ]]; then
     [[ $rc == 0 && -s $registry ]] || fail_gate 3 build "FPC registry generation failed (native exit $rc)."
     build_fpc_program tests maxCronFpcTests "${cross_flags[@]}" -dMAXCRON_TESTS -gh -vm4104,4105 \
         "-Fu$repo/tests/fpc" "-Fu$repo/tests/unit" "-Fi$run/gen"
-    build_fpc_program smoke maxCronFpcSmoke "${cross_flags[@]}"
-    build_fpc_program smoke-heaptrc maxCronFpcSmoke "${cross_flags[@]}" -gh -dMAXCRON_FPC_SMOKE_NOPOOL
+    build_fpc_program smoke maxCronFpcSmoke "${cross_flags[@]}" -dMAXCRON_TESTS
+    build_fpc_program smoke-heaptrc maxCronFpcSmoke "${cross_flags[@]}" -dMAXCRON_TESTS -gh -dMAXCRON_FPC_SMOKE_NOPOOL
 elif [[ -z $prebuilt ]]; then
     win_build=$(wslpath -w -a "$repo/tests/linux/Build-DelphiLinux64.ps1") ||
         fail_gate 3 build 'Cannot resolve the Windows build script path.'

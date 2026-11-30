@@ -297,7 +297,7 @@ end;
             out = scratch / (label + '-native')
             out.mkdir(exist_ok=True)
             flags = ['-Fu' + str(work), '-Fu' + str(work / 'tests'), '-Fi' + str(work),
-                     '-O2', '-Sew', '-FU' + str(out), '-FE' + str(out)]
+                     '-O2', '-Sew', '-dMAXCRON_TESTS', '-FU' + str(out), '-FE' + str(out)]
             if route == 'smoke-heap':
                 flags += ['-dMAXCRON_FPC_SMOKE_NOPOOL', '-gh']
             code, text, log = run(label + '-build', fpc_command + flags + [work / 'tests/fpc/maxCronFpcSmoke.dpr'], work)
@@ -387,7 +387,7 @@ end;
                                                 '-Fu'+str(work/'tests/unit'), '-Fi'+str(destination), work/'tests/fpc/maxCronFpcTests.dpr']
                         else:
                             flags = ['-gh', '-dMAXCRON_FPC_SMOKE_NOPOOL'] if backend == 'smoke-heap' else []
-                            command = common + flags + [work/'tests/fpc/maxCronFpcSmoke.dpr']
+                            command = common + ['-dMAXCRON_TESTS'] + flags + [work/'tests/fpc/maxCronFpcSmoke.dpr']
                         commands = [('FPC', command)]
                     builds = []
                     for compiler_name, command in commands:
