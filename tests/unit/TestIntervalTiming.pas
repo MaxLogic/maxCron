@@ -1,9 +1,14 @@
 unit TestIntervalTiming;
+{$I maxCron.inc}
 interface
 uses
+  {$IFDEF FPC}
+  Classes, SyncObjs, SysUtils,
+  {$ELSE}
   System.Classes, System.Diagnostics, System.SyncObjs, System.SysUtils,
+  {$ENDIF}
   DUnitX.TestFramework,
-  maxCron, maxCron.Internal.Platform, maxCron.Internal.TimeZone, TestEnvironment;
+  maxCron, maxCron.Internal.Platform, maxCron.Internal.TimeZone, TestEnvironment, TestVirtualTimer;
 type
   [TestFixture]
   TTestIntervalTiming = class
@@ -13,11 +18,111 @@ type
     [TestCase('default','default,40')]
     procedure Accuracy(const aResolution: string; const aMedianBound: Integer);
     [Test] procedure TenSecondPooledThread;
-    [Test] procedure WakeAndDisable;
     [Test] procedure FixedDelaySpacingAndOverlap;
+    [TestCase('thread-allow', '0,0')]
+    [TestCase('thread-skip', '0,1')]
+    [TestCase('thread-serialize', '0,2')]
+    [TestCase('thread-coalesce', '0,3')]
+    [TestCase('task-allow', '1,0')]
+    [TestCase('task-skip', '1,1')]
+    [TestCase('task-serialize', '1,2')]
+    [TestCase('task-coalesce', '1,3')]
+    [TestCase('maxasync-allow', '2,0')]
+    [TestCase('maxasync-skip', '2,1')]
+    [TestCase('maxasync-serialize', '2,2')]
+    [TestCase('maxasync-coalesce', '2,3')]
+    procedure AsyncOverlapAdmission(const aRoute, aPolicy: Integer);
+    {$IFNDEF FPC}
+    [Test] procedure WakeAndDisable;
+    {$ENDIF}
     [Test] procedure WallJumpsDoNotMoveIntervals;
   end;
 implementation
+
+type
+  TIntervalSample = record
+    EntryMonoUs, EntryUtcUs, DueMonoUs, DueUtcUs, EndMonoUs: Int64;
+    HasOccurrence: Boolean;
+  end;
+
+procedure CheckGrid(const aMode: TmaxCronInvokeMode; const aPeriodMs, aSlots: Integer; const aJumpUs: Int64;
+  const aResolution: string = '');
+var
+  lTimer: TVirtualTimer;
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lFirstError: TObject;
+  lSamples: TArray<TIntervalSample>;
+  lDueUs, lPeriodUs: Int64;
+  lTicks, lSpin, lExceptions: UInt64;
+  lCount, i: Integer;
+begin
+  lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, cVirtualStartUtcUs);
+  lCron := nil;
+  lFirstError := nil;
+  try
+    try
+      SetLength(lSamples, aSlots);
+      lCount := 0;
+      lPeriodUs := Int64(aPeriodMs) * cCronUsPerMs;
+      lCron := TmaxCron.Create(ctPortable);
+      if aResolution <> '' then
+        AssertVirtualTimerResolution(lCron, aResolution);
+      lEvent := lCron.AddInterval('virtual fixed-rate slots', aPeriodMs,
+        procedure(aSender: IMaxCronEvent)
+        var
+          lIndex: Integer;
+        begin
+          lIndex := TInterlocked.Increment(lCount) - 1;
+          if lIndex < Length(lSamples) then
+          begin
+            lSamples[lIndex].EntryMonoUs := lTimer.MonoUs;
+            lSamples[lIndex].EntryUtcUs := lTimer.UtcUs;
+            lSamples[lIndex].HasOccurrence :=
+              CurrentMaxCronOccurrenceForTests(lSamples[lIndex].DueUtcUs, lSamples[lIndex].DueMonoUs);
+          end;
+        end);
+      lEvent.InvokeMode := aMode;
+      lEvent.Run;
+      lTimer.Start(lCron);
+      for i := 1 to aSlots do
+      begin
+        lDueUs := cVirtualStartMonoUs + i * lPeriodUs;
+        if (aJumpUs <> 0) and (i = 2) then
+        begin
+          lTimer.RunUntil(lDueUs - lPeriodUs div 2);
+          lTimer.JumpWall(aJumpUs);
+        end;
+        if (aJumpUs <> 0) and (i = 4) then
+        begin
+          lTimer.RunUntil(lDueUs - lPeriodUs div 2);
+          lTimer.JumpWall(-aJumpUs);
+        end;
+        lTimer.RunUntil(lDueUs - 1);
+        Assert.AreEqual(i - 1, lCount, 'No callback before interval slot ' + IntToStr(i));
+        lTimer.RunUntil(lDueUs);
+        Assert.AreEqual(i, lCount, 'Exactly one callback at interval slot ' + IntToStr(i));
+        Assert.IsTrue(lSamples[i - 1].HasOccurrence, 'Interval occurrence missing');
+        Assert.AreEqual<Int64>(lDueUs, lSamples[i - 1].DueMonoUs, 'Monotonic interval due instant');
+        Assert.AreEqual<Int64>(lDueUs, lSamples[i - 1].EntryMonoUs, 'No interval wake lateness');
+        Assert.AreEqual<Int64>(lSamples[i - 1].EntryUtcUs, lSamples[i - 1].DueUtcUs, 'UTC projection');
+      end;
+      lCron.GetTimerDiagnosticsForTests(lTicks, lSpin, lExceptions);
+      Assert.IsTrue(lTicks <= UInt64(aSlots + (aSlots * lPeriodUs) div cCronUsPerSecond + 2),
+        'Portable timer must use computed deadlines');
+      Assert.AreEqual<UInt64>(0, lSpin, 'Timer spin guard hits');
+      Assert.AreEqual<UInt64>(0, lExceptions, 'Timer tick exceptions');
+      Assert.AreEqual(aSlots, lTimer.TimerAdmissions, 'One timer admission per interval slot');
+    except
+      lFirstError := AcquireExceptionObject;
+    end;
+  finally
+    lEvent := nil;
+    FinishVirtualScenario(lTimer, lCron, lFirstError);
+  end;
+end;
+
+{$IFDEF MAXCRON_REALTIME_TIMING}
 procedure TTestIntervalTiming.Accuracy(const aResolution: string; const aMedianBound: Integer);
 var
   lCron: TmaxCron;
@@ -81,6 +186,22 @@ begin
   end;
 end;
 
+{$ELSE}
+procedure TTestIntervalTiming.Accuracy(const aResolution: string; const aMedianBound: Integer);
+var
+  lSavedTimerMode: TTestEnvSnapshot;
+begin
+  lSavedTimerMode := SaveTestEnvironmentVariable('MAXCRON_TIMER_RESOLUTION');
+  try
+    SetTestEnvironmentVariable('MAXCRON_TIMER_RESOLUTION', aResolution);
+    CheckGrid(imTTask, 20, 50, 0, aResolution);
+  finally
+    RestoreTestEnvironmentVariable(lSavedTimerMode);
+  end;
+end;
+{$ENDIF}
+
+{$IFDEF MAXCRON_REALTIME_TIMING}
 procedure TTestIntervalTiming.TenSecondPooledThread;
 var
   lCron: TmaxCron;
@@ -103,54 +224,6 @@ begin
   finally
     lEvent := nil; lCron.Free;
     RestoreTestEnvironmentVariable(lSavedPool);
-  end;
-end;
-
-procedure TTestIntervalTiming.WakeAndDisable;
-var
-  lCron: TmaxCron;
-  lEvent,lRemoved: IMaxCronEvent;
-  lFired: TEvent;
-  lAt,lStart,lPhase: Int64;
-  lCount,lStopped: Integer;
-  lWatch: TStopwatch;
-  lTicks,lSpin,lExceptions: UInt64;
-begin
-  lCron := TmaxCron.Create(ctPortable); lFired := TEvent.Create(nil,True,False,'');
-  lAt := 0; lCount := 0;
-  try
-    lCron.DefaultInvokeMode := imTTask; lCron.StartTimerForTests(1000);
-    lWatch := TStopwatch.StartNew;
-    repeat
-      lPhase := CronPreciseLocalNowUs mod 1000000;
-      if (lPhase>=50000) and (lPhase<=100000) then Break;
-      TThread.Sleep(1);
-    until lWatch.ElapsedMilliseconds>2000;
-    Assert.IsTrue(lWatch.ElapsedMilliseconds<=2000,'select cron sleep phase');
-    lStart := CronMonotonicNowUs;
-    lEvent := lCron.AddInterval('wake',20,
-      procedure(aSender: IMaxCronEvent)
-      begin lAt := CronMonotonicNowUs; TInterlocked.Increment(lCount); lFired.SetEvent; end);
-    lEvent.Run;
-    Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'Add/Run wake');
-    Assert.IsTrue((lAt-lStart>20000-cCronUsPerMs) and (lAt-lStart<200000),'first deadline');
-    lEvent.Stop; TThread.Sleep(60); lStopped := lCount; TThread.Sleep(60);
-    Assert.AreEqual(lStopped,lCount,'stop');
-    lEvent.EventPlan := '@every 10s'; lEvent.Run; lFired.ResetEvent;
-    lStart := CronMonotonicNowUs; lEvent.EventPlan := '@every 30ms';
-    Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'EventPlan wake');
-    Assert.IsTrue(lAt-lStart>30000-cCronUsPerMs,'changed plan never early');
-    lEvent.Enabled := False; TThread.Sleep(60); lFired.ResetEvent;
-    lStart := CronMonotonicNowUs; lEvent.Enabled := True;
-    Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'Enabled wake');
-    Assert.IsTrue(lAt-lStart>30000-cCronUsPerMs,'enable never early');
-    lRemoved := lEvent; Assert.IsTrue(lCron.Delete(lEvent));
-    TThread.Sleep(90); lStopped := lCount; TThread.Sleep(90);
-    Assert.AreEqual(lStopped,lCount,'delete');
-    lCron.GetTimerDiagnosticsForTests(lTicks,lSpin,lExceptions);
-    Assert.AreEqual<UInt64>(0,lSpin); Assert.AreEqual<UInt64>(0,lExceptions);
-  finally
-    lRemoved := nil; lEvent := nil; lCron.Free; lFired.Free;
   end;
 end;
 
@@ -201,26 +274,303 @@ begin
   end;
 end;
 
-procedure TTestIntervalTiming.WallJumpsDoNotMoveIntervals;
+{$ELSE}
+
+procedure TTestIntervalTiming.TenSecondPooledThread;
+var
+  lSavedPool: TTestEnvSnapshot;
+begin
+  lSavedPool := SaveTestEnvironmentVariable('MAXCRON_THREAD_DISPATCH_POOL');
+  try
+    SetTestEnvironmentVariable('MAXCRON_THREAD_DISPATCH_POOL', '1');
+    CheckGrid(imThread, 100, 100, 0);
+  finally
+    RestoreTestEnvironmentVariable(lSavedPool);
+  end;
+end;
+
+procedure CheckFixedDelay(const aMode: TmaxCronInvokeMode);
+const
+  cPeriodUs = 100 * cCronUsPerMs;
+  cWorkUs = 30 * cCronUsPerMs;
+  cSlots = 5;
+var
+  lTimer: TVirtualTimer;
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lFirstError: TObject;
+  lSamples: array[0..cSlots - 1] of TIntervalSample;
+  lDueUs: Int64;
+  lCount, i: Integer;
+begin
+  lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, cVirtualStartUtcUs);
+  lCron := nil;
+  lFirstError := nil;
+  try
+    try
+      lCount := 0;
+      lCron := TmaxCron.Create(ctPortable);
+      lEvent := lCron.AddInterval('virtual fixed delay', 100,
+        procedure(aSender: IMaxCronEvent)
+        var
+          lIndex: Integer;
+        begin
+          lIndex := TInterlocked.Increment(lCount) - 1;
+          if lIndex < Length(lSamples) then
+          begin
+            lSamples[lIndex].EntryMonoUs := lTimer.MonoUs;
+            lSamples[lIndex].HasOccurrence :=
+              CurrentMaxCronOccurrenceForTests(lSamples[lIndex].DueUtcUs, lSamples[lIndex].DueMonoUs);
+            lTimer.Advance(cWorkUs);
+            lSamples[lIndex].EndMonoUs := lTimer.MonoUs;
+          end;
+        end, ivFixedDelay);
+      lEvent.InvokeMode := aMode;
+      lEvent.Run;
+      lTimer.Start(lCron);
+      lDueUs := cVirtualStartMonoUs + cPeriodUs;
+      for i := 0 to cSlots - 1 do
+      begin
+        lTimer.RunUntil(lDueUs - 1);
+        Assert.AreEqual(i, lCount, 'No fixed-delay callback before completion plus delay');
+        lTimer.RunUntil(lDueUs);
+        Assert.AreEqual(i + 1, lCount, 'Exactly one callback at fixed-delay deadline');
+        Assert.IsTrue(lSamples[i].HasOccurrence, 'Fixed-delay occurrence missing');
+        Assert.AreEqual<Int64>(lDueUs, lSamples[i].DueMonoUs, 'Fixed-delay monotonic due instant');
+        Assert.AreEqual<Int64>(lDueUs, lSamples[i].EntryMonoUs, 'No fixed-delay wake lateness');
+        lDueUs := lSamples[i].EndMonoUs + cPeriodUs;
+      end;
+    except
+      lFirstError := AcquireExceptionObject;
+    end;
+  finally
+    lEvent := nil;
+    FinishVirtualScenario(lTimer, lCron, lFirstError);
+  end;
+end;
+
+procedure TTestIntervalTiming.FixedDelaySpacingAndOverlap;
+var
+  lMode: TmaxCronInvokeMode;
+begin
+  for lMode in [imTTask, imThread, imMaxAsync, imMainThread] do
+    CheckFixedDelay(lMode);
+  AsyncOverlapAdmission(1, 0); // task, allow
+  AsyncOverlapAdmission(1, 1); // task, skip
+end;
+
+{$ENDIF}
+
+{$IFNDEF FPC}
+procedure TTestIntervalTiming.WakeAndDisable;
+var
+  lCron: TmaxCron;
+  lEvent,lRemoved: IMaxCronEvent;
+  lFired: TEvent;
+  lAt,lStart,lPhase: Int64;
+  lCount,lStopped: Integer;
+  lWatch: TStopwatch;
+  lTicks,lSpin,lExceptions: UInt64;
+begin
+  lCron := TmaxCron.Create(ctPortable); lFired := TEvent.Create(nil,True,False,'');
+  lAt := 0; lCount := 0;
+  try
+    lCron.DefaultInvokeMode := imTTask; lCron.StartTimerForTests(1000);
+    lWatch := TStopwatch.StartNew;
+    repeat
+      lPhase := CronPreciseLocalNowUs mod 1000000;
+      if (lPhase>=50000) and (lPhase<=100000) then Break;
+      TThread.Sleep(1);
+    until lWatch.ElapsedMilliseconds>2000;
+    Assert.IsTrue(lWatch.ElapsedMilliseconds<=2000,'select cron sleep phase');
+    lStart := CronMonotonicNowUs;
+    lEvent := lCron.AddInterval('wake',20,
+      procedure(aSender: IMaxCronEvent)
+      begin lAt := CronMonotonicNowUs; TInterlocked.Increment(lCount); lFired.SetEvent; end);
+    lEvent.Run;
+    Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'Add/Run wake');
+    Assert.IsTrue((lAt-lStart>20000-cCronUsPerMs) and (lAt-lStart<200000),'first deadline');
+    lEvent.Stop; TThread.Sleep(60); lStopped := lCount; TThread.Sleep(60);
+    Assert.AreEqual(lStopped,lCount,'stop');
+    lEvent.EventPlan := '@every 10s'; lEvent.Run; lFired.ResetEvent;
+    lStart := CronMonotonicNowUs; lEvent.EventPlan := '@every 30ms';
+    Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'EventPlan wake');
+    Assert.IsTrue(lAt-lStart>30000-cCronUsPerMs,'changed plan never early');
+    lEvent.Enabled := False; TThread.Sleep(60); lFired.ResetEvent;
+    lStart := CronMonotonicNowUs; lEvent.Enabled := True;
+    Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'Enabled wake');
+    Assert.IsTrue(lAt-lStart>30000-cCronUsPerMs,'enable never early');
+    lRemoved := lEvent; Assert.IsTrue(lCron.Delete(lEvent));
+    TThread.Sleep(90); lStopped := lCount; TThread.Sleep(90);
+    Assert.AreEqual(lStopped,lCount,'delete');
+    lCron.GetTimerDiagnosticsForTests(lTicks,lSpin,lExceptions);
+    Assert.AreEqual<UInt64>(0,lSpin); Assert.AreEqual<UInt64>(0,lExceptions);
+  finally
+    lRemoved := nil; lEvent := nil; lCron.Free; lFired.Free;
+  end;
+end;
+
+{$ENDIF}
+
+procedure TTestIntervalTiming.AsyncOverlapAdmission(const aRoute, aPolicy: Integer);
+const
+  cSlotMs = 100;
+  cSlotUs = cSlotMs * cCronUsPerMs;
+  cRoutes: array[0..2] of TmaxCronInvokeMode = (imThread, imTTask, imMaxAsync);
+  cPolicies: array[0..3] of TmaxCronOverlapMode =
+    (omAllowOverlap, omSkipIfRunning, omSerialize, omSerializeCoalesce);
+  cExpectedLaunches: array[0..3] of Integer = (3, 1, 1, 1);
+  cExpectedPending: array[0..3] of Integer = (0, 0, 2, 1);
+  cExpectedTotal: array[0..3] of Integer = (3, 1, 3, 2);
 var
   lCron: TmaxCron;
   lEvent: IMaxCronEvent;
-  lOffset: Int64;
-  lCount: Integer;
+  lFirst, lAllStarted, lRelease, lFinished: TEvent;
+  lLock: TCriticalSection;
+  lTimer: TVirtualTimer;
+  lFirstError: TObject;
+  lLaunches, lPending, lStarted, lEnded, lActive, lPeak, lTimedOut: Integer;
+  lSlots: array[1..3] of Int64;
+  lInvokeMode: TmaxCronInvokeMode;
+  i: Integer;
 begin
-  lOffset := 0; lCount := 0;
-  SetMaxCronWallClockHook(function: Int64 begin Result := CronPreciseLocalNowUs+TInterlocked.Read(lOffset); end);
-  lCron := TmaxCron.Create(ctPortable);
+  lCron := nil;
+  lFirst := nil;
+  lAllStarted := nil;
+  lRelease := nil;
+  lFinished := nil;
+  lLock := nil;
+  lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, cVirtualStartUtcUs);
+  lFirstError := nil;
+  lLaunches := 0;
+  lPending := 0;
+  lStarted := 0;
+  lEnded := 0;
+  lActive := 0;
+  lPeak := 0;
+  lTimedOut := 0;
+  lInvokeMode := cRoutes[aRoute];
   try
-    lEvent := lCron.AddInterval('wall jump',50,
-      procedure(aSender: IMaxCronEvent) begin TInterlocked.Increment(lCount); end);
-    lEvent.InvokeMode := imTTask; lEvent.Run; lCron.StartTimerForTests(1000);
-    TThread.Sleep(350); TInterlocked.Exchange(lOffset,3600000000);
-    TThread.Sleep(350); TInterlocked.Exchange(lOffset,-3600000000);
-    TThread.Sleep(300); lEvent.Stop; lCron.Shutdown(5000);
-    Assert.IsTrue((lCount>=18) and (lCount<=21),'wall jump count '+IntToStr(lCount));
+    try
+      lFirst := TEvent.Create(nil, True, False, '');
+      lTimer.Own(lFirst);
+      lAllStarted := TEvent.Create(nil, True, False, '');
+      lTimer.Own(lAllStarted);
+      lRelease := TEvent.Create(nil, True, False, '');
+      lTimer.Own(lRelease);
+      lTimer.AddHold(lRelease);
+      lFinished := TEvent.Create(nil, True, False, '');
+      lTimer.Own(lFinished);
+      lLock := TCriticalSection.Create;
+      lTimer.Own(lLock);
+      SetMaxCronBeforeDispatchHook(
+        procedure(const aMode: TmaxCronInvokeMode)
+        begin
+          // imMaxAsync may make an additional fallback attempt using imTTask.
+          if aMode = lInvokeMode then
+            TInterlocked.Increment(lLaunches);
+        end);
+      lTimer.SetScenarioAdmissionHook(
+        procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+        begin
+          if aPoint = cCronBeforePendingPublishForTests then
+            TInterlocked.Increment(lPending);
+        end);
+      lCron := TmaxCron.Create(ctPortable);
+      lEvent := lCron.AddInterval('async overlap slots', cSlotMs,
+        procedure(aSender: IMaxCronEvent)
+        var
+          lUtcUs, lDueUs: Int64;
+        begin
+          if not CurrentMaxCronOccurrenceForTests(lUtcUs, lDueUs) then
+            lDueUs := 0;
+          lLock.Acquire;
+          try
+            Inc(lStarted);
+            Inc(lActive);
+            if lActive > lPeak then
+              lPeak := lActive;
+            if lStarted <= Length(lSlots) then
+              lSlots[lStarted] := lDueUs;
+            if lStarted = 1 then
+              lFirst.SetEvent;
+            if lStarted = cExpectedLaunches[aPolicy] then
+              lAllStarted.SetEvent;
+          finally
+            lLock.Release;
+          end;
+          if lRelease.WaitFor(cVirtualWatchdogMs) <> wrSignaled then
+            TInterlocked.Increment(lTimedOut);
+          lLock.Acquire;
+          try
+            Dec(lActive);
+            Inc(lEnded);
+            if lEnded = cExpectedTotal[aPolicy] then
+              lFinished.SetEvent;
+          finally
+            lLock.Release;
+          end;
+        end);
+      lEvent.InvokeMode := lInvokeMode;
+      lEvent.OverlapMode := cPolicies[aPolicy];
+      lEvent.Run;
+      lTimer.Start(lCron);
+      lTimer.RunUntil(cVirtualStartMonoUs + cSlotUs, vsAdmission);
+      Assert.IsTrue(lFirst.WaitFor(cVirtualWatchdogMs) = wrSignaled, 'First async callback did not start');
+      for i := 2 to 3 do
+        lTimer.RunUntil(cVirtualStartMonoUs + i * Int64(cSlotUs), vsAdmission);
+      // Launch and queue publication happen during the timer pass. An extra
+      // admission fails here even if its worker has not been scheduled yet.
+      Assert.AreEqual(cExpectedLaunches[aPolicy], TInterlocked.CompareExchange(lLaunches, 0, 0), 'Async launches before release');
+      Assert.AreEqual(cExpectedPending[aPolicy], TInterlocked.CompareExchange(lPending, 0, 0), 'Async followers queued before release');
+      Assert.IsTrue(lAllStarted.WaitFor(cVirtualWatchdogMs) = wrSignaled, 'Admitted async callbacks did not start');
+      lLock.Acquire;
+      try
+        Assert.AreEqual(cExpectedLaunches[aPolicy], lStarted, 'Async callbacks started before release');
+        Assert.AreEqual(cExpectedLaunches[aPolicy], lActive, 'Concurrent async callbacks before release');
+      finally
+        lLock.Release;
+      end;
+      lRelease.SetEvent;
+      Assert.IsTrue(lFinished.WaitFor(cVirtualWatchdogMs) = wrSignaled, 'Expected async callbacks did not finish');
+      lTimer.Settle(vsAll);
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lTimedOut, 0, 0), 'Async callback release watchdog');
+      Assert.AreEqual(cExpectedTotal[aPolicy], lStarted, 'Final async callback count');
+      Assert.AreEqual(cExpectedTotal[aPolicy], lEnded, 'Final async completion count');
+      Assert.AreEqual(cExpectedLaunches[aPolicy], lPeak, 'Peak async concurrency');
+      Assert.AreEqual<Int64>(cVirtualStartMonoUs + cSlotUs, lSlots[1], 'First async slot');
+      case cPolicies[aPolicy] of
+        omAllowOverlap:
+          begin
+            // These two workers can start in either order.
+            Assert.IsTrue(
+              ((lSlots[2] = cVirtualStartMonoUs + 2 * cSlotUs) and (lSlots[3] = cVirtualStartMonoUs + 3 * cSlotUs)) or
+              ((lSlots[2] = cVirtualStartMonoUs + 3 * cSlotUs) and (lSlots[3] = cVirtualStartMonoUs + 2 * cSlotUs)),
+              'Allow overlap must deliver both remaining slots');
+          end;
+        omSerialize:
+          begin
+            Assert.AreEqual<Int64>(cVirtualStartMonoUs + 2 * cSlotUs, lSlots[2], 'First serialized follower');
+            Assert.AreEqual<Int64>(cVirtualStartMonoUs + 3 * cSlotUs, lSlots[3], 'Second serialized follower');
+          end;
+        omSerializeCoalesce:
+          Assert.AreEqual<Int64>(cVirtualStartMonoUs + 3 * cSlotUs, lSlots[2], 'Coalescing keeps the newest slot');
+      end;
+    except
+      lFirstError := AcquireExceptionObject;
+    end;
   finally
-    lEvent := nil; lCron.Free; SetMaxCronWallClockHook(nil);
+    lEvent := nil;
+    FinishVirtualScenario(lTimer, lCron, lFirstError);
   end;
 end;
+
+procedure TTestIntervalTiming.WallJumpsDoNotMoveIntervals;
+const
+  cHourUs = Int64(3600) * cCronUsPerSecond;
+begin
+  CheckGrid(imTTask, 50, 6, cHourUs);
+  CheckGrid(imTTask, 50, 6, -cHourUs);
+end;
+
 end.

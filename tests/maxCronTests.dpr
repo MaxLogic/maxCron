@@ -20,6 +20,7 @@ uses
   maxCron.Internal.Text in '..\maxCron.Internal.Text.pas',
   maxCron.Internal.TimeZone in '..\maxCron.Internal.TimeZone.pas',
   maxCron.Internal.TZif in '..\maxCron.Internal.TZif.pas',
+  TestVirtualTimer in 'unit\TestVirtualTimer.pas',
   TestIntervalTiming in 'unit\TestIntervalTiming.pas',
   TestIntervalPlan in 'unit\TestIntervalPlan.pas',
   TestDeadlineQueue in 'unit\TestDeadlineQueue.pas',

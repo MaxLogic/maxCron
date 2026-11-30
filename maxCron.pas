@@ -587,6 +587,7 @@ type
     function WallUsToUtcUsForTests(const aWallUs: Int64): Int64;
     function UtcNowUsForTests: Int64;
     procedure StartTimerForTests(const aIntervalMs: Cardinal);
+    procedure SetTimerWaitHookForTests(const aHook: TCronTestWaitHook);
     procedure GetTimerDiagnosticsForTests(out aTicksDelivered, aSpinGuardHits, aTickExceptions: UInt64);
     procedure ResetTickMetricsForTests;
     procedure GetTickMetricsForTests(out aEventsVisited: UInt64; out aHeapRebuilds: UInt64);
@@ -5911,6 +5912,12 @@ begin
     TInterlocked.Exchange(fLastCronPassKey, CronPassKey(SchedulerUtcNowUs));
     fTimer.Start(aIntervalMs);
   end;
+end;
+
+procedure TmaxCron.SetTimerWaitHookForTests(const aHook: TCronTestWaitHook);
+begin
+  if fTimer <> nil then
+    fTimer.SetWaitHookForTests(aHook);
 end;
 
 procedure TmaxCron.GetTimerDiagnosticsForTests(out aTicksDelivered, aSpinGuardHits, aTickExceptions: UInt64);

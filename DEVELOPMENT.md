@@ -700,3 +700,44 @@ The built-in IANA-to-Windows name table in `maxCron.Internal.TimeZoneNames.inc`
 is generated from Unicode CLDR data. To regenerate it from a verified CLDR
 archive, run `scripts/Update-CronZoneNames.ps1 -CldrCommon <path-to-common>`;
 keep the archive's `LICENSE` beside `common/`.
+
+## Opt-in real-time timing checks
+
+The default timing cases drive the portable timer thread with injected clocks.
+The harness advances virtual time by the timer's requested wait, so the cases
+check deadline computation and dispatch as well as the scheduled occurrences.
+Pooled callbacks, fixed-delay completion and async overlap use the same harness.
+The opt-in Delphi runner exercises the portable timer and async callback dispatch
+on the real host clock. Run it on a quiet Windows host when measuring real-time
+accuracy. Unit, stress and FPC gates use their own runners.
+
+From the repository root, build and run with Delphi 12 in PowerShell. Set
+`MAXCRON_BUILD_ROOT` to an external directory for the compiler outputs.
+
+```powershell
+$studio = 'C:\Program Files (x86)\Embarcadero\Studio\23.0'
+$out = Join-Path $env:MAXCRON_BUILD_ROOT 'timing-checks-Win64'
+[void][IO.Directory]::CreateDirectory($out)
+$search = "..;..\lib\MaxLogicFoundation;$studio\source\DUnitX;$studio\lib\Win64\release"
+Push-Location tests
+try {
+  & "$studio\bin\dcc64.exe" -B '-DRELEASE;MAXCRON_TESTS;MAXCRON_REALTIME_TIMING' `
+    '-NSSystem;Winapi;System.Win;Vcl' "-U$search" '-I..' "-E$out" "-N0$out" maxCronTimingChecks.dpr
+  if ($LASTEXITCODE -ne 0) { throw "Timing check build failed ($LASTEXITCODE)" }
+} finally {
+  Pop-Location
+}
+& "$out\maxCronTimingChecks.exe"
+if ($LASTEXITCODE -ne 0) { throw "Timing checks failed ($LASTEXITCODE)" }
+```
+
+The interval check expects 45 to 51 callbacks in about one second with a 20 ms
+period. The cron check expects three callbacks, each 0 to under 250 ms after its
+due instant. Both keep their original median bounds of 10 ms for high-resolution
+and period modes and 40 ms for the system default.
+
+The pooled-thread check expects 90 to 102 callbacks in ten seconds at a 100 ms
+interval. The fixed-delay check expects three to five callback starts in 700 ms
+and at least 99 ms between a callback's completion and the next start. The
+overlap checks still require concurrent callbacks in allow mode and a maximum
+of one in skip mode.

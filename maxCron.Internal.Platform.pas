@@ -15,6 +15,13 @@ type
   TCronWaitResolution = (HighResolution, TimerPeriod, SystemDefault);
   {$SCOPEDENUMS OFF}
   TCronTickDelayFunc = function: Int64 of object;
+  {$IFDEF MAXCRON_TESTS}
+  // Consumes a pending Wake without blocking.
+  TCronTestTakeWake = reference to function: Boolean;
+  // Replaces one timer wait. Return False to perform the real wait instead.
+  TCronTestWaitHook = reference to function(const aDelayUs: Int64; const aTakeWake: TCronTestTakeWake;
+    out aWoken: Boolean): Boolean;
+  {$ENDIF}
   TCronTickSourceDiagnostics = record
     TicksDelivered: UInt64;
     SpinGuardHits: UInt64;
@@ -31,6 +38,9 @@ type
     procedure Wake;
     function GetResolution: TCronWaitResolution;
     function GetDiagnostics: TCronTickSourceDiagnostics;
+    {$IFDEF MAXCRON_TESTS}
+    procedure SetWaitHookForTests(const aHook: TCronTestWaitHook);
+    {$ENDIF}
   end;
 
 function CreateCronTickSource(const aPreferred: TCronWaitResolution): ICronTickSource;
@@ -102,6 +112,11 @@ type
     fRunning: Integer;
     fMaxSleepMs: Integer;
     fTicksDelivered, fSpinGuardHits, fTickExceptions: Int64;
+    {$IFDEF MAXCRON_TESTS}
+    fTestWaitHook: TCronTestWaitHook;
+    fTakeWake: TCronTestTakeWake;
+    function WaitTick(const aDelayUs: Int64): Boolean;
+    {$ENDIF}
   public
     constructor Create(const aPreferred: TCronWaitResolution);
     destructor Destroy; override;
@@ -113,6 +128,9 @@ type
     procedure Wake;
     function GetResolution: TCronWaitResolution;
     function GetDiagnostics: TCronTickSourceDiagnostics;
+    {$IFDEF MAXCRON_TESTS}
+    procedure SetWaitHookForTests(const aHook: TCronTestWaitHook);
+    {$ENDIF}
   end;
 
 {$IFDEF MSWINDOWS}
@@ -273,7 +291,7 @@ begin
   begin
     if TInterlocked.CompareExchange(fSource.fRunning, 0, 0) = 0 then
     begin
-      fSource.fWaiter.Wait(1000000);
+      fSource.{$IFDEF MAXCRON_TESTS}WaitTick{$ELSE}fWaiter.Wait{$ENDIF}(1000000);
       Continue;
     end;
     fSource.fLock.Acquire;
@@ -294,14 +312,14 @@ begin
     if lDelayUs > 0 then
     begin
       lZeroStreak := 0;
-      if fSource.fWaiter.Wait(lDelayUs) then
+      if fSource.{$IFDEF MAXCRON_TESTS}WaitTick{$ELSE}fWaiter.Wait{$ENDIF}(lDelayUs) then
         Continue;
     end else begin
       Inc(lZeroStreak);
       if lZeroStreak > 64 then
       begin
         TInterlocked.Increment(fSource.fSpinGuardHits);
-        fSource.fWaiter.Wait(1000);
+        fSource.{$IFDEF MAXCRON_TESTS}WaitTick{$ELSE}fWaiter.Wait{$ENDIF}(1000);
         lZeroStreak := 0;
       end;
     end;
@@ -327,7 +345,42 @@ begin
   fLock := TCriticalSection.Create;
   fWaiter := TCronWaiter.Create(aPreferred);
   fMaxSleepMs := 1000;
+  {$IFDEF MAXCRON_TESTS}
+  fTakeWake :=
+    function: Boolean
+    begin
+      Result := fWaiter.fWake.WaitFor(0) = wrSignaled;
+    end;
+  {$ENDIF}
 end;
+
+{$IFDEF MAXCRON_TESTS}
+function TCronDeadlineTickSource.WaitTick(const aDelayUs: Int64): Boolean;
+var
+  lHook: TCronTestWaitHook;
+  lWoken: Boolean;
+begin
+  fLock.Acquire;
+  try
+    lHook := fTestWaitHook;
+  finally
+    fLock.Release;
+  end;
+  if Assigned(lHook) and lHook(EnsureRange(aDelayUs, Int64(1), Int64(1000000)), fTakeWake, lWoken) then
+    Exit(lWoken);
+  Result := fWaiter.Wait(aDelayUs);
+end;
+
+procedure TCronDeadlineTickSource.SetWaitHookForTests(const aHook: TCronTestWaitHook);
+begin
+  fLock.Acquire;
+  try
+    fTestWaitHook := aHook;
+  finally
+    fLock.Release;
+  end;
+end;
+{$ENDIF}
 
 destructor TCronDeadlineTickSource.Destroy;
 begin

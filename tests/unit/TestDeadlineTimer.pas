@@ -1,11 +1,16 @@
 unit TestDeadlineTimer;
+{$I maxCron.inc}
 
 interface
 
 uses
+  {$IFDEF FPC}
+  SyncObjs, SysUtils,
+  {$ELSE}
   System.Classes, System.DateUtils, System.Diagnostics, System.SyncObjs, System.SysUtils,
+  {$ENDIF}
   DUnitX.TestFramework,
-  maxCron, maxCron.Internal.Platform, maxCron.Internal.TimeZone, TestEnvironment;
+  maxCron, maxCron.Internal.Platform, maxCron.Internal.TimeZone, TestEnvironment, TestVirtualTimer;
 
 type
   [TestFixture]
@@ -15,12 +20,16 @@ type
     [TestCase('period', 'period,10')]
     [TestCase('default', 'default,40')]
     procedure CronAlignment(const aMode: string; const aMedianBound: Integer);
+    {$IFNDEF FPC}
     [Test] procedure PreciseResetAndTickAt;
     [Test] procedure WallJumps;
+    {$ENDIF}
 
   end;
 
 implementation
+
+{$IFDEF MAXCRON_REALTIME_TIMING}
 
 procedure TTestDeadlineTimer.CronAlignment(const aMode: string; const aMedianBound: Integer);
 var
@@ -98,6 +107,85 @@ begin
   end;
 end;
 
+{$ELSE}
+procedure TTestDeadlineTimer.CronAlignment(const aMode: string; const aMedianBound: Integer);
+const
+  cSlots = 3;
+  cStartUtcUs = cVirtualStartUtcUs + 499000;
+  cFirstDueUs = cStartUtcUs + cCronUsPerSecond div 2;
+var
+  lTimer: TVirtualTimer;
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lFirstError: TObject;
+  lCount, i: Integer;
+  lDueUs, lExpectedMonoUs: Int64;
+  lEntryUtcUs, lDueUtcUs: array[0..cSlots - 1] of Int64;
+  lHasOccurrence: array[0..cSlots - 1] of Boolean;
+  lSavedTimerMode: TTestEnvSnapshot;
+  lTicks, lSpin, lExceptions: UInt64;
+begin
+  lSavedTimerMode := SaveTestEnvironmentVariable('MAXCRON_TIMER_RESOLUTION');
+  try
+    SetTestEnvironmentVariable('MAXCRON_TIMER_RESOLUTION', aMode);
+    lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, cStartUtcUs);
+    lCron := nil;
+    lFirstError := nil;
+    try
+      try
+        lCount := 0;
+        lCron := TmaxCron.Create(ctPortable);
+        AssertVirtualTimerResolution(lCron, aMode);
+        lEvent := lCron.Add('virtual cron alignment', '* * * * * * * 3',
+          procedure(aSender: IMaxCronEvent)
+          var
+            lIndex: Integer;
+            lUnusedMonoUs: Int64;
+          begin
+            lIndex := TInterlocked.Increment(lCount) - 1;
+            if lIndex < cSlots then
+            begin
+              lEntryUtcUs[lIndex] := lTimer.UtcUs;
+              lHasOccurrence[lIndex] := CurrentMaxCronOccurrenceForTests(lDueUtcUs[lIndex], lUnusedMonoUs);
+            end;
+          end);
+        lEvent.InvokeMode := imTTask;
+        lEvent.Run;
+        lTimer.Start(lCron);
+        for i := 0 to cSlots - 1 do
+        begin
+          lDueUs := cFirstDueUs + i * Int64(cCronUsPerSecond);
+          lExpectedMonoUs := lTimer.MonoAtUtc(lDueUs);
+          lTimer.RunUntil(lExpectedMonoUs - 1);
+          Assert.AreEqual(i, lCount, 'No cron callback before the due second');
+          lTimer.RunUntil(lExpectedMonoUs + cCronUsPerMs - 1);
+          Assert.AreEqual(i + 1, lCount, 'One cron callback within the first millisecond of the due second');
+          Assert.IsTrue(lHasOccurrence[i], 'Cron occurrence missing');
+          Assert.AreEqual<Int64>(lDueUs, lDueUtcUs[i], 'Scheduled cron occurrence UTC');
+          Assert.IsTrue((lEntryUtcUs[i] >= lDueUs) and (lEntryUtcUs[i] - lDueUs < cCronUsPerMs),
+            'Cron timer must wake at the due second');
+        end;
+        lTimer.RunUntil(cVirtualStartMonoUs + 5 * cCronUsPerSecond);
+        Assert.AreEqual(cSlots, lCount, 'Cron execution limit');
+        Assert.AreEqual(cSlots, lTimer.TimerAdmissions, 'One timer admission per cron slot');
+        lCron.GetTimerDiagnosticsForTests(lTicks, lSpin, lExceptions);
+        Assert.IsTrue((lTicks >= cSlots) and (lTicks <= 8), 'Cron timer pass count');
+        Assert.AreEqual<UInt64>(0, lSpin, 'Timer spin guard hits');
+        Assert.AreEqual<UInt64>(0, lExceptions, 'Timer tick exceptions');
+      except
+        lFirstError := AcquireExceptionObject;
+      end;
+    finally
+      lEvent := nil;
+      FinishVirtualScenario(lTimer, lCron, lFirstError);
+    end;
+  finally
+    RestoreTestEnvironmentVariable(lSavedTimerMode);
+  end;
+end;
+{$ENDIF}
+
+{$IFNDEF FPC}
 procedure TTestDeadlineTimer.PreciseResetAndTickAt;
 var
   lCron: TmaxCron;
@@ -182,5 +270,7 @@ begin
   end;
 end;
 
+
+{$ENDIF}
 
 end.
