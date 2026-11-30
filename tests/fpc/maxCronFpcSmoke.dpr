@@ -30,7 +30,9 @@ end;
 procedure SmokeMode(const aMode: TmaxCronInvokeMode);
 const
   cIntervalMs = 50;
-  cIntervalUs = cIntervalMs * 1000;
+  cUsPerMs = 1000;
+  cIntervalUs = cIntervalMs * cUsPerMs;
+  cStartFractionUs = 437;
   cObservationUs = 3500000;
   cExpectedIntervals = cObservationUs div cIntervalUs;
   cTimeoutUs = 10000000;
@@ -40,7 +42,7 @@ var
   lCallback, lIntervalCallback: TmaxCronNotifyProc;
   lCount, lIntervals, lAfterFree, lIntervalsObserved, lInvalidSlots: Integer;
   lSlots: array[1..cExpectedIntervals] of Integer;
-  lStartedUs, lEndUs, lDeadlineUs: Int64;
+  lStartedUs, lStartUtcUs, lSlotOriginUs, lEndUs, lDeadlineUs: Int64;
   lTicksAtEnd, lTicks, lSpinGuardHits, lTickExceptions: UInt64;
   lArmed, lWindowDrained, lExactSlots: Boolean;
   lPrefix: string;
@@ -62,7 +64,7 @@ begin
       TInterlocked.Increment(lIntervals);
       if CurrentMaxCronOccurrenceForTests(lUtcUs, lDueUs) then
       begin
-        lOffsetUs := lDueUs - lStartedUs;
+        lOffsetUs := lDueUs - lSlotOriginUs;
         if (lOffsetUs >= cIntervalUs) and (lDueUs <= lEndUs) and
           (lOffsetUs mod cIntervalUs = 0) then
         begin
@@ -83,6 +85,10 @@ begin
     lEvent := lCron.AddInterval('interval', cIntervalMs, lIntervalCallback);
     lEvent.InvokeMode := aMode;
     lStartedUs := CronMonotonicNowUs;
+    // Run floors its UTC anchor. The same instant on the monotonic clock
+    // precedes the sampled start by the UTC fraction of a millisecond.
+    lStartUtcUs := (CronPreciseUtcNowUs div cUsPerMs) * cUsPerMs + cStartFractionUs;
+    lSlotOriginUs := lStartedUs - cStartFractionUs;
     lEndUs := lStartedUs + cObservationUs;
     lDeadlineUs := lStartedUs + cTimeoutUs;
     lArmed := False;
@@ -95,7 +101,16 @@ begin
         if Result > lEndUs then
           Result := lEndUs;
       end);
-    lEvent.Run;
+    SetMaxCronUtcClockHook(
+      function: Int64
+      begin
+        Result := lStartUtcUs;
+      end);
+    try
+      lEvent.Run;
+    finally
+      SetMaxCronUtcClockHook(nil);
+    end;
     lArmed := True;
     lCron.StartTimerForTests(1000);
     while CronMonotonicNowUs < lEndUs do
