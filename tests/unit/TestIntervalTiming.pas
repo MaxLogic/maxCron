@@ -32,9 +32,7 @@ type
     [TestCase('maxasync-serialize', '2,2')]
     [TestCase('maxasync-coalesce', '2,3')]
     procedure AsyncOverlapAdmission(const aRoute, aPolicy: Integer);
-    {$IFNDEF FPC}
     [Test] procedure WakeAndDisable;
-    {$ENDIF}
     [Test] procedure WallJumpsDoNotMoveIntervals;
   end;
 implementation
@@ -361,56 +359,120 @@ end;
 
 {$ENDIF}
 
-{$IFNDEF FPC}
 procedure TTestIntervalTiming.WakeAndDisable;
+const
+  cShortMs = 20;
+  cShortUs = cShortMs * cCronUsPerMs;
+  cChangedUs = 30 * cCronUsPerMs;
 var
+  lTimer: TVirtualTimer;
   lCron: TmaxCron;
-  lEvent,lRemoved: IMaxCronEvent;
-  lFired: TEvent;
-  lAt,lStart,lPhase: Int64;
-  lCount,lStopped: Integer;
-  lWatch: TStopwatch;
-  lTicks,lSpin,lExceptions: UInt64;
+  lEvent: IMaxCronEvent;
+  lFirstError: TObject;
+  lCount: Integer;
+  lAtUs, lDueUs: Int64;
+  lTicks, lSpin, lExceptions: UInt64;
+
+  function NextDeadline(const aPeriodUs: Int64): Int64;
+  var
+    lUtcMs: Int64;
+  begin
+    // A calendar pass can leave the clock between milliseconds.
+    lUtcMs := CronFloorDiv(lTimer.UtcUs, cCronUsPerMs);
+    Result := lTimer.MonoAtUtc(lUtcMs * cCronUsPerMs + aPeriodUs);
+  end;
+
+  procedure CheckWake(const aDueUs: Int64; const aExpectedCount: Integer; const aAction: string);
+  begin
+    lTimer.RunUntil(aDueUs - 1);
+    Assert.AreEqual(aExpectedCount - 1, lCount, aAction + ' fired early');
+    lTimer.RunUntil(aDueUs);
+    Assert.AreEqual(aExpectedCount, lCount, aAction + ' wake');
+    Assert.AreEqual<Int64>(aDueUs, lAtUs, aAction + ' callback deadline');
+    // Consume the wake from rearming the next interval before another operation.
+    lTimer.RunUntil(lTimer.MonoUs);
+  end;
+
+  procedure CheckCancellation(const aPeriodUs: Int64; const aExpectedCount: Integer;
+    const aAction: string);
+  var
+    lBefore, lAfter, lIgnoredSpin, lIgnoredExceptions: UInt64;
+  begin
+    lTimer.RunUntil(lTimer.MonoUs);
+    Assert.IsTrue(lTimer.ParkDeadlineUs > lDueUs, aAction + ' must cancel the armed interval wake');
+    lTimer.RunUntil(lDueUs + 2 * aPeriodUs);
+    lCron.GetTimerDiagnosticsForTests(lBefore, lIgnoredSpin, lIgnoredExceptions);
+    // Expire the independent calendar wait to exercise dispatch after cancellation.
+    lTimer.Step;
+    lCron.GetTimerDiagnosticsForTests(lAfter, lIgnoredSpin, lIgnoredExceptions);
+    Assert.IsTrue(lAfter > lBefore, aAction + ' must be checked on a later timer pass');
+    Assert.AreEqual(aExpectedCount, lCount, aAction + ' must prevent further callbacks');
+  end;
+
 begin
-  lCron := TmaxCron.Create(ctPortable); lFired := TEvent.Create(nil,True,False,'');
-  lAt := 0; lCount := 0;
+  lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, cVirtualStartUtcUs);
+  lCron := nil;
+  lFirstError := nil;
   try
-    lCron.DefaultInvokeMode := imTTask; lCron.StartTimerForTests(1000);
-    lWatch := TStopwatch.StartNew;
-    repeat
-      lPhase := CronPreciseLocalNowUs mod 1000000;
-      if (lPhase>=50000) and (lPhase<=100000) then Break;
-      TThread.Sleep(1);
-    until lWatch.ElapsedMilliseconds>2000;
-    Assert.IsTrue(lWatch.ElapsedMilliseconds<=2000,'select cron sleep phase');
-    lStart := CronMonotonicNowUs;
-    lEvent := lCron.AddInterval('wake',20,
-      procedure(aSender: IMaxCronEvent)
-      begin lAt := CronMonotonicNowUs; TInterlocked.Increment(lCount); lFired.SetEvent; end);
-    lEvent.Run;
-    Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'Add/Run wake');
-    Assert.IsTrue((lAt-lStart>20000-cCronUsPerMs) and (lAt-lStart<200000),'first deadline');
-    lEvent.Stop; TThread.Sleep(60); lStopped := lCount; TThread.Sleep(60);
-    Assert.AreEqual(lStopped,lCount,'stop');
-    lEvent.EventPlan := '@every 10s'; lEvent.Run; lFired.ResetEvent;
-    lStart := CronMonotonicNowUs; lEvent.EventPlan := '@every 30ms';
-    Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'EventPlan wake');
-    Assert.IsTrue(lAt-lStart>30000-cCronUsPerMs,'changed plan never early');
-    lEvent.Enabled := False; TThread.Sleep(60); lFired.ResetEvent;
-    lStart := CronMonotonicNowUs; lEvent.Enabled := True;
-    Assert.IsTrue(lFired.WaitFor(200)=wrSignaled,'Enabled wake');
-    Assert.IsTrue(lAt-lStart>30000-cCronUsPerMs,'enable never early');
-    lRemoved := lEvent; Assert.IsTrue(lCron.Delete(lEvent));
-    TThread.Sleep(90); lStopped := lCount; TThread.Sleep(90);
-    Assert.AreEqual(lStopped,lCount,'delete');
-    lCron.GetTimerDiagnosticsForTests(lTicks,lSpin,lExceptions);
-    Assert.AreEqual<UInt64>(0,lSpin); Assert.AreEqual<UInt64>(0,lExceptions);
+    try
+      lCount := 0;
+      lAtUs := 0;
+      lCron := TmaxCron.Create(ctPortable);
+      lCron.DefaultInvokeMode := imTTask;
+      lTimer.Start(lCron);
+      lTimer.RunUntil(lTimer.MonoUs);
+      lDueUs := NextDeadline(cShortUs);
+      Assert.IsTrue(lTimer.ParkDeadlineUs > lDueUs, 'Timer parked on its calendar wait');
+
+      lEvent := lCron.AddInterval('wake', cShortMs,
+        procedure(aSender: IMaxCronEvent)
+        begin
+          lAtUs := lTimer.MonoUs;
+          Inc(lCount);
+        end);
+      lEvent.Run;
+      CheckWake(lDueUs, 1, 'Add/Run');
+
+      lDueUs := lTimer.MonoUs + cShortUs;
+      Assert.AreEqual<Int64>(lDueUs, lTimer.ParkDeadlineUs, 'Armed interval wake before Stop');
+      lEvent.Stop;
+      CheckCancellation(cShortUs, 1, 'Stop');
+
+      lEvent.EventPlan := '@every 10s';
+      lEvent.Run;
+      lTimer.RunUntil(lTimer.MonoUs);
+      lDueUs := NextDeadline(cChangedUs);
+      Assert.IsTrue(lTimer.ParkDeadlineUs > lDueUs, 'Old wait extends past the new deadline');
+      lEvent.EventPlan := '@every 30ms';
+      CheckWake(lDueUs, 2, 'EventPlan');
+
+      lDueUs := lTimer.MonoUs + cChangedUs;
+      Assert.AreEqual<Int64>(lDueUs, lTimer.ParkDeadlineUs, 'Armed interval wake before Disable');
+      lEvent.Enabled := False;
+      CheckCancellation(cChangedUs, 2, 'Disable');
+
+      lDueUs := NextDeadline(cChangedUs);
+      Assert.IsTrue(lTimer.ParkDeadlineUs > lDueUs, 'Timer parked before Enable');
+      lEvent.Enabled := True;
+      CheckWake(lDueUs, 3, 'Enabled');
+
+      lDueUs := lTimer.MonoUs + cChangedUs;
+      Assert.AreEqual<Int64>(lDueUs, lTimer.ParkDeadlineUs, 'Armed interval wake before Delete');
+      Assert.IsTrue(lCron.Delete(lEvent), 'Delete returns success');
+      CheckCancellation(cChangedUs, 3, 'Delete');
+
+      Assert.AreEqual(3, lTimer.TimerAdmissions, 'One timer admission per expected wake');
+      lCron.GetTimerDiagnosticsForTests(lTicks, lSpin, lExceptions);
+      Assert.AreEqual<UInt64>(0, lSpin, 'Timer spin guard hits');
+      Assert.AreEqual<UInt64>(0, lExceptions, 'Timer tick exceptions');
+    except
+      lFirstError := AcquireExceptionObject;
+    end;
   finally
-    lRemoved := nil; lEvent := nil; lCron.Free; lFired.Free;
+    lEvent := nil;
+    FinishVirtualScenario(lTimer, lCron, lFirstError);
   end;
 end;
-
-{$ENDIF}
 
 procedure TTestIntervalTiming.AsyncOverlapAdmission(const aRoute, aPolicy: Integer);
 const

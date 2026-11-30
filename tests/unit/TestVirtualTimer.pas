@@ -61,6 +61,7 @@ type
     procedure AddHold(const aHold: TEvent);
     procedure Own(const aResource: TObject);
     procedure SetScenarioAdmissionHook(const aHook: TmaxCronAdmissionHook);
+    function ParkDeadlineUs: Int64;
     function MonoAtUtc(const aUtcUs: Int64): Int64;
     function TimerAdmissions: Integer;
     function MonoUs: Int64;
@@ -150,6 +151,16 @@ begin
   fLock.Acquire;
   try
     Result := aUtcUs - fUtcMinusMonoUs;
+  finally
+    fLock.Release;
+  end;
+end;
+
+function TVirtualTimer.ParkDeadlineUs: Int64;
+begin
+  fLock.Acquire;
+  try
+    Result := fParkMonoUs + fParkDelayUs;
   finally
     fLock.Release;
   end;

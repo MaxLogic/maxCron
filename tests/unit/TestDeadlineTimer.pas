@@ -5,12 +5,13 @@ interface
 
 uses
   {$IFDEF FPC}
+  {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   SyncObjs, SysUtils,
   {$ELSE}
   System.Classes, System.DateUtils, System.Diagnostics, System.SyncObjs, System.SysUtils,
   {$ENDIF}
   DUnitX.TestFramework,
-  maxCron, maxCron.Internal.Platform, maxCron.Internal.TimeZone, TestEnvironment, TestVirtualTimer;
+  maxCron, maxCron.Internal.Platform, maxCron.Internal.TimeZone, maxCron.Plan, TestEnvironment, TestVirtualTimer;
 
 type
   [TestFixture]
@@ -22,8 +23,8 @@ type
     procedure CronAlignment(const aMode: string; const aMedianBound: Integer);
     {$IFNDEF FPC}
     [Test] procedure PreciseResetAndTickAt;
-    [Test] procedure WallJumps;
     {$ENDIF}
+    [Test] procedure WallJumps;
 
   end;
 
@@ -212,65 +213,96 @@ begin
   end;
 end;
 
-function DatedPlan(const aAfterUs: Int64): string;
-var lDue: TDateTime;
+{$ENDIF}
+
+function DatedLocalPlan(const aDueUtcUs: Int64): string;
+var
+  lLocalDue: TDateTime;
+  lYear, lMonth, lDay, lHour, lMinute, lSecond, lMillis: Word;
 begin
-  lDue := (CronPreciseLocalNowUs + aAfterUs) / Double(86400000000.0);
-  Result := Format('%d %d %d %d * %d %d 1', [MinuteOf(lDue), HourOf(lDue),
-    DayOf(lDue), MonthOf(lDue), YearOf(lDue), SecondOf(lDue)]);
+  lLocalDue := CronMsToDateTime(CronSystemZoneRules.UtcToLocalMs(CronFloorDiv(aDueUtcUs, cCronUsPerMs)));
+  DecodeDate(lLocalDue, lYear, lMonth, lDay);
+  DecodeTime(lLocalDue, lHour, lMinute, lSecond, lMillis);
+  Result := Format('%d %d %d %d * %d %d 1', [lMinute, lHour, lDay, lMonth, lYear, lSecond]);
 end;
 
-procedure TTestDeadlineTimer.WallJumps;
+procedure CheckCalendarWallJump(const aBackward: Boolean);
+const
+  cHourUs = Int64(3600) * cCronUsPerSecond;
+  cDueUtcUs = cVirtualStartUtcUs - cCronUsPerMs + cCronUsPerSecond;
 var
+  lTimer: TVirtualTimer;
   lCron: TmaxCron;
   lEvent: IMaxCronEvent;
-  lOffsetUs: Int64;
-  lDone: TEvent;
+  lFirstError: TObject;
+  lCount: Integer;
+  lDueUtcUs, lEntryUtcUs: Int64;
+  lHasOccurrence: Boolean;
+  lWakeByUs: Int64;
   lTicks, lSpin, lExceptions: UInt64;
 begin
-  lOffsetUs := 0;
-  SetMaxCronWallClockHook(function: Int64
-    begin Result := CronPreciseLocalNowUs + TInterlocked.Read(lOffsetUs); end);
+  lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, cVirtualStartUtcUs);
   lCron := nil;
-  lDone := TEvent.Create(nil, True, False, '');
+  lFirstError := nil;
   try
-    lCron := TmaxCron.Create(ctPortable);
-    lCron.DefaultMisfirePolicy := TmaxCronMisfirePolicy.mpCatchUpAll;
-    lEvent := lCron.Add('jumps', DatedPlan(2000000),
-      procedure(aSender: IMaxCronEvent) begin lDone.SetEvent; end);
-    lEvent.InvokeMode := imTTask;
-    lEvent.Run;
-    lCron.StartTimerForTests(1000);
-    // A backwards wall jump must postpone the occurrence, regardless of QPC.
-    TInterlocked.Exchange(lOffsetUs, -Int64(3600) * 1000000);
-    Assert.AreEqual(wrTimeout, lDone.WaitFor(3000), 'No fire during backwards jump');
-    TInterlocked.Exchange(lOffsetUs, 0);
-    Assert.AreEqual(wrSignaled, lDone.WaitFor(1500), 'Returning wall time resumes cron');
-    Assert.IsTrue(lCron.Shutdown(3000));
-    lCron.Free;
-    lCron := nil;
-    lDone.ResetEvent;
-    lCron := TmaxCron.Create(ctPortable);
-    lCron.DefaultMisfirePolicy := TmaxCronMisfirePolicy.mpCatchUpAll;
-    lEvent := lCron.Add('forward', DatedPlan(3000000),
-      procedure(aSender: IMaxCronEvent) begin lDone.SetEvent; end);
-    lEvent.InvokeMode := imTTask;
-    lEvent.Run;
-    lCron.StartTimerForTests(1000);
-    TInterlocked.Exchange(lOffsetUs, Int64(3600) * 1000000);
-    Assert.AreEqual(wrSignaled, lDone.WaitFor(1500), 'Forward jump noticed within bounded sleep');
-    Assert.IsTrue(lCron.Shutdown(3000));
-    lCron.GetTimerDiagnosticsForTests(lTicks, lSpin, lExceptions);
-    Assert.AreEqual(UInt64(0), lSpin);
-    Assert.AreEqual(UInt64(0), lExceptions);
+    try
+      lCount := 0;
+      lCron := TmaxCron.Create(ctPortable);
+      lCron.DefaultMisfirePolicy := TmaxCronMisfirePolicy.mpCatchUpAll;
+      lEvent := lCron.Add('dated local wall jump', DatedLocalPlan(cDueUtcUs),
+        procedure(aSender: IMaxCronEvent)
+        var
+          lUnusedMonoUs: Int64;
+        begin
+          lEntryUtcUs := lTimer.UtcUs;
+          lHasOccurrence := CurrentMaxCronOccurrenceForTests(lDueUtcUs, lUnusedMonoUs);
+          Inc(lCount);
+        end);
+      lEvent.TimeZoneId := 'LOCAL';
+      lEvent.InvokeMode := imTTask;
+      lEvent.Run;
+      lTimer.Start(lCron);
+      lTimer.RunUntil(lTimer.MonoUs);
+      if aBackward then
+      begin
+        lTimer.JumpWall(-cHourUs);
+        lTimer.RunUntil(cVirtualStartMonoUs + 3 * cCronUsPerSecond);
+        Assert.AreEqual(0, lCount, 'No fire during backwards jump');
+        lTimer.JumpWall(cHourUs);
+      end else begin
+        lTimer.JumpWall(cHourUs);
+      end;
+
+      // The jump sends no signal. The already-armed timer wait must notice it.
+      lWakeByUs := lTimer.MonoUs + cCronUsPerSecond;
+      Assert.IsTrue(lTimer.ParkDeadlineUs <= lWakeByUs, 'Calendar wait must be bounded');
+      lTimer.Step;
+      if aBackward then
+        Assert.AreEqual(1, lCount, 'Returning wall time resumes cron at the next wait')
+      else
+        Assert.AreEqual(1, lCount, 'Forward jump noticed at the next wait');
+      Assert.IsTrue(lHasOccurrence, 'Calendar occurrence missing after wall jump');
+      Assert.AreEqual<Int64>(cDueUtcUs, lDueUtcUs, 'Original calendar due instant');
+      Assert.IsTrue(lEntryUtcUs - lDueUtcUs >= cCronUsPerSecond, 'The dated occurrence must be caught up');
+      lTimer.RunUntil(lTimer.MonoUs + 2 * cCronUsPerSecond);
+      Assert.AreEqual(1, lCount, 'Dated local occurrence must be caught up exactly once');
+      Assert.AreEqual(1, lTimer.TimerAdmissions, 'One timer admission after wall jump');
+      lCron.GetTimerDiagnosticsForTests(lTicks, lSpin, lExceptions);
+      Assert.AreEqual<UInt64>(0, lSpin, 'Timer spin guard hits');
+      Assert.AreEqual<UInt64>(0, lExceptions, 'Timer tick exceptions');
+    except
+      lFirstError := AcquireExceptionObject;
+    end;
   finally
-    lCron.Free;
-    lDone.Free;
-    SetMaxCronWallClockHook(nil);
+    lEvent := nil;
+    FinishVirtualScenario(lTimer, lCron, lFirstError);
   end;
 end;
 
-
-{$ENDIF}
+procedure TTestDeadlineTimer.WallJumps;
+begin
+  CheckCalendarWallJump(True);
+  CheckCalendarWallJump(False);
+end;
 
 end.

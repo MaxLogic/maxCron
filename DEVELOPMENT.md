@@ -707,6 +707,11 @@ The default timing cases drive the portable timer thread with injected clocks.
 The harness advances virtual time by the timer's requested wait, so the cases
 check deadline computation and dispatch as well as the scheduled occurrences.
 Pooled callbacks, fixed-delay completion and async overlap use the same harness.
+The calendar wall-jump case checks that the next portable timer pass catches up
+a dated local occurrence exactly once. The interval wake case checks that changing
+an active schedule interrupts an armed wait. After stop, disable and delete, it
+checks that the armed wait was cancelled and drives a later pass to check that no
+callback can run.
 The opt-in Delphi runner exercises the portable timer and async callback dispatch
 on the real host clock. Run it on a quiet Windows host when measuring real-time
 accuracy. Unit, stress and FPC gates use their own runners.
