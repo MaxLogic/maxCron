@@ -16,6 +16,7 @@ uses
   maxCron.Internal.TimeZone in '..\maxCron.Internal.TimeZone.pas',
   maxCron.Internal.TZif in '..\maxCron.Internal.TZif.pas',
   maxCron.Plan in '..\maxCron.Plan.pas',
+  maxCron.Plan.Language in '..\maxCron.Plan.Language.pas',
   maxCron in '..\maxCron.pas',
   TestVclBackend in 'unit\TestVclBackend.pas',
   TestVclDeadline in 'unit\TestVclDeadline.pas';

@@ -1,0 +1,238 @@
+d001	Co sekundę
+d002	Co sekundę
+d003	Co 2 sekundy
+d004	Co 3 sekundy
+d005	Co 5 sekund
+d006	Co 11 sekund
+d007	Co 12 sekund
+d008	Co 21 sekund
+d009	Co 22 sekundy
+d010	Co 25 sekund
+d011	Co 15 sekund od sekundy 5
+d012	Co 2 sekundy od sekundy 1
+d013	Co 21 sekund od sekundy 3
+d014	Co 25 sekund od sekundy 10
+d015	Co minutę
+d016	Co minutę w sekundzie 00
+d017	Co 2 minuty w sekundzie 00
+d018	Co 3 minuty
+d019	Co 5 minut
+d020	Co 11 minut
+d021	Co 12 minut w sekundzie 00
+d022	Co 21 minut
+d023	Co 22 minuty w sekundzie 00
+d024	Co 25 minut
+d025	Co 15 minut od minuty 5
+d026	Co 2 minuty od minuty 1 w sekundzie 00
+d027	Co 21 minut od minuty 3
+d028	Co 22 minuty od minuty 7 w sekundzie 00
+d029	Co godzinę
+d030	Co godzinę w sekundzie 00
+d031	Co 2 godziny w sekundzie 00
+d032	Co 3 godziny
+d033	Co 5 godzin
+d034	Co 11 godzin
+d035	Co 12 godzin w sekundzie 00
+d036	Co 21 godzin
+d037	Co 22 godziny w sekundzie 00
+d038	Co 3 godziny od godziny 1
+d039	Co 5 godzin od godziny 2 w sekundzie 00
+d040	Co 21 godzin od godziny 1
+d041	Codziennie o 09:00
+d042	Codziennie o 09:00:30
+d043	Codziennie o 09:00:00
+d044	Codziennie o 23:30:45
+d045	Co tydzień w niedzielę o 08:30
+d046	Co tydzień w poniedziałek o 08:30
+d047	Co tydzień we wtorek o 08:30
+d048	Co tydzień w środę o 08:30
+d049	Co tydzień w czwartek o 08:30
+d050	Co tydzień w piątek o 08:30
+d051	Co tydzień w sobotę o 08:30
+d052	Co tydzień w poniedziałek, we wtorek, w środę, w czwartek, w piątek o 09:00
+d053	Co tydzień w niedzielę, w sobotę o 09:00
+d054	Co tydzień w niedzielę, w poniedziałek, w piątek, w sobotę o 09:00
+d055	Co tydzień w poniedziałek, w środę, w piątek o 10:15:00
+d056	Co tydzień w poniedziałek, we wtorek, w środę, w czwartek, w piątek o 09:00:15
+d057	Co miesiąc 1. dnia o 09:00
+d058	Co miesiąc 2. dnia o 09:00
+d059	Co miesiąc 3. dnia o 09:00
+d060	Co miesiąc 15. dnia o 09:00
+d061	Co miesiąc 21. dnia o 09:00
+d062	Co miesiąc 22. dnia o 09:00
+d063	Co miesiąc 23. dnia o 09:00
+d064	Co miesiąc 31. dnia o 09:00
+d065	Co miesiąc 1. dnia o 12:00:00
+d066	Co miesiąc 15. dnia o 06:00:30
+d067	Co miesiąc w ostatni dzień o 09:00
+d068	Co miesiąc w ostatni dzień o 09:00:00
+d069	Co miesiąc 1 dzień przed ostatnim dniem o 09:00
+d070	Co miesiąc 2 dni przed ostatnim dniem o 09:00
+d071	Co miesiąc 3 dni przed ostatnim dniem o 09:00
+d072	Co miesiąc 5 dni przed ostatnim dniem o 09:00
+d073	Co miesiąc 11 dni przed ostatnim dniem o 09:00
+d074	Co miesiąc 21 dni przed ostatnim dniem o 09:00
+d075	Co miesiąc 22 dni przed ostatnim dniem o 09:00
+d076	Co miesiąc 30 dni przed ostatnim dniem o 09:00
+d077	Co miesiąc w ostatni dzień powszedni (pon.–pt.) o 09:00
+d078	Co miesiąc 1 dzień powszedni przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d079	Co miesiąc 2 dni powszednie przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d080	Co miesiąc 3 dni powszednie przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d081	Co miesiąc 5 dni powszednich przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d082	Co miesiąc 11 dni powszednich przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d083	Co miesiąc 21 dni powszednich przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d084	Co miesiąc 22 dni powszednie przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d085	Co miesiąc 30 dni powszednich przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d086	Co miesiąc w dzień powszedni (pon.–pt.) najbliższy ostatniemu dniu o 09:00
+d087	Co miesiąc w dzień powszedni (pon.–pt.) najbliższy dniu przypadającemu 1 dzień przed ostatnim dniem o 09:00
+d088	Co miesiąc w dzień powszedni (pon.–pt.) najbliższy dniu przypadającemu 2 dni przed ostatnim dniem o 09:00
+d089	Co miesiąc w dzień powszedni (pon.–pt.) najbliższy dniu przypadającemu 5 dni przed ostatnim dniem o 09:00
+d090	Co miesiąc w dzień powszedni (pon.–pt.) najbliższy 1. dniu o 09:00
+d091	Co miesiąc w dzień powszedni (pon.–pt.) najbliższy 2. dniu o 09:00
+d092	Co miesiąc w dzień powszedni (pon.–pt.) najbliższy 15. dniu o 09:00:00
+d093	Co miesiąc w dzień powszedni (pon.–pt.) najbliższy 31. dniu o 09:00
+d094	Co roku 8 stycznia o 09:00
+d095	Co roku 15 lutego o 09:00
+d096	Co roku 22 marca o 09:00
+d097	Co roku 1 kwietnia o 09:00
+d098	Co roku 8 maja o 09:00
+d099	Co roku 15 czerwca o 09:00
+d100	Co roku 22 lipca o 09:00
+d101	Co roku 1 sierpnia o 09:00
+d102	Co roku 8 września o 09:00
+d103	Co roku 15 października o 09:00
+d104	Co roku 22 listopada o 09:00
+d105	Co roku 1 grudnia o 09:00
+d106	Co roku w styczniu w ostatni dzień o 09:00
+d107	Co roku w lutym w ostatni dzień powszedni (pon.–pt.) o 09:00
+d108	Co roku w marcu 2 dni przed ostatnim dniem o 09:00
+d109	Co roku w kwietniu w dzień powszedni (pon.–pt.) najbliższy 15. dniu o 09:00
+d110	Co roku w maju 1 dzień powszedni przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d111	Co roku w czerwcu w dzień powszedni (pon.–pt.) najbliższy dniu przypadającemu 1 dzień przed ostatnim dniem o 09:00:00
+d112	Co roku w lipcu 3 dni przed ostatnim dniem o 09:00
+d113	Co roku w sierpniu w dzień powszedni (pon.–pt.) najbliższy 1. dniu o 09:00
+d114	Co roku we wrześniu 5 dni powszednich przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d115	Co roku w październiku w dzień powszedni (pon.–pt.) najbliższy ostatniemu dniu o 09:00
+d116	Co roku w listopadzie 1 dzień przed ostatnim dniem o 09:00
+d117	Co roku w grudniu 2 dni powszednie przed ostatnim dniem powszednim (pon.–pt.) o 09:00
+d118	Co roku 1 stycznia o 09:00
+d119	Co roku 25 grudnia o 07:30:00
+d120	Codziennie o 09:00 w lutym
+d121	Codziennie o 09:00 w lutym, we wrześniu
+d122	Codziennie o 09:00 w 2027 r.
+d123	Codziennie o 09:00 w marcu, w kwietniu, w maju w latach 2027, 2028
+d124	Codziennie o 09:00:00 w czerwcu 2030 r.
+d125	O 09:00 w 2027 r. co miesiąc 15. dnia
+d126	O 09:00 w 2027 r. w każdy poniedziałek
+d127	O 09:00 w 2027 r. co miesiąc w ostatni dzień
+d128	O 09:00 w lutym, w marcu 15. dnia
+d129	O 09:00 w lutym, w marcu w ostatni dzień
+d130	O 09:00 w lutym, w marcu w dzień powszedni (pon.–pt.) najbliższy 15. dniu
+d131	O 09:00 co miesiąc 1. dnia, 2. dnia i 3. dnia
+d132	O 09:00 co miesiąc 1. dnia i 15. dnia
+d133	O 09:00 w styczniu w każdy poniedziałek
+d134	O 09:00 w marcu w każdy wtorek
+d135	O 09:00 w kwietniu w każdą środę
+d136	O 09:00 w maju w każdy czwartek
+d137	O 09:00 w lipcu w każdy piątek
+d138	O 09:00 w sierpniu w każdą sobotę
+d139	O 09:00 w październiku w każdą niedzielę
+d140	O 09:00 co miesiąc 15. dnia, ale tylko jeśli ten dzień przypada w poniedziałek
+d141	O 09:00 co miesiąc 15. dnia, a także w każdy poniedziałek
+d142	O 09:00 co miesiąc 1. dnia i 15. dnia, ale tylko jeśli ten dzień przypada w poniedziałek, we wtorek, w środę, w czwartek lub w piątek
+d143	O 09:00 co miesiąc 1. dnia i 15. dnia, a także w każdy poniedziałek, w każdy wtorek, w każdą środę, w każdy czwartek i w każdy piątek
+d144	O 09:00 w 2026 r. co miesiąc 13. dnia, ale tylko jeśli ten dzień przypada w piątek
+d145	O 09:00:00 co miesiąc 13. dnia, a także w każdy czwartek
+d146	O 09:00 w pierwszy poniedziałek każdego miesiąca
+d147	O 09:00 w pierwszy wtorek każdego miesiąca
+d148	O 09:00 w pierwszą środę każdego miesiąca
+d149	O 09:00:00 w pierwszy czwartek każdego miesiąca
+d150	O 09:00 w pierwszy piątek każdego miesiąca
+d151	O 09:00 w pierwszą sobotę każdego miesiąca
+d152	O 09:00 w pierwszą niedzielę każdego miesiąca
+d153	O 09:00 w drugi poniedziałek każdego miesiąca
+d154	O 09:00 w drugi wtorek każdego miesiąca
+d155	O 09:00:00 w drugą środę każdego miesiąca
+d156	O 09:00 w drugi czwartek każdego miesiąca
+d157	O 09:00 w drugi piątek każdego miesiąca
+d158	O 09:00 w drugą sobotę każdego miesiąca
+d159	O 09:00 w drugą niedzielę każdego miesiąca
+d160	O 09:00 w trzeci poniedziałek każdego miesiąca
+d161	O 09:00:00 w trzeci wtorek każdego miesiąca
+d162	O 09:00 w trzecią środę każdego miesiąca
+d163	O 09:00 w trzeci czwartek każdego miesiąca
+d164	O 09:00 w trzeci piątek każdego miesiąca
+d165	O 09:00 w trzecią sobotę każdego miesiąca
+d166	O 09:00:00 w trzecią niedzielę każdego miesiąca
+d167	O 09:00:00 w czwarty poniedziałek każdego miesiąca
+d168	O 09:00 w czwarty wtorek każdego miesiąca
+d169	O 09:00 w czwartą środę każdego miesiąca
+d170	O 09:00 w czwarty czwartek każdego miesiąca
+d171	O 09:00 w czwarty piątek każdego miesiąca
+d172	O 09:00:00 w czwartą sobotę każdego miesiąca
+d173	O 09:00 w czwartą niedzielę każdego miesiąca
+d174	O 09:00 w piąty poniedziałek każdego miesiąca
+d175	O 09:00 w piąty wtorek każdego miesiąca
+d176	O 09:00 w piątą środę każdego miesiąca
+d177	O 09:00 w piąty czwartek każdego miesiąca
+d178	O 09:00:00 w piąty piątek każdego miesiąca
+d179	O 09:00 w piątą sobotę każdego miesiąca
+d180	O 09:00 w piątą niedzielę każdego miesiąca
+d181	O 09:00 w ostatni poniedziałek każdego miesiąca
+d182	O 09:00 w ostatni wtorek każdego miesiąca
+d183	O 09:00 w ostatnią środę każdego miesiąca
+d184	O 09:00 w ostatni czwartek każdego miesiąca
+d185	O 09:00 w ostatni piątek każdego miesiąca
+d186	O 09:00 w ostatnią sobotę każdego miesiąca
+d187	O 09:00 w ostatnią niedzielę każdego miesiąca
+d188	O 09:00 w lutym w każdy poniedziałek i w każdą sobotę
+d189	O 09:00 w każdą sobotę i w ostatni poniedziałek każdego miesiąca
+d190	O 09:00 w każdy wtorek, w drugi poniedziałek każdego miesiąca i w ostatni piątek każdego miesiąca
+d191	O 09:00 w lutym 15. dnia, ale tylko jeśli ten dzień przypada w poniedziałek lub w sobotę
+d192	O 09:00 w lutym 15. dnia, a także w każdy poniedziałek i w każdą sobotę
+d193	O 09:00 w lutym 15. dnia i 16. dnia, ale tylko jeśli ten dzień przypada w poniedziałek lub w sobotę
+d194	O 09:00 w lutym 15. dnia i 16. dnia, a także w każdy poniedziałek i w każdą sobotę
+d195	O godz. 8, 10; min. 10, 40; sek. 0 w kwietniu 5. dnia i 2 dni powszednie przed ostatnim dniem powszednim (pon.–pt.), ale tylko jeśli ten dzień przypada w sobotę lub w piąty poniedziałek miesiąca
+d196	O 09:00:00 co miesiąc w dzień powszedni (pon.–pt.) najbliższy 7. dniu, w ostatni dzień powszedni (pon.–pt.) i 3 dni przed ostatnim dniem
+d197	O 09:00:00 w lutym, we wrześniu 2027 r. w dzień powszedni (pon.–pt.) najbliższy 7. dniu, w ostatni dzień powszedni (pon.–pt.) i 3 dni przed ostatnim dniem, ale tylko jeśli ten dzień przypada we wtorek, w pierwszą środę miesiąca lub w ostatni piątek miesiąca
+d198	O 09:00 co miesiąc 15. dnia i w ostatni dzień
+d199	O 09:00 co miesiąc 1 dzień przed ostatnim dniem, 1 dzień powszedni przed ostatnim dniem powszednim (pon.–pt.) i w dzień powszedni (pon.–pt.) najbliższy dniu przypadającemu 1 dzień przed ostatnim dniem
+d200	O 09:00 co miesiąc 2 dni przed ostatnim dniem, 3 dni powszednie przed ostatnim dniem powszednim (pon.–pt.) i w dzień powszedni (pon.–pt.) najbliższy dniu przypadającemu 2 dni przed ostatnim dniem
+d201	O 09:00 w każdą sobotę
+d202	O 09:00 w trzeci poniedziałek każdego miesiąca i w ostatni piątek każdego miesiąca
+d203	O 09:00 co miesiąc 1. dnia i w ostatni dzień, a także w pierwszy poniedziałek każdego miesiąca i w ostatni piątek każdego miesiąca
+d204	O 09:00 co miesiąc 1. dnia i w ostatni dzień, ale tylko jeśli ten dzień przypada w pierwszy poniedziałek miesiąca lub w ostatni piątek miesiąca
+d205	O 09:00 co miesiąc 15. dnia i w dzień powszedni (pon.–pt.) najbliższy 2. dniu, ale tylko jeśli ten dzień przypada w środę
+d206	Codziennie o 09:00 i 09:30
+d207	Codziennie o 09:00, 09:20 i 09:40
+d208	Codziennie o 06:12, 06:47, 19:12 i 19:47
+d209	Codziennie o 09:00, 09:10, 09:20, 09:30 i 09:40
+d210	Codziennie o 09:00, 09:30, 10:00, 10:30, 11:00 i 11:30
+d211	Codziennie o 09:00:00 i 09:00:30
+d212	Codziennie o 09:00:00 i 09:30:00
+d213	O 09:00 i 09:30 w każdy poniedziałek, w każdy wtorek, w każdą środę, w każdy czwartek i w każdy piątek
+d214	O 09:00 i 09:30 co miesiąc 1. dnia
+d215	Codziennie o godz. 8, 9, 10; min. 0, 20, 40
+d216	Codziennie o godz. 8, 9, 10; min. 0, 20, 40; sek. 0
+d217	Codziennie o 09:00:00, 09:00:15, 09:00:30 i 09:00:45
+d218	O godz. dowolnej; min. 0, 30 w każdy poniedziałek
+d219	O godz. dowolnej; min. 15 w każdy poniedziałek
+d220	Codziennie o godz. dowolnej; min. 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55; sek. 30
+d221	O godz. dowolnej; min. 0 co miesiąc 1. dnia
+d222	Codziennie o godz. 9; min. 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+d223	Codziennie o 09:00:00
+d224	Dowolna z reguł: Co tydzień w poniedziałek, we wtorek, w środę, w czwartek, w piątek o 09:00; Co tydzień w niedzielę, w sobotę o 11:00
+d225	Dowolna z reguł: Codziennie o 09:00; Codziennie o 00:00
+d226	Dowolna z reguł: Co miesiąc 1. dnia o 09:00; Co miesiąc 15. dnia o 09:00; Co miesiąc w ostatni dzień o 18:00
+d227	Dowolna z reguł: O 09:00:00 w pierwszy poniedziałek każdego miesiąca; O 09:00:00 w ostatni piątek każdego miesiąca
+d228	Codziennie o 09:00. Z wyjątkiem: Co miesiąc 1. dnia o 09:00
+d229	Codziennie o 09:00. Z wyjątkiem: Dowolna z reguł: Co miesiąc 1. dnia o 09:00; Co miesiąc 15. dnia o 09:00
+d230	Dowolna z reguł: Co tydzień w poniedziałek, we wtorek, w środę, w czwartek, w piątek o 09:00; Co tydzień w niedzielę, w sobotę o 11:00. Z wyjątkiem: Co roku 25 grudnia o 09:00
+d231	Dowolna z reguł: Co 15 minut; Co tydzień w niedzielę o 00:00. Z wyjątkiem: Codziennie o godz. 0, 1, 2, 3, 4, 5, 6; min. 0, 15, 30, 45
+d232	Co tydzień w poniedziałek, we wtorek, w środę, w czwartek, w piątek o 09:00. Z wyjątkiem: Codziennie o 09:00 w grudniu 2026 r.
+d233	O 09:00 co miesiąc 15. dnia, a także w każdy dzień tygodnia nr 8
+d234	O godz. 8, 9, 10; min. 0, 20, 40 co miesiąc 15. dnia, a także w każdy poniedziałek
+d235	O 09:00 w latach 2027, 2028 co miesiąc 15. dnia
+d236	Codziennie o 09:00 w latach 2027, 2028
+d237	O 09:00 w latach 2027, 2028 w każdy poniedziałek i w każdy piątek
+d238	O 09:00 w lutym w latach 2027, 2028 w ostatni dzień

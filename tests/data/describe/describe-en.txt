@@ -1,0 +1,238 @@
+d001	Every second
+d002	Every second
+d003	Every 2 seconds
+d004	Every 3 seconds
+d005	Every 5 seconds
+d006	Every 11 seconds
+d007	Every 12 seconds
+d008	Every 21 seconds
+d009	Every 22 seconds
+d010	Every 25 seconds
+d011	Every 15 seconds starting at 5
+d012	Every 2 seconds starting at 1
+d013	Every 21 seconds starting at 3
+d014	Every 25 seconds starting at 10
+d015	Every minute
+d016	Every minute at second 00
+d017	Every 2 minutes at second 00
+d018	Every 3 minutes
+d019	Every 5 minutes
+d020	Every 11 minutes
+d021	Every 12 minutes at second 00
+d022	Every 21 minutes
+d023	Every 22 minutes at second 00
+d024	Every 25 minutes
+d025	Every 15 minutes starting at minute 5
+d026	Every 2 minutes starting at minute 1 at second 00
+d027	Every 21 minutes starting at minute 3
+d028	Every 22 minutes starting at minute 7 at second 00
+d029	Every hour
+d030	Every hour at second 00
+d031	Every 2 hours at second 00
+d032	Every 3 hours
+d033	Every 5 hours
+d034	Every 11 hours
+d035	Every 12 hours at second 00
+d036	Every 21 hours
+d037	Every 22 hours at second 00
+d038	Every 3 hours starting at hour 1
+d039	Every 5 hours starting at hour 2 at second 00
+d040	Every 21 hours starting at hour 1
+d041	Every day at 09:00
+d042	Every day at 09:00:30
+d043	Every day at 09:00:00
+d044	Every day at 23:30:45
+d045	Every week on Sun at 08:30
+d046	Every week on Mon at 08:30
+d047	Every week on Tue at 08:30
+d048	Every week on Wed at 08:30
+d049	Every week on Thu at 08:30
+d050	Every week on Fri at 08:30
+d051	Every week on Sat at 08:30
+d052	Every week on Mon,Tue,Wed,Thu,Fri at 09:00
+d053	Every week on Sun,Sat at 09:00
+d054	Every week on Sun,Mon,Fri,Sat at 09:00
+d055	Every week on Mon,Wed,Fri at 10:15:00
+d056	Every week on Mon,Tue,Wed,Thu,Fri at 09:00:15
+d057	Every month on day 1 at 09:00
+d058	Every month on day 2 at 09:00
+d059	Every month on day 3 at 09:00
+d060	Every month on day 15 at 09:00
+d061	Every month on day 21 at 09:00
+d062	Every month on day 22 at 09:00
+d063	Every month on day 23 at 09:00
+d064	Every month on day 31 at 09:00
+d065	Every month on day 1 at 12:00:00
+d066	Every month on day 15 at 06:00:30
+d067	Every month on the last day at 09:00
+d068	Every month on the last day at 09:00:00
+d069	Every month on the last day minus 1 day at 09:00
+d070	Every month on the last day minus 2 days at 09:00
+d071	Every month on the last day minus 3 days at 09:00
+d072	Every month on the last day minus 5 days at 09:00
+d073	Every month on the last day minus 11 days at 09:00
+d074	Every month on the last day minus 21 days at 09:00
+d075	Every month on the last day minus 22 days at 09:00
+d076	Every month on the last day minus 30 days at 09:00
+d077	Every month on the last weekday at 09:00
+d078	Every month on the last weekday minus 1 weekday at 09:00
+d079	Every month on the last weekday minus 2 weekdays at 09:00
+d080	Every month on the last weekday minus 3 weekdays at 09:00
+d081	Every month on the last weekday minus 5 weekdays at 09:00
+d082	Every month on the last weekday minus 11 weekdays at 09:00
+d083	Every month on the last weekday minus 21 weekdays at 09:00
+d084	Every month on the last weekday minus 22 weekdays at 09:00
+d085	Every month on the last weekday minus 30 weekdays at 09:00
+d086	Every month on the nearest weekday to the last day at 09:00
+d087	Every month on the nearest weekday to the last day minus 1 day at 09:00
+d088	Every month on the nearest weekday to the last day minus 2 days at 09:00
+d089	Every month on the nearest weekday to the last day minus 5 days at 09:00
+d090	Every month on the nearest weekday to 1 at 09:00
+d091	Every month on the nearest weekday to 2 at 09:00
+d092	Every month on the nearest weekday to 15 at 09:00:00
+d093	Every month on the nearest weekday to 31 at 09:00
+d094	Every year on Jan 8 at 09:00
+d095	Every year on Feb 15 at 09:00
+d096	Every year on Mar 22 at 09:00
+d097	Every year on Apr 1 at 09:00
+d098	Every year on May 8 at 09:00
+d099	Every year on Jun 15 at 09:00
+d100	Every year on Jul 22 at 09:00
+d101	Every year on Aug 1 at 09:00
+d102	Every year on Sep 8 at 09:00
+d103	Every year on Oct 15 at 09:00
+d104	Every year on Nov 22 at 09:00
+d105	Every year on Dec 1 at 09:00
+d106	Every year on Jan the last day at 09:00
+d107	Every year on Feb the last weekday at 09:00
+d108	Every year on Mar the last day minus 2 days at 09:00
+d109	Every year on Apr the nearest weekday to 15 at 09:00
+d110	Every year on May the last weekday minus 1 weekday at 09:00
+d111	Every year on Jun the nearest weekday to the last day minus 1 day at 09:00:00
+d112	Every year on Jul the last day minus 3 days at 09:00
+d113	Every year on Aug the nearest weekday to 1 at 09:00
+d114	Every year on Sep the last weekday minus 5 weekdays at 09:00
+d115	Every year on Oct the nearest weekday to the last day at 09:00
+d116	Every year on Nov the last day minus 1 day at 09:00
+d117	Every year on Dec the last weekday minus 2 weekdays at 09:00
+d118	Every year on Jan 1 at 09:00
+d119	Every year on Dec 25 at 07:30:00
+d120	At 09:00 every day in Feb
+d121	At 09:00 every day in Feb,Sep
+d122	At 09:00 every day in 2027
+d123	At 09:00 every day in Mar,Apr,May in 2027,2028
+d124	At 09:00:00 every day in Jun in 2030
+d125	At 09:00 in 2027 on day 15
+d126	At 09:00 in 2027 on every Mon
+d127	At 09:00 in 2027 on the last day
+d128	At 09:00 in Feb,Mar on day 15
+d129	At 09:00 in Feb,Mar on the last day
+d130	At 09:00 in Feb,Mar on the weekday nearest day 15
+d131	At 09:00 on day 1, day 2 and day 3
+d132	At 09:00 on day 1 and day 15
+d133	At 09:00 in Jan on every Mon
+d134	At 09:00 in Mar on every Tue
+d135	At 09:00 in Apr on every Wed
+d136	At 09:00 in May on every Thu
+d137	At 09:00 in Jul on every Fri
+d138	At 09:00 in Aug on every Sat
+d139	At 09:00 in Oct on every Sun
+d140	At 09:00 on day 15, but only when it is a Mon
+d141	At 09:00 on day 15, and also on every Mon
+d142	At 09:00 on day 1 and day 15, but only when it is a Mon, a Tue, a Wed, a Thu or a Fri
+d143	At 09:00 on day 1 and day 15, and also on every Mon, every Tue, every Wed, every Thu and every Fri
+d144	At 09:00 in 2026 on day 13, but only when it is a Fri
+d145	At 09:00:00 on day 13, and also on every Thu
+d146	At 09:00 on the first Mon of each month
+d147	At 09:00 on the first Tue of each month
+d148	At 09:00 on the first Wed of each month
+d149	At 09:00:00 on the first Thu of each month
+d150	At 09:00 on the first Fri of each month
+d151	At 09:00 on the first Sat of each month
+d152	At 09:00 on the first Sun of each month
+d153	At 09:00 on the second Mon of each month
+d154	At 09:00 on the second Tue of each month
+d155	At 09:00:00 on the second Wed of each month
+d156	At 09:00 on the second Thu of each month
+d157	At 09:00 on the second Fri of each month
+d158	At 09:00 on the second Sat of each month
+d159	At 09:00 on the second Sun of each month
+d160	At 09:00 on the third Mon of each month
+d161	At 09:00:00 on the third Tue of each month
+d162	At 09:00 on the third Wed of each month
+d163	At 09:00 on the third Thu of each month
+d164	At 09:00 on the third Fri of each month
+d165	At 09:00 on the third Sat of each month
+d166	At 09:00:00 on the third Sun of each month
+d167	At 09:00:00 on the fourth Mon of each month
+d168	At 09:00 on the fourth Tue of each month
+d169	At 09:00 on the fourth Wed of each month
+d170	At 09:00 on the fourth Thu of each month
+d171	At 09:00 on the fourth Fri of each month
+d172	At 09:00:00 on the fourth Sat of each month
+d173	At 09:00 on the fourth Sun of each month
+d174	At 09:00 on the fifth Mon of each month
+d175	At 09:00 on the fifth Tue of each month
+d176	At 09:00 on the fifth Wed of each month
+d177	At 09:00 on the fifth Thu of each month
+d178	At 09:00:00 on the fifth Fri of each month
+d179	At 09:00 on the fifth Sat of each month
+d180	At 09:00 on the fifth Sun of each month
+d181	At 09:00 on the last Mon of each month
+d182	At 09:00 on the last Tue of each month
+d183	At 09:00 on the last Wed of each month
+d184	At 09:00 on the last Thu of each month
+d185	At 09:00 on the last Fri of each month
+d186	At 09:00 on the last Sat of each month
+d187	At 09:00 on the last Sun of each month
+d188	At 09:00 in Feb on every Mon and every Sat
+d189	At 09:00 on every Sat and the last Mon of each month
+d190	At 09:00 on every Tue, the second Mon of each month and the last Fri of each month
+d191	At 09:00 in Feb on day 15, but only when it is a Mon or a Sat
+d192	At 09:00 in Feb on day 15, and also on every Mon and every Sat
+d193	At 09:00 in Feb on day 15 and day 16, but only when it is a Mon or a Sat
+d194	At 09:00 in Feb on day 15 and day 16, and also on every Mon and every Sat
+d195	At hours 8,10, minutes 10,40, seconds 0 in Apr on day 5 and the last weekday minus 2 weekdays, but only when it is a Sat or the fifth Mon of the month
+d196	At 09:00:00 on the weekday nearest day 7, the last weekday and the last day minus 3 days
+d197	At 09:00:00 in Feb,Sep in 2027 on the weekday nearest day 7, the last weekday and the last day minus 3 days, but only when it is a Tue, the first Wed of the month or the last Fri of the month
+d198	At 09:00 on day 15 and the last day
+d199	At 09:00 on the last day minus 1 day, the last weekday minus 1 weekday and the nearest weekday to the last day minus 1 day
+d200	At 09:00 on the last day minus 2 days, the last weekday minus 3 weekdays and the nearest weekday to the last day minus 2 days
+d201	At 09:00 on every Sat
+d202	At 09:00 on the third Mon of each month and the last Fri of each month
+d203	At 09:00 on day 1 and the last day, and also on the first Mon of each month and the last Fri of each month
+d204	At 09:00 on day 1 and the last day, but only when it is the first Mon of the month or the last Fri of the month
+d205	At 09:00 on day 15 and the weekday nearest day 2, but only when it is a Wed
+d206	At 09:00 and 09:30 every day
+d207	At 09:00, 09:20 and 09:40 every day
+d208	At 06:12, 06:47, 19:12 and 19:47 every day
+d209	At 09:00, 09:10, 09:20, 09:30 and 09:40 every day
+d210	At 09:00, 09:30, 10:00, 10:30, 11:00 and 11:30 every day
+d211	At 09:00:00 and 09:00:30 every day
+d212	At 09:00:00 and 09:30:00 every day
+d213	At 09:00 and 09:30 on every Mon, every Tue, every Wed, every Thu and every Fri
+d214	At 09:00 and 09:30 on day 1
+d215	At hours 8,9,10, minutes 0,20,40 every day
+d216	At hours 8,9,10, minutes 0,20,40, seconds 0 every day
+d217	At 09:00:00, 09:00:15, 09:00:30 and 09:00:45 every day
+d218	At hours any, minutes 0,30 on every Mon
+d219	At hours any, minutes 15 on every Mon
+d220	At hours any, minutes 0,5,10,15,20,25,30,35,40,45,50,55, seconds 30 every day
+d221	At hours any, minutes 0 on day 1
+d222	At hours 9, minutes 0,1,2,3,4,5,6,7,8,9,10 every day
+d223	Every day at 09:00:00
+d224	Any of: Every week on Mon,Tue,Wed,Thu,Fri at 09:00; Every week on Sun,Sat at 11:00
+d225	Any of: Every day at 09:00; Every day at 00:00
+d226	Any of: Every month on day 1 at 09:00; Every month on day 15 at 09:00; Every month on the last day at 18:00
+d227	Any of: At 09:00:00 on the first Mon of each month; At 09:00:00 on the last Fri of each month
+d228	Every day at 09:00. Except: Every month on day 1 at 09:00
+d229	Every day at 09:00. Except: Any of: Every month on day 1 at 09:00; Every month on day 15 at 09:00
+d230	Any of: Every week on Mon,Tue,Wed,Thu,Fri at 09:00; Every week on Sun,Sat at 11:00. Except: Every year on Dec 25 at 09:00
+d231	Any of: Every 15 minutes; Every week on Sun at 00:00. Except: At hours 0,1,2,3,4,5,6, minutes 0,15,30,45 every day
+d232	Every week on Mon,Tue,Wed,Thu,Fri at 09:00. Except: At 09:00 every day in Dec in 2026
+d233	At 09:00 on day 15, and also on every 8
+d234	At hours 8,9,10, minutes 0,20,40 on day 15, and also on every Mon
+d235	At 09:00 in 2027,2028 on day 15
+d236	At 09:00 every day in 2027,2028
+d237	At 09:00 in 2027,2028 on every Mon and every Fri
+d238	At 09:00 in Feb in 2027,2028 on the last day

@@ -1,0 +1,8 @@
+# English (en) glossary for maxCron Describe (source language; output is byte-identical to the base Describe)
+second / minute / hour: "Every second", "Every 5 minutes", "Every 2 hours"; field labels "hours", "minutes", "seconds"
+day: "day 15", "the last day"; week: "Every week on Mon,Tue"; month: "Every month", "of each month", "of the month"; year: "Every year", scope "in 2027"
+weekday (cron W/LW): a day Monday to Friday; holidays are not considered ("the last weekday", "the nearest weekday to 15")
+day of week names: Mon Tue Wed Thu Fri Sat Sun; month names: Jan ... Dec
+last: "the last day", "the last Fri"; every: "Every", "every Mon"; at: "at 09:00", "At 09:00"
+except: "Except:"; any of: "Any of:"; only when: "but only when it is a Mon"; also (OR mode): "and also on"
+any value (time field): any

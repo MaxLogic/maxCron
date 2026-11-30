@@ -1,0 +1,238 @@
+d001	Her saniye
+d002	Her saniye
+d003	Her 2 saniyede bir
+d004	Her 3 saniyede bir
+d005	Her 5 saniyede bir
+d006	Her 11 saniyede bir
+d007	Her 12 saniyede bir
+d008	Her 21 saniyede bir
+d009	Her 22 saniyede bir
+d010	Her 25 saniyede bir
+d011	Her 15 saniyede bir, 5. saniyeden başlayarak
+d012	Her 2 saniyede bir, 1. saniyeden başlayarak
+d013	Her 21 saniyede bir, 3. saniyeden başlayarak
+d014	Her 25 saniyede bir, 10. saniyeden başlayarak
+d015	Her dakika
+d016	Her dakika, 00. saniyede
+d017	Her 2 dakikada bir, 00. saniyede
+d018	Her 3 dakikada bir
+d019	Her 5 dakikada bir
+d020	Her 11 dakikada bir
+d021	Her 12 dakikada bir, 00. saniyede
+d022	Her 21 dakikada bir
+d023	Her 22 dakikada bir, 00. saniyede
+d024	Her 25 dakikada bir
+d025	Her 15 dakikada bir, 5. dakikadan başlayarak
+d026	Her 2 dakikada bir, 1. dakikadan başlayarak, 00. saniyede
+d027	Her 21 dakikada bir, 3. dakikadan başlayarak
+d028	Her 22 dakikada bir, 7. dakikadan başlayarak, 00. saniyede
+d029	Her saat
+d030	Her saat, 00. saniyede
+d031	Her 2 saatte bir, 00. saniyede
+d032	Her 3 saatte bir
+d033	Her 5 saatte bir
+d034	Her 11 saatte bir
+d035	Her 12 saatte bir, 00. saniyede
+d036	Her 21 saatte bir
+d037	Her 22 saatte bir, 00. saniyede
+d038	Her 3 saatte bir, 1. saatten başlayarak
+d039	Her 5 saatte bir, 2. saatten başlayarak, 00. saniyede
+d040	Her 21 saatte bir, 1. saatten başlayarak
+d041	Her gün saat 09:00
+d042	Her gün saat 09:00:30
+d043	Her gün saat 09:00:00
+d044	Her gün saat 23:30:45
+d045	Her hafta Pazar günleri saat 08:30
+d046	Her hafta Pazartesi günleri saat 08:30
+d047	Her hafta Salı günleri saat 08:30
+d048	Her hafta Çarşamba günleri saat 08:30
+d049	Her hafta Perşembe günleri saat 08:30
+d050	Her hafta Cuma günleri saat 08:30
+d051	Her hafta Cumartesi günleri saat 08:30
+d052	Her hafta Pazartesi, Salı, Çarşamba, Perşembe, Cuma günleri saat 09:00
+d053	Her hafta Pazar, Cumartesi günleri saat 09:00
+d054	Her hafta Pazar, Pazartesi, Cuma, Cumartesi günleri saat 09:00
+d055	Her hafta Pazartesi, Çarşamba, Cuma günleri saat 10:15:00
+d056	Her hafta Pazartesi, Salı, Çarşamba, Perşembe, Cuma günleri saat 09:00:15
+d057	Her ayın 1. günü saat 09:00
+d058	Her ayın 2. günü saat 09:00
+d059	Her ayın 3. günü saat 09:00
+d060	Her ayın 15. günü saat 09:00
+d061	Her ayın 21. günü saat 09:00
+d062	Her ayın 22. günü saat 09:00
+d063	Her ayın 23. günü saat 09:00
+d064	Her ayın 31. günü saat 09:00
+d065	Her ayın 1. günü saat 12:00:00
+d066	Her ayın 15. günü saat 06:00:30
+d067	Her ay, ayın son günü, saat 09:00
+d068	Her ay, ayın son günü, saat 09:00:00
+d069	Her ay, ayın son gününden 1 gün önce, saat 09:00
+d070	Her ay, ayın son gününden 2 gün önce, saat 09:00
+d071	Her ay, ayın son gününden 3 gün önce, saat 09:00
+d072	Her ay, ayın son gününden 5 gün önce, saat 09:00
+d073	Her ay, ayın son gününden 11 gün önce, saat 09:00
+d074	Her ay, ayın son gününden 21 gün önce, saat 09:00
+d075	Her ay, ayın son gününden 22 gün önce, saat 09:00
+d076	Her ay, ayın son gününden 30 gün önce, saat 09:00
+d077	Her ay, ayın son hafta içi günü (Pzt–Cum), saat 09:00
+d078	Her ay, ayın son hafta içi gününden 1 hafta içi günü önce (Pzt–Cum), saat 09:00
+d079	Her ay, ayın son hafta içi gününden 2 hafta içi günü önce (Pzt–Cum), saat 09:00
+d080	Her ay, ayın son hafta içi gününden 3 hafta içi günü önce (Pzt–Cum), saat 09:00
+d081	Her ay, ayın son hafta içi gününden 5 hafta içi günü önce (Pzt–Cum), saat 09:00
+d082	Her ay, ayın son hafta içi gününden 11 hafta içi günü önce (Pzt–Cum), saat 09:00
+d083	Her ay, ayın son hafta içi gününden 21 hafta içi günü önce (Pzt–Cum), saat 09:00
+d084	Her ay, ayın son hafta içi gününden 22 hafta içi günü önce (Pzt–Cum), saat 09:00
+d085	Her ay, ayın son hafta içi gününden 30 hafta içi günü önce (Pzt–Cum), saat 09:00
+d086	Her ay, ayın son gününe en yakın hafta içi günü (Pzt–Cum), saat 09:00
+d087	Her ay, ayın son gününden 1 gün önceki güne en yakın hafta içi günü (Pzt–Cum), saat 09:00
+d088	Her ay, ayın son gününden 2 gün önceki güne en yakın hafta içi günü (Pzt–Cum), saat 09:00
+d089	Her ay, ayın son gününden 5 gün önceki güne en yakın hafta içi günü (Pzt–Cum), saat 09:00
+d090	Her ay, ayın 1. gününe en yakın hafta içi günü (Pzt–Cum), saat 09:00
+d091	Her ay, ayın 2. gününe en yakın hafta içi günü (Pzt–Cum), saat 09:00
+d092	Her ay, ayın 15. gününe en yakın hafta içi günü (Pzt–Cum), saat 09:00:00
+d093	Her ay, ayın 31. gününe en yakın hafta içi günü (Pzt–Cum), saat 09:00
+d094	Her yıl 8 Ocak günü saat 09:00
+d095	Her yıl 15 Şubat günü saat 09:00
+d096	Her yıl 22 Mart günü saat 09:00
+d097	Her yıl 1 Nisan günü saat 09:00
+d098	Her yıl 8 Mayıs günü saat 09:00
+d099	Her yıl 15 Haziran günü saat 09:00
+d100	Her yıl 22 Temmuz günü saat 09:00
+d101	Her yıl 1 Ağustos günü saat 09:00
+d102	Her yıl 8 Eylül günü saat 09:00
+d103	Her yıl 15 Ekim günü saat 09:00
+d104	Her yıl 22 Kasım günü saat 09:00
+d105	Her yıl 1 Aralık günü saat 09:00
+d106	Her yıl ocak ayında, ayın son günü, saat 09:00
+d107	Her yıl şubat ayında, ayın son hafta içi günü (Pzt–Cum), saat 09:00
+d108	Her yıl mart ayında, ayın son gününden 2 gün önce, saat 09:00
+d109	Her yıl nisan ayında, ayın 15. gününe en yakın hafta içi günü (Pzt–Cum), saat 09:00
+d110	Her yıl mayıs ayında, ayın son hafta içi gününden 1 hafta içi günü önce (Pzt–Cum), saat 09:00
+d111	Her yıl haziran ayında, ayın son gününden 1 gün önceki güne en yakın hafta içi günü (Pzt–Cum), saat 09:00:00
+d112	Her yıl temmuz ayında, ayın son gününden 3 gün önce, saat 09:00
+d113	Her yıl ağustos ayında, ayın 1. gününe en yakın hafta içi günü (Pzt–Cum), saat 09:00
+d114	Her yıl eylül ayında, ayın son hafta içi gününden 5 hafta içi günü önce (Pzt–Cum), saat 09:00
+d115	Her yıl ekim ayında, ayın son gününe en yakın hafta içi günü (Pzt–Cum), saat 09:00
+d116	Her yıl kasım ayında, ayın son gününden 1 gün önce, saat 09:00
+d117	Her yıl aralık ayında, ayın son hafta içi gününden 2 hafta içi günü önce (Pzt–Cum), saat 09:00
+d118	Her yıl 1 Ocak günü saat 09:00
+d119	Her yıl 25 Aralık günü saat 07:30:00
+d120	Saat 09:00, şubat ayında, her gün
+d121	Saat 09:00, şubat, eylül aylarında, her gün
+d122	Saat 09:00, 2027 yılında, her gün
+d123	Saat 09:00, 2027, 2028 yıllarının mart, nisan, mayıs aylarında, her gün
+d124	Saat 09:00:00, 2030 yılının haziran ayında, her gün
+d125	Saat 09:00, 2027 yılında, ayın 15. günü
+d126	Saat 09:00, 2027 yılında, her Pazartesi
+d127	Saat 09:00, 2027 yılında, ayın son günü
+d128	Saat 09:00, şubat, mart aylarında, ayın 15. günü
+d129	Saat 09:00, şubat, mart aylarında, ayın son günü
+d130	Saat 09:00, şubat, mart aylarında, ayın 15. gününe en yakın hafta içi günü (Pzt–Cum)
+d131	Saat 09:00, ayın 1. günü, ayın 2. günü ve ayın 3. günü
+d132	Saat 09:00, ayın 1. günü ve ayın 15. günü
+d133	Saat 09:00, ocak ayında, her Pazartesi
+d134	Saat 09:00, mart ayında, her Salı
+d135	Saat 09:00, nisan ayında, her Çarşamba
+d136	Saat 09:00, mayıs ayında, her Perşembe
+d137	Saat 09:00, temmuz ayında, her Cuma
+d138	Saat 09:00, ağustos ayında, her Cumartesi
+d139	Saat 09:00, ekim ayında, her Pazar
+d140	Saat 09:00, ayın 15. günü, ancak yalnızca o gün Pazartesi ise
+d141	Saat 09:00, ayın 15. günü ve ayrıca her Pazartesi
+d142	Saat 09:00, ayın 1. günü ve ayın 15. günü, ancak yalnızca o gün Pazartesi, Salı, Çarşamba, Perşembe veya Cuma ise
+d143	Saat 09:00, ayın 1. günü ve ayın 15. günü ve ayrıca her Pazartesi, her Salı, her Çarşamba, her Perşembe ve her Cuma
+d144	Saat 09:00, 2026 yılında, ayın 13. günü, ancak yalnızca o gün Cuma ise
+d145	Saat 09:00:00, ayın 13. günü ve ayrıca her Perşembe
+d146	Saat 09:00, her ayın ilk Pazartesi günü
+d147	Saat 09:00, her ayın ilk Salı günü
+d148	Saat 09:00, her ayın ilk Çarşamba günü
+d149	Saat 09:00:00, her ayın ilk Perşembe günü
+d150	Saat 09:00, her ayın ilk Cuma günü
+d151	Saat 09:00, her ayın ilk Cumartesi günü
+d152	Saat 09:00, her ayın ilk Pazar günü
+d153	Saat 09:00, her ayın ikinci Pazartesi günü
+d154	Saat 09:00, her ayın ikinci Salı günü
+d155	Saat 09:00:00, her ayın ikinci Çarşamba günü
+d156	Saat 09:00, her ayın ikinci Perşembe günü
+d157	Saat 09:00, her ayın ikinci Cuma günü
+d158	Saat 09:00, her ayın ikinci Cumartesi günü
+d159	Saat 09:00, her ayın ikinci Pazar günü
+d160	Saat 09:00, her ayın üçüncü Pazartesi günü
+d161	Saat 09:00:00, her ayın üçüncü Salı günü
+d162	Saat 09:00, her ayın üçüncü Çarşamba günü
+d163	Saat 09:00, her ayın üçüncü Perşembe günü
+d164	Saat 09:00, her ayın üçüncü Cuma günü
+d165	Saat 09:00, her ayın üçüncü Cumartesi günü
+d166	Saat 09:00:00, her ayın üçüncü Pazar günü
+d167	Saat 09:00:00, her ayın dördüncü Pazartesi günü
+d168	Saat 09:00, her ayın dördüncü Salı günü
+d169	Saat 09:00, her ayın dördüncü Çarşamba günü
+d170	Saat 09:00, her ayın dördüncü Perşembe günü
+d171	Saat 09:00, her ayın dördüncü Cuma günü
+d172	Saat 09:00:00, her ayın dördüncü Cumartesi günü
+d173	Saat 09:00, her ayın dördüncü Pazar günü
+d174	Saat 09:00, her ayın beşinci Pazartesi günü
+d175	Saat 09:00, her ayın beşinci Salı günü
+d176	Saat 09:00, her ayın beşinci Çarşamba günü
+d177	Saat 09:00, her ayın beşinci Perşembe günü
+d178	Saat 09:00:00, her ayın beşinci Cuma günü
+d179	Saat 09:00, her ayın beşinci Cumartesi günü
+d180	Saat 09:00, her ayın beşinci Pazar günü
+d181	Saat 09:00, her ayın son Pazartesi günü
+d182	Saat 09:00, her ayın son Salı günü
+d183	Saat 09:00, her ayın son Çarşamba günü
+d184	Saat 09:00, her ayın son Perşembe günü
+d185	Saat 09:00, her ayın son Cuma günü
+d186	Saat 09:00, her ayın son Cumartesi günü
+d187	Saat 09:00, her ayın son Pazar günü
+d188	Saat 09:00, şubat ayında, her Pazartesi ve her Cumartesi
+d189	Saat 09:00, her Cumartesi ve her ayın son Pazartesi günü
+d190	Saat 09:00, her Salı, her ayın ikinci Pazartesi günü ve her ayın son Cuma günü
+d191	Saat 09:00, şubat ayında, ayın 15. günü, ancak yalnızca o gün Pazartesi veya Cumartesi ise
+d192	Saat 09:00, şubat ayında, ayın 15. günü ve ayrıca her Pazartesi ve her Cumartesi
+d193	Saat 09:00, şubat ayında, ayın 15. günü ve ayın 16. günü, ancak yalnızca o gün Pazartesi veya Cumartesi ise
+d194	Saat 09:00, şubat ayında, ayın 15. günü ve ayın 16. günü ve ayrıca her Pazartesi ve her Cumartesi
+d195	Zaman alanları (saat: 8, 10; dakika: 10, 40; saniye: 0), nisan ayında, ayın 5. günü ve ayın son hafta içi gününden 2 hafta içi günü önce (Pzt–Cum), ancak yalnızca o gün Cumartesi veya ayın beşinci Pazartesi günü ise
+d196	Saat 09:00:00, ayın 7. gününe en yakın hafta içi günü (Pzt–Cum), ayın son hafta içi günü (Pzt–Cum) ve ayın son gününden 3 gün önce
+d197	Saat 09:00:00, 2027 yılının şubat, eylül aylarında, ayın 7. gününe en yakın hafta içi günü (Pzt–Cum), ayın son hafta içi günü (Pzt–Cum) ve ayın son gününden 3 gün önce, ancak yalnızca o gün Salı, ayın ilk Çarşamba günü veya ayın son Cuma günü ise
+d198	Saat 09:00, ayın 15. günü ve ayın son günü
+d199	Saat 09:00, ayın son gününden 1 gün önce, ayın son hafta içi gününden 1 hafta içi günü önce (Pzt–Cum) ve ayın son gününden 1 gün önceki güne en yakın hafta içi günü (Pzt–Cum)
+d200	Saat 09:00, ayın son gününden 2 gün önce, ayın son hafta içi gününden 3 hafta içi günü önce (Pzt–Cum) ve ayın son gününden 2 gün önceki güne en yakın hafta içi günü (Pzt–Cum)
+d201	Saat 09:00, her Cumartesi
+d202	Saat 09:00, her ayın üçüncü Pazartesi günü ve her ayın son Cuma günü
+d203	Saat 09:00, ayın 1. günü ve ayın son günü ve ayrıca her ayın ilk Pazartesi günü ve her ayın son Cuma günü
+d204	Saat 09:00, ayın 1. günü ve ayın son günü, ancak yalnızca o gün ayın ilk Pazartesi günü veya ayın son Cuma günü ise
+d205	Saat 09:00, ayın 15. günü ve ayın 2. gününe en yakın hafta içi günü (Pzt–Cum), ancak yalnızca o gün Çarşamba ise
+d206	Saat 09:00 ve 09:30, her gün
+d207	Saat 09:00, 09:20 ve 09:40, her gün
+d208	Saat 06:12, 06:47, 19:12 ve 19:47, her gün
+d209	Saat 09:00, 09:10, 09:20, 09:30 ve 09:40, her gün
+d210	Saat 09:00, 09:30, 10:00, 10:30, 11:00 ve 11:30, her gün
+d211	Saat 09:00:00 ve 09:00:30, her gün
+d212	Saat 09:00:00 ve 09:30:00, her gün
+d213	Saat 09:00 ve 09:30, her Pazartesi, her Salı, her Çarşamba, her Perşembe ve her Cuma
+d214	Saat 09:00 ve 09:30, ayın 1. günü
+d215	Zaman alanları (saat: 8, 9, 10; dakika: 0, 20, 40), her gün
+d216	Zaman alanları (saat: 8, 9, 10; dakika: 0, 20, 40; saniye: 0), her gün
+d217	Saat 09:00:00, 09:00:15, 09:00:30 ve 09:00:45, her gün
+d218	Zaman alanları (saat: herhangi bir değer; dakika: 0, 30), her Pazartesi
+d219	Zaman alanları (saat: herhangi bir değer; dakika: 15), her Pazartesi
+d220	Zaman alanları (saat: herhangi bir değer; dakika: 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55; saniye: 30), her gün
+d221	Zaman alanları (saat: herhangi bir değer; dakika: 0), ayın 1. günü
+d222	Zaman alanları (saat: 9; dakika: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10), her gün
+d223	Her gün saat 09:00:00
+d224	Şunlardan herhangi biri: Her hafta Pazartesi, Salı, Çarşamba, Perşembe, Cuma günleri saat 09:00; Her hafta Pazar, Cumartesi günleri saat 11:00
+d225	Şunlardan herhangi biri: Her gün saat 09:00; Her gün saat 00:00
+d226	Şunlardan herhangi biri: Her ayın 1. günü saat 09:00; Her ayın 15. günü saat 09:00; Her ay, ayın son günü, saat 18:00
+d227	Şunlardan herhangi biri: Saat 09:00:00, her ayın ilk Pazartesi günü; Saat 09:00:00, her ayın son Cuma günü
+d228	Her gün saat 09:00. Hariç: Her ayın 1. günü saat 09:00
+d229	Her gün saat 09:00. Hariç: Şunlardan herhangi biri: Her ayın 1. günü saat 09:00; Her ayın 15. günü saat 09:00
+d230	Şunlardan herhangi biri: Her hafta Pazartesi, Salı, Çarşamba, Perşembe, Cuma günleri saat 09:00; Her hafta Pazar, Cumartesi günleri saat 11:00. Hariç: Her yıl 25 Aralık günü saat 09:00
+d231	Şunlardan herhangi biri: Her 15 dakikada bir; Her hafta Pazar günleri saat 00:00. Hariç: Zaman alanları (saat: 0, 1, 2, 3, 4, 5, 6; dakika: 0, 15, 30, 45), her gün
+d232	Her hafta Pazartesi, Salı, Çarşamba, Perşembe, Cuma günleri saat 09:00. Hariç: Saat 09:00, 2026 yılının aralık ayında, her gün
+d233	Saat 09:00, ayın 15. günü ve ayrıca haftanın 8 numaralı her günü
+d234	Zaman alanları (saat: 8, 9, 10; dakika: 0, 20, 40), ayın 15. günü ve ayrıca her Pazartesi
+d235	Saat 09:00, 2027, 2028 yıllarında, ayın 15. günü
+d236	Saat 09:00, 2027, 2028 yıllarında, her gün
+d237	Saat 09:00, 2027, 2028 yıllarında, her Pazartesi ve her Cuma
+d238	Saat 09:00, 2027, 2028 yıllarının şubat ayında, ayın son günü

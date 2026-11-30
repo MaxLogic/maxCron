@@ -1,0 +1,28 @@
+# Polish (pl) glossary for maxCron Describe
+second: sekunda (co sekundę; co 2 sekundy; co 5 sekund; "w sekundzie 00"; field label "sek.")
+minute: minuta (co minutę; co 2 minuty; co 5 minut; field label "min.")
+hour: godzina (co godzinę; co 2 godziny; co 5 godzin; field label "godz.")
+day: dzień (1 dzień, 2 dni, 5 dni); day of month: "15. dnia"
+week: tydzień ("Co tydzień")
+month: miesiąc ("Co miesiąc", "każdego miesiąca", "miesiąca")
+year: rok ("Co roku"); year scope "w 2027 r.", several years "w latach 2027, 2028"
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): "dzień powszedni (pon.–pt.)" (1 dzień powszedni, 2 dni powszednie, 5 dni powszednich); "dzień roboczy" is avoided (work calendar)
+day of week names: accusative with the preposition: w poniedziałek, we wtorek, w środę, w czwartek, w piątek, w sobotę, w niedzielę
+month names: genitive next to a day number (15 lutego); locative with the preposition when alone (w lutym, we wrześniu)
+last: ostatni / ostatnią ("w ostatni dzień", "w ostatni piątek", "w ostatnią sobotę")
+nearest weekday: "w dzień powszedni (pon.–pt.) najbliższy 15. dniu"
+every: co (cadence: "Co minutę", "Co 5 minut"); "w każdy poniedziałek", "w każdą środę"; "Codziennie"
+at: o ("o 09:00"); sentence start "O 09:00"
+except: "Z wyjątkiem:"
+any of: "Dowolna z reguł:"
+only when: "ale tylko jeśli ten dzień przypada w poniedziałek lub w sobotę"
+also (OR mode): "a także"
+any value (time field): "dowolnej" (reads "o godz. dowolnej", "min. dowolnej")
+Plural rule: one (n = 1), few (n mod 10 = 2-4 and n mod 100 not 12-14), many (everything else, including 0, 5-21, 25).
+Constructions:
+- Weekday items and month-alone names include their preposition so "we wtorek" and "we wrześniu" are always correct, also at the start of a list.
+- "Every minute" uses the singular in context: "Co minutę" (count forms: co 2 minuty, co 5 minut, co 22 minuty).
+- The condition form uses "przypada w ..." with the same prepositional phrases as the list form.
+- Time fields use abbreviations ("O godz. 8, 10; min. 10, 40; sek. 0") so the locative case after "o" stays hidden.
+- Months of a year: "w lutym, we wrześniu 2027 r."
+- Composed day-of-month items read "co miesiąc ..." unless a month scope names the months, so a year alone never owns a single date.

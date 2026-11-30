@@ -1,0 +1,28 @@
+# Korean (ko) glossary for maxCron Describe
+second: 초 ("매초", "5초마다", "00초에")
+minute: 분 ("매분", "5분마다")
+hour: 시 / 시간 ("매시간", "2시간마다", "매일 3시부터"; field "8, 10시")
+day: 일 ("15일", "마지막 날")
+week: 주 ("매주 월요일")
+month: 월 ("매월", "2월", "그 달의")
+year: 년 ("매년", "2027년")
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): 평일(월~금) ("마지막 평일(월~금)", "15일에 가장 가까운 평일(월~금)"); the range is always written because 평일 can exclude public holidays
+day of week names: 월요일 화요일 수요일 목요일 금요일 토요일 일요일
+month names: 1월 ... 12월
+last: 마지막 ("마지막 날", "마지막 금요일")
+nearest weekday: "15일에 가장 가까운 평일(월~금)"; LW-n "마지막 평일(월~금)에서 평일만 세어 2일 전"
+every: 매 ("매일", "매주", "매월", "매년"); cadence "5분마다"
+at: the time follows the day phrase without a particle ("15일 09:00")
+except: "단, 다음은 제외:"
+any of: "다음 중 하나:"
+only when: "(단, 월요일 또는 토요일인 경우에만)"
+also (OR mode): ", 그리고" (keeps "및" for the items inside each list)
+any value (time field): 매 (gives "매시 0, 30분")
+Plural: none (other only).
+Constructions (no particle is ever attached to an inserted value, because 은/는, 이/가, 을/를 and 와/과 depend on the final sound):
+- Particles follow fixed words only ("15일에", "00초에"); "인 경우" after a weekday is invariant.
+- Korean order puts the days before the time and the month/year restriction after it: "매월 15일 09:00 (2월에만)", "매일 09:00".
+- Lists use ", " and "및" (and) / "또는" (or), which do not depend on the preceding sound.
+- Day-of-month items in composed descriptions are monthly ("매월 15일"); a month or year restriction follows the time in parentheses ("매월 15일 09:00 (2월, 3월에만)").
+- Offsets restart in the containing unit: "매분 5초부터 15초 간격", "매시간 5분부터 15분 간격".
+- In a day list the nearest weekday reads "평일(월~금) 중 2일에 가장 가까운 날", so it stays a separate alternative after another date.

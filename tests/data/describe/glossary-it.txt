@@ -1,0 +1,28 @@
+# Italian (it) glossary for maxCron Describe
+second: secondo / secondi ("Ogni 5 secondi", "al secondo 00")
+minute: minuto / minuti
+hour: ora / ore ("Ogni 2 ore", "a partire dall’ora 3"; field label "ore")
+day: giorno / giorni; day of month: "il 15", day 1: "il 1º"
+week: settimana ("Ogni settimana di lunedì, martedì")
+month: mese ("Ogni mese", "di ogni mese", "del mese")
+year: anno ("Ogni anno"); year scope "nel 2027"
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): "giorno infrasettimanale (lun.–ven.)"; "giorno lavorativo" and "giorno feriale" are avoided (work calendar, Saturday)
+day of week names: lunedì ... domenica (lowercase; domenica is feminine: "la prima domenica", "l’ultima domenica", "ogni domenica")
+month names: gennaio ... dicembre (lowercase); "il 15 febbraio", "in febbraio"
+last: ultimo / ultima ("l’ultimo giorno", "l’ultimo venerdì")
+nearest weekday: "il giorno infrasettimanale (lun.–ven.) più vicino al giorno 15"
+every: ogni ("Ogni minuto", "ogni lunedì")
+at: alle ("alle 09:00"); sentence start "Alle 09:00"
+except: "Eccetto:"
+any of: "Una qualsiasi delle regole:"
+only when: "ma solo se è lunedì o sabato" / "ma solo se è il primo lunedì del mese"
+also (OR mode): "e anche"
+any value (time field): qualsiasi
+Notes:
+- The weekly list uses "di lunedì, martedì" because "di" works for every weekday, while an article would change for domenica.
+- "alle 01:00" is kept for every time (digits are never spelled out).
+- Apostrophe ’ (U+2019) in elisions (l’ultimo, dall’ora).
+- Day numbers follow "il giorno" ("il giorno 8 gennaio"), so no article has to elide before 8 or 11.
+- The time-field form names each field: "Negli orari (ore: 8, 10; minuti: 10, 40)".
+- Scopes: "nel 2027", "negli anni 2027, 2028", "in febbraio, settembre 2027".
+- Composed day-of-month items read "ogni mese ..." unless a month scope names the months, so a year alone never owns a single date.

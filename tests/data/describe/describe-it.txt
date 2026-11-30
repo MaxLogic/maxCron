@@ -1,0 +1,238 @@
+d001	Ogni secondo
+d002	Ogni secondo
+d003	Ogni 2 secondi
+d004	Ogni 3 secondi
+d005	Ogni 5 secondi
+d006	Ogni 11 secondi
+d007	Ogni 12 secondi
+d008	Ogni 21 secondi
+d009	Ogni 22 secondi
+d010	Ogni 25 secondi
+d011	Ogni 15 secondi a partire dal secondo 5
+d012	Ogni 2 secondi a partire dal secondo 1
+d013	Ogni 21 secondi a partire dal secondo 3
+d014	Ogni 25 secondi a partire dal secondo 10
+d015	Ogni minuto
+d016	Ogni minuto al secondo 00
+d017	Ogni 2 minuti al secondo 00
+d018	Ogni 3 minuti
+d019	Ogni 5 minuti
+d020	Ogni 11 minuti
+d021	Ogni 12 minuti al secondo 00
+d022	Ogni 21 minuti
+d023	Ogni 22 minuti al secondo 00
+d024	Ogni 25 minuti
+d025	Ogni 15 minuti a partire dal minuto 5
+d026	Ogni 2 minuti a partire dal minuto 1 al secondo 00
+d027	Ogni 21 minuti a partire dal minuto 3
+d028	Ogni 22 minuti a partire dal minuto 7 al secondo 00
+d029	Ogni ora
+d030	Ogni ora al secondo 00
+d031	Ogni 2 ore al secondo 00
+d032	Ogni 3 ore
+d033	Ogni 5 ore
+d034	Ogni 11 ore
+d035	Ogni 12 ore al secondo 00
+d036	Ogni 21 ore
+d037	Ogni 22 ore al secondo 00
+d038	Ogni 3 ore a partire dall’ora 1
+d039	Ogni 5 ore a partire dall’ora 2 al secondo 00
+d040	Ogni 21 ore a partire dall’ora 1
+d041	Ogni giorno alle 09:00
+d042	Ogni giorno alle 09:00:30
+d043	Ogni giorno alle 09:00:00
+d044	Ogni giorno alle 23:30:45
+d045	Ogni settimana di domenica alle 08:30
+d046	Ogni settimana di lunedì alle 08:30
+d047	Ogni settimana di martedì alle 08:30
+d048	Ogni settimana di mercoledì alle 08:30
+d049	Ogni settimana di giovedì alle 08:30
+d050	Ogni settimana di venerdì alle 08:30
+d051	Ogni settimana di sabato alle 08:30
+d052	Ogni settimana di lunedì, martedì, mercoledì, giovedì, venerdì alle 09:00
+d053	Ogni settimana di domenica, sabato alle 09:00
+d054	Ogni settimana di domenica, lunedì, venerdì, sabato alle 09:00
+d055	Ogni settimana di lunedì, mercoledì, venerdì alle 10:15:00
+d056	Ogni settimana di lunedì, martedì, mercoledì, giovedì, venerdì alle 09:00:15
+d057	Ogni mese il giorno 1º alle 09:00
+d058	Ogni mese il giorno 2 alle 09:00
+d059	Ogni mese il giorno 3 alle 09:00
+d060	Ogni mese il giorno 15 alle 09:00
+d061	Ogni mese il giorno 21 alle 09:00
+d062	Ogni mese il giorno 22 alle 09:00
+d063	Ogni mese il giorno 23 alle 09:00
+d064	Ogni mese il giorno 31 alle 09:00
+d065	Ogni mese il giorno 1º alle 12:00:00
+d066	Ogni mese il giorno 15 alle 06:00:30
+d067	Ogni mese l’ultimo giorno alle 09:00
+d068	Ogni mese l’ultimo giorno alle 09:00:00
+d069	Ogni mese 1 giorno prima dell’ultimo giorno alle 09:00
+d070	Ogni mese 2 giorni prima dell’ultimo giorno alle 09:00
+d071	Ogni mese 3 giorni prima dell’ultimo giorno alle 09:00
+d072	Ogni mese 5 giorni prima dell’ultimo giorno alle 09:00
+d073	Ogni mese 11 giorni prima dell’ultimo giorno alle 09:00
+d074	Ogni mese 21 giorni prima dell’ultimo giorno alle 09:00
+d075	Ogni mese 22 giorni prima dell’ultimo giorno alle 09:00
+d076	Ogni mese 30 giorni prima dell’ultimo giorno alle 09:00
+d077	Ogni mese l’ultimo giorno infrasettimanale (lun.–ven.) alle 09:00
+d078	Ogni mese 1 giorno infrasettimanale prima dell’ultimo giorno infrasettimanale (lun.–ven.) alle 09:00
+d079	Ogni mese 2 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.) alle 09:00
+d080	Ogni mese 3 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.) alle 09:00
+d081	Ogni mese 5 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.) alle 09:00
+d082	Ogni mese 11 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.) alle 09:00
+d083	Ogni mese 21 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.) alle 09:00
+d084	Ogni mese 22 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.) alle 09:00
+d085	Ogni mese 30 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.) alle 09:00
+d086	Ogni mese il giorno infrasettimanale (lun.–ven.) più vicino all’ultimo giorno alle 09:00
+d087	Ogni mese il giorno infrasettimanale (lun.–ven.) più vicino alla data che cade 1 giorno prima dell’ultimo giorno alle 09:00
+d088	Ogni mese il giorno infrasettimanale (lun.–ven.) più vicino alla data che cade 2 giorni prima dell’ultimo giorno alle 09:00
+d089	Ogni mese il giorno infrasettimanale (lun.–ven.) più vicino alla data che cade 5 giorni prima dell’ultimo giorno alle 09:00
+d090	Ogni mese il giorno infrasettimanale (lun.–ven.) più vicino al giorno 1º alle 09:00
+d091	Ogni mese il giorno infrasettimanale (lun.–ven.) più vicino al giorno 2 alle 09:00
+d092	Ogni mese il giorno infrasettimanale (lun.–ven.) più vicino al giorno 15 alle 09:00:00
+d093	Ogni mese il giorno infrasettimanale (lun.–ven.) più vicino al giorno 31 alle 09:00
+d094	Ogni anno il giorno 8 gennaio alle 09:00
+d095	Ogni anno il giorno 15 febbraio alle 09:00
+d096	Ogni anno il giorno 22 marzo alle 09:00
+d097	Ogni anno il giorno 1º aprile alle 09:00
+d098	Ogni anno il giorno 8 maggio alle 09:00
+d099	Ogni anno il giorno 15 giugno alle 09:00
+d100	Ogni anno il giorno 22 luglio alle 09:00
+d101	Ogni anno il giorno 1º agosto alle 09:00
+d102	Ogni anno il giorno 8 settembre alle 09:00
+d103	Ogni anno il giorno 15 ottobre alle 09:00
+d104	Ogni anno il giorno 22 novembre alle 09:00
+d105	Ogni anno il giorno 1º dicembre alle 09:00
+d106	Ogni anno in gennaio, l’ultimo giorno, alle 09:00
+d107	Ogni anno in febbraio, l’ultimo giorno infrasettimanale (lun.–ven.), alle 09:00
+d108	Ogni anno in marzo, 2 giorni prima dell’ultimo giorno, alle 09:00
+d109	Ogni anno in aprile, il giorno infrasettimanale (lun.–ven.) più vicino al giorno 15, alle 09:00
+d110	Ogni anno in maggio, 1 giorno infrasettimanale prima dell’ultimo giorno infrasettimanale (lun.–ven.), alle 09:00
+d111	Ogni anno in giugno, il giorno infrasettimanale (lun.–ven.) più vicino alla data che cade 1 giorno prima dell’ultimo giorno, alle 09:00:00
+d112	Ogni anno in luglio, 3 giorni prima dell’ultimo giorno, alle 09:00
+d113	Ogni anno in agosto, il giorno infrasettimanale (lun.–ven.) più vicino al giorno 1º, alle 09:00
+d114	Ogni anno in settembre, 5 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.), alle 09:00
+d115	Ogni anno in ottobre, il giorno infrasettimanale (lun.–ven.) più vicino all’ultimo giorno, alle 09:00
+d116	Ogni anno in novembre, 1 giorno prima dell’ultimo giorno, alle 09:00
+d117	Ogni anno in dicembre, 2 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.), alle 09:00
+d118	Ogni anno il giorno 1º gennaio alle 09:00
+d119	Ogni anno il giorno 25 dicembre alle 07:30:00
+d120	Ogni giorno alle 09:00 in febbraio
+d121	Ogni giorno alle 09:00 in febbraio, settembre
+d122	Ogni giorno alle 09:00 nel 2027
+d123	Ogni giorno alle 09:00 in marzo, aprile, maggio degli anni 2027, 2028
+d124	Ogni giorno alle 09:00:00 in giugno 2030
+d125	Alle 09:00 nel 2027 ogni mese il giorno 15
+d126	Alle 09:00 nel 2027 ogni lunedì
+d127	Alle 09:00 nel 2027 ogni mese l’ultimo giorno
+d128	Alle 09:00 in febbraio, marzo il giorno 15
+d129	Alle 09:00 in febbraio, marzo l’ultimo giorno
+d130	Alle 09:00 in febbraio, marzo il giorno infrasettimanale (lun.–ven.) più vicino al giorno 15
+d131	Alle 09:00 ogni mese il giorno 1º, il giorno 2 e il giorno 3
+d132	Alle 09:00 ogni mese il giorno 1º e il giorno 15
+d133	Alle 09:00 in gennaio ogni lunedì
+d134	Alle 09:00 in marzo ogni martedì
+d135	Alle 09:00 in aprile ogni mercoledì
+d136	Alle 09:00 in maggio ogni giovedì
+d137	Alle 09:00 in luglio ogni venerdì
+d138	Alle 09:00 in agosto ogni sabato
+d139	Alle 09:00 in ottobre ogni domenica
+d140	Alle 09:00 ogni mese il giorno 15, ma solo se è lunedì
+d141	Alle 09:00 ogni mese il giorno 15, e anche ogni lunedì
+d142	Alle 09:00 ogni mese il giorno 1º e il giorno 15, ma solo se è lunedì, martedì, mercoledì, giovedì o venerdì
+d143	Alle 09:00 ogni mese il giorno 1º e il giorno 15, e anche ogni lunedì, ogni martedì, ogni mercoledì, ogni giovedì e ogni venerdì
+d144	Alle 09:00 nel 2026 ogni mese il giorno 13, ma solo se è venerdì
+d145	Alle 09:00:00 ogni mese il giorno 13, e anche ogni giovedì
+d146	Alle 09:00 il primo lunedì di ogni mese
+d147	Alle 09:00 il primo martedì di ogni mese
+d148	Alle 09:00 il primo mercoledì di ogni mese
+d149	Alle 09:00:00 il primo giovedì di ogni mese
+d150	Alle 09:00 il primo venerdì di ogni mese
+d151	Alle 09:00 il primo sabato di ogni mese
+d152	Alle 09:00 la prima domenica di ogni mese
+d153	Alle 09:00 il secondo lunedì di ogni mese
+d154	Alle 09:00 il secondo martedì di ogni mese
+d155	Alle 09:00:00 il secondo mercoledì di ogni mese
+d156	Alle 09:00 il secondo giovedì di ogni mese
+d157	Alle 09:00 il secondo venerdì di ogni mese
+d158	Alle 09:00 il secondo sabato di ogni mese
+d159	Alle 09:00 la seconda domenica di ogni mese
+d160	Alle 09:00 il terzo lunedì di ogni mese
+d161	Alle 09:00:00 il terzo martedì di ogni mese
+d162	Alle 09:00 il terzo mercoledì di ogni mese
+d163	Alle 09:00 il terzo giovedì di ogni mese
+d164	Alle 09:00 il terzo venerdì di ogni mese
+d165	Alle 09:00 il terzo sabato di ogni mese
+d166	Alle 09:00:00 la terza domenica di ogni mese
+d167	Alle 09:00:00 il quarto lunedì di ogni mese
+d168	Alle 09:00 il quarto martedì di ogni mese
+d169	Alle 09:00 il quarto mercoledì di ogni mese
+d170	Alle 09:00 il quarto giovedì di ogni mese
+d171	Alle 09:00 il quarto venerdì di ogni mese
+d172	Alle 09:00:00 il quarto sabato di ogni mese
+d173	Alle 09:00 la quarta domenica di ogni mese
+d174	Alle 09:00 il quinto lunedì di ogni mese
+d175	Alle 09:00 il quinto martedì di ogni mese
+d176	Alle 09:00 il quinto mercoledì di ogni mese
+d177	Alle 09:00 il quinto giovedì di ogni mese
+d178	Alle 09:00:00 il quinto venerdì di ogni mese
+d179	Alle 09:00 il quinto sabato di ogni mese
+d180	Alle 09:00 la quinta domenica di ogni mese
+d181	Alle 09:00 l’ultimo lunedì di ogni mese
+d182	Alle 09:00 l’ultimo martedì di ogni mese
+d183	Alle 09:00 l’ultimo mercoledì di ogni mese
+d184	Alle 09:00 l’ultimo giovedì di ogni mese
+d185	Alle 09:00 l’ultimo venerdì di ogni mese
+d186	Alle 09:00 l’ultimo sabato di ogni mese
+d187	Alle 09:00 l’ultima domenica di ogni mese
+d188	Alle 09:00 in febbraio ogni lunedì e ogni sabato
+d189	Alle 09:00 ogni sabato e l’ultimo lunedì di ogni mese
+d190	Alle 09:00 ogni martedì, il secondo lunedì di ogni mese e l’ultimo venerdì di ogni mese
+d191	Alle 09:00 in febbraio il giorno 15, ma solo se è lunedì o sabato
+d192	Alle 09:00 in febbraio il giorno 15, e anche ogni lunedì e ogni sabato
+d193	Alle 09:00 in febbraio il giorno 15 e il giorno 16, ma solo se è lunedì o sabato
+d194	Alle 09:00 in febbraio il giorno 15 e il giorno 16, e anche ogni lunedì e ogni sabato
+d195	Negli orari (ore: 8, 10; minuti: 10, 40; secondi: 0) in aprile il giorno 5 e 2 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.), ma solo se è sabato o il quinto lunedì del mese
+d196	Alle 09:00:00 ogni mese il giorno infrasettimanale (lun.–ven.) più vicino al giorno 7, l’ultimo giorno infrasettimanale (lun.–ven.) e 3 giorni prima dell’ultimo giorno
+d197	Alle 09:00:00 in febbraio, settembre 2027 il giorno infrasettimanale (lun.–ven.) più vicino al giorno 7, l’ultimo giorno infrasettimanale (lun.–ven.) e 3 giorni prima dell’ultimo giorno, ma solo se è martedì, il primo mercoledì del mese o l’ultimo venerdì del mese
+d198	Alle 09:00 ogni mese il giorno 15 e l’ultimo giorno
+d199	Alle 09:00 ogni mese 1 giorno prima dell’ultimo giorno, 1 giorno infrasettimanale prima dell’ultimo giorno infrasettimanale (lun.–ven.) e il giorno infrasettimanale (lun.–ven.) più vicino alla data che cade 1 giorno prima dell’ultimo giorno
+d200	Alle 09:00 ogni mese 2 giorni prima dell’ultimo giorno, 3 giorni infrasettimanali prima dell’ultimo giorno infrasettimanale (lun.–ven.) e il giorno infrasettimanale (lun.–ven.) più vicino alla data che cade 2 giorni prima dell’ultimo giorno
+d201	Alle 09:00 ogni sabato
+d202	Alle 09:00 il terzo lunedì di ogni mese e l’ultimo venerdì di ogni mese
+d203	Alle 09:00 ogni mese il giorno 1º e l’ultimo giorno, e anche il primo lunedì di ogni mese e l’ultimo venerdì di ogni mese
+d204	Alle 09:00 ogni mese il giorno 1º e l’ultimo giorno, ma solo se è il primo lunedì del mese o l’ultimo venerdì del mese
+d205	Alle 09:00 ogni mese il giorno 15 e il giorno infrasettimanale (lun.–ven.) più vicino al giorno 2, ma solo se è mercoledì
+d206	Ogni giorno alle 09:00 e 09:30
+d207	Ogni giorno alle 09:00, 09:20 e 09:40
+d208	Ogni giorno alle 06:12, 06:47, 19:12 e 19:47
+d209	Ogni giorno alle 09:00, 09:10, 09:20, 09:30 e 09:40
+d210	Ogni giorno alle 09:00, 09:30, 10:00, 10:30, 11:00 e 11:30
+d211	Ogni giorno alle 09:00:00 e 09:00:30
+d212	Ogni giorno alle 09:00:00 e 09:30:00
+d213	Alle 09:00 e 09:30 ogni lunedì, ogni martedì, ogni mercoledì, ogni giovedì e ogni venerdì
+d214	Alle 09:00 e 09:30 ogni mese il giorno 1º
+d215	Ogni giorno negli orari (ore: 8, 9, 10; minuti: 0, 20, 40)
+d216	Ogni giorno negli orari (ore: 8, 9, 10; minuti: 0, 20, 40; secondi: 0)
+d217	Ogni giorno alle 09:00:00, 09:00:15, 09:00:30 e 09:00:45
+d218	Negli orari (ore: qualsiasi; minuti: 0, 30) ogni lunedì
+d219	Negli orari (ore: qualsiasi; minuti: 15) ogni lunedì
+d220	Ogni giorno negli orari (ore: qualsiasi; minuti: 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55; secondi: 30)
+d221	Negli orari (ore: qualsiasi; minuti: 0) ogni mese il giorno 1º
+d222	Ogni giorno negli orari (ore: 9; minuti: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+d223	Ogni giorno alle 09:00:00
+d224	Una qualsiasi delle regole: Ogni settimana di lunedì, martedì, mercoledì, giovedì, venerdì alle 09:00; Ogni settimana di domenica, sabato alle 11:00
+d225	Una qualsiasi delle regole: Ogni giorno alle 09:00; Ogni giorno alle 00:00
+d226	Una qualsiasi delle regole: Ogni mese il giorno 1º alle 09:00; Ogni mese il giorno 15 alle 09:00; Ogni mese l’ultimo giorno alle 18:00
+d227	Una qualsiasi delle regole: Alle 09:00:00 il primo lunedì di ogni mese; Alle 09:00:00 l’ultimo venerdì di ogni mese
+d228	Ogni giorno alle 09:00. Eccetto: Ogni mese il giorno 1º alle 09:00
+d229	Ogni giorno alle 09:00. Eccetto: Una qualsiasi delle regole: Ogni mese il giorno 1º alle 09:00; Ogni mese il giorno 15 alle 09:00
+d230	Una qualsiasi delle regole: Ogni settimana di lunedì, martedì, mercoledì, giovedì, venerdì alle 09:00; Ogni settimana di domenica, sabato alle 11:00. Eccetto: Ogni anno il giorno 25 dicembre alle 09:00
+d231	Una qualsiasi delle regole: Ogni 15 minuti; Ogni settimana di domenica alle 00:00. Eccetto: Ogni giorno negli orari (ore: 0, 1, 2, 3, 4, 5, 6; minuti: 0, 15, 30, 45)
+d232	Ogni settimana di lunedì, martedì, mercoledì, giovedì, venerdì alle 09:00. Eccetto: Ogni giorno alle 09:00 in dicembre 2026
+d233	Alle 09:00 ogni mese il giorno 15, e anche ogni giorno n. 8 della settimana
+d234	Negli orari (ore: 8, 9, 10; minuti: 0, 20, 40) ogni mese il giorno 15, e anche ogni lunedì
+d235	Alle 09:00 negli anni 2027, 2028 ogni mese il giorno 15
+d236	Ogni giorno alle 09:00 negli anni 2027, 2028
+d237	Alle 09:00 negli anni 2027, 2028 ogni lunedì e ogni venerdì
+d238	Alle 09:00 in febbraio degli anni 2027, 2028 l’ultimo giorno

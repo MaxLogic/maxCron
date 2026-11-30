@@ -1,0 +1,238 @@
+d001	Setiap detik
+d002	Setiap detik
+d003	Setiap 2 detik
+d004	Setiap 3 detik
+d005	Setiap 5 detik
+d006	Setiap 11 detik
+d007	Setiap 12 detik
+d008	Setiap 21 detik
+d009	Setiap 22 detik
+d010	Setiap 25 detik
+d011	Setiap 15 detik mulai detik ke-5
+d012	Setiap 2 detik mulai detik ke-1
+d013	Setiap 21 detik mulai detik ke-3
+d014	Setiap 25 detik mulai detik ke-10
+d015	Setiap menit
+d016	Setiap menit pada detik 00
+d017	Setiap 2 menit pada detik 00
+d018	Setiap 3 menit
+d019	Setiap 5 menit
+d020	Setiap 11 menit
+d021	Setiap 12 menit pada detik 00
+d022	Setiap 21 menit
+d023	Setiap 22 menit pada detik 00
+d024	Setiap 25 menit
+d025	Setiap 15 menit mulai menit ke-5
+d026	Setiap 2 menit mulai menit ke-1 pada detik 00
+d027	Setiap 21 menit mulai menit ke-3
+d028	Setiap 22 menit mulai menit ke-7 pada detik 00
+d029	Setiap jam
+d030	Setiap jam pada detik 00
+d031	Setiap 2 jam pada detik 00
+d032	Setiap 3 jam
+d033	Setiap 5 jam
+d034	Setiap 11 jam
+d035	Setiap 12 jam pada detik 00
+d036	Setiap 21 jam
+d037	Setiap 22 jam pada detik 00
+d038	Setiap 3 jam mulai jam 1
+d039	Setiap 5 jam mulai jam 2 pada detik 00
+d040	Setiap 21 jam mulai jam 1
+d041	Setiap hari pukul 09:00
+d042	Setiap hari pukul 09:00:30
+d043	Setiap hari pukul 09:00:00
+d044	Setiap hari pukul 23:30:45
+d045	Setiap minggu pada hari Minggu pukul 08:30
+d046	Setiap minggu pada hari Senin pukul 08:30
+d047	Setiap minggu pada hari Selasa pukul 08:30
+d048	Setiap minggu pada hari Rabu pukul 08:30
+d049	Setiap minggu pada hari Kamis pukul 08:30
+d050	Setiap minggu pada hari Jumat pukul 08:30
+d051	Setiap minggu pada hari Sabtu pukul 08:30
+d052	Setiap minggu pada hari Senin, Selasa, Rabu, Kamis, Jumat pukul 09:00
+d053	Setiap minggu pada hari Minggu, Sabtu pukul 09:00
+d054	Setiap minggu pada hari Minggu, Senin, Jumat, Sabtu pukul 09:00
+d055	Setiap minggu pada hari Senin, Rabu, Jumat pukul 10:15:00
+d056	Setiap minggu pada hari Senin, Selasa, Rabu, Kamis, Jumat pukul 09:00:15
+d057	Setiap bulan pada tanggal 1 pukul 09:00
+d058	Setiap bulan pada tanggal 2 pukul 09:00
+d059	Setiap bulan pada tanggal 3 pukul 09:00
+d060	Setiap bulan pada tanggal 15 pukul 09:00
+d061	Setiap bulan pada tanggal 21 pukul 09:00
+d062	Setiap bulan pada tanggal 22 pukul 09:00
+d063	Setiap bulan pada tanggal 23 pukul 09:00
+d064	Setiap bulan pada tanggal 31 pukul 09:00
+d065	Setiap bulan pada tanggal 1 pukul 12:00:00
+d066	Setiap bulan pada tanggal 15 pukul 06:00:30
+d067	Setiap bulan pada hari terakhir pukul 09:00
+d068	Setiap bulan pada hari terakhir pukul 09:00:00
+d069	Setiap bulan pada 1 hari sebelum hari terakhir pukul 09:00
+d070	Setiap bulan pada 2 hari sebelum hari terakhir pukul 09:00
+d071	Setiap bulan pada 3 hari sebelum hari terakhir pukul 09:00
+d072	Setiap bulan pada 5 hari sebelum hari terakhir pukul 09:00
+d073	Setiap bulan pada 11 hari sebelum hari terakhir pukul 09:00
+d074	Setiap bulan pada 21 hari sebelum hari terakhir pukul 09:00
+d075	Setiap bulan pada 22 hari sebelum hari terakhir pukul 09:00
+d076	Setiap bulan pada 30 hari sebelum hari terakhir pukul 09:00
+d077	Setiap bulan pada hari biasa terakhir (Senin–Jumat) pukul 09:00
+d078	Setiap bulan pada 1 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) pukul 09:00
+d079	Setiap bulan pada 2 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) pukul 09:00
+d080	Setiap bulan pada 3 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) pukul 09:00
+d081	Setiap bulan pada 5 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) pukul 09:00
+d082	Setiap bulan pada 11 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) pukul 09:00
+d083	Setiap bulan pada 21 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) pukul 09:00
+d084	Setiap bulan pada 22 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) pukul 09:00
+d085	Setiap bulan pada 30 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) pukul 09:00
+d086	Setiap bulan pada hari biasa (Senin–Jumat) terdekat dengan hari terakhir pukul 09:00
+d087	Setiap bulan pada hari biasa (Senin–Jumat) terdekat dengan tanggal yang jatuh 1 hari sebelum hari terakhir pukul 09:00
+d088	Setiap bulan pada hari biasa (Senin–Jumat) terdekat dengan tanggal yang jatuh 2 hari sebelum hari terakhir pukul 09:00
+d089	Setiap bulan pada hari biasa (Senin–Jumat) terdekat dengan tanggal yang jatuh 5 hari sebelum hari terakhir pukul 09:00
+d090	Setiap bulan pada hari biasa (Senin–Jumat) terdekat dengan tanggal 1 pukul 09:00
+d091	Setiap bulan pada hari biasa (Senin–Jumat) terdekat dengan tanggal 2 pukul 09:00
+d092	Setiap bulan pada hari biasa (Senin–Jumat) terdekat dengan tanggal 15 pukul 09:00:00
+d093	Setiap bulan pada hari biasa (Senin–Jumat) terdekat dengan tanggal 31 pukul 09:00
+d094	Setiap tahun pada tanggal 8 Januari pukul 09:00
+d095	Setiap tahun pada tanggal 15 Februari pukul 09:00
+d096	Setiap tahun pada tanggal 22 Maret pukul 09:00
+d097	Setiap tahun pada tanggal 1 April pukul 09:00
+d098	Setiap tahun pada tanggal 8 Mei pukul 09:00
+d099	Setiap tahun pada tanggal 15 Juni pukul 09:00
+d100	Setiap tahun pada tanggal 22 Juli pukul 09:00
+d101	Setiap tahun pada tanggal 1 Agustus pukul 09:00
+d102	Setiap tahun pada tanggal 8 September pukul 09:00
+d103	Setiap tahun pada tanggal 15 Oktober pukul 09:00
+d104	Setiap tahun pada tanggal 22 November pukul 09:00
+d105	Setiap tahun pada tanggal 1 Desember pukul 09:00
+d106	Setiap tahun pada hari terakhir bulan Januari pukul 09:00
+d107	Setiap tahun pada hari biasa terakhir (Senin–Jumat) bulan Februari pukul 09:00
+d108	Setiap tahun pada 2 hari sebelum hari terakhir bulan Maret pukul 09:00
+d109	Setiap tahun pada hari biasa (Senin–Jumat) terdekat dengan tanggal 15 bulan April pukul 09:00
+d110	Setiap tahun pada 1 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) bulan Mei pukul 09:00
+d111	Setiap tahun pada hari biasa (Senin–Jumat) terdekat dengan tanggal yang jatuh 1 hari sebelum hari terakhir bulan Juni pukul 09:00:00
+d112	Setiap tahun pada 3 hari sebelum hari terakhir bulan Juli pukul 09:00
+d113	Setiap tahun pada hari biasa (Senin–Jumat) terdekat dengan tanggal 1 bulan Agustus pukul 09:00
+d114	Setiap tahun pada 5 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) bulan September pukul 09:00
+d115	Setiap tahun pada hari biasa (Senin–Jumat) terdekat dengan hari terakhir bulan Oktober pukul 09:00
+d116	Setiap tahun pada 1 hari sebelum hari terakhir bulan November pukul 09:00
+d117	Setiap tahun pada 2 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) bulan Desember pukul 09:00
+d118	Setiap tahun pada tanggal 1 Januari pukul 09:00
+d119	Setiap tahun pada tanggal 25 Desember pukul 07:30:00
+d120	Pukul 09:00 setiap hari di bulan Februari
+d121	Pukul 09:00 setiap hari di bulan Februari, September
+d122	Pukul 09:00 setiap hari di tahun 2027
+d123	Pukul 09:00 setiap hari di bulan Maret, April, Mei tahun 2027, 2028
+d124	Pukul 09:00:00 setiap hari di bulan Juni tahun 2030
+d125	Pukul 09:00 di tahun 2027 pada tanggal 15 setiap bulan
+d126	Pukul 09:00 di tahun 2027 pada setiap hari Senin
+d127	Pukul 09:00 di tahun 2027 pada hari terakhir setiap bulan
+d128	Pukul 09:00 di bulan Februari, Maret pada tanggal 15
+d129	Pukul 09:00 di bulan Februari, Maret pada hari terakhir
+d130	Pukul 09:00 di bulan Februari, Maret pada hari biasa (Senin–Jumat) terdekat dengan tanggal 15
+d131	Pukul 09:00 pada tanggal 1, tanggal 2 dan tanggal 3 setiap bulan
+d132	Pukul 09:00 pada tanggal 1 dan tanggal 15 setiap bulan
+d133	Pukul 09:00 di bulan Januari pada setiap hari Senin
+d134	Pukul 09:00 di bulan Maret pada setiap hari Selasa
+d135	Pukul 09:00 di bulan April pada setiap hari Rabu
+d136	Pukul 09:00 di bulan Mei pada setiap hari Kamis
+d137	Pukul 09:00 di bulan Juli pada setiap hari Jumat
+d138	Pukul 09:00 di bulan Agustus pada setiap hari Sabtu
+d139	Pukul 09:00 di bulan Oktober pada setiap hari Minggu
+d140	Pukul 09:00 pada tanggal 15 setiap bulan, tetapi hanya jika jatuh pada hari Senin
+d141	Pukul 09:00 pada tanggal 15 setiap bulan, dan juga pada setiap hari Senin
+d142	Pukul 09:00 pada tanggal 1 dan tanggal 15 setiap bulan, tetapi hanya jika jatuh pada hari Senin, hari Selasa, hari Rabu, hari Kamis atau hari Jumat
+d143	Pukul 09:00 pada tanggal 1 dan tanggal 15 setiap bulan, dan juga pada setiap hari Senin, setiap hari Selasa, setiap hari Rabu, setiap hari Kamis dan setiap hari Jumat
+d144	Pukul 09:00 di tahun 2026 pada tanggal 13 setiap bulan, tetapi hanya jika jatuh pada hari Jumat
+d145	Pukul 09:00:00 pada tanggal 13 setiap bulan, dan juga pada setiap hari Kamis
+d146	Pukul 09:00 pada hari Senin pertama setiap bulan
+d147	Pukul 09:00 pada hari Selasa pertama setiap bulan
+d148	Pukul 09:00 pada hari Rabu pertama setiap bulan
+d149	Pukul 09:00:00 pada hari Kamis pertama setiap bulan
+d150	Pukul 09:00 pada hari Jumat pertama setiap bulan
+d151	Pukul 09:00 pada hari Sabtu pertama setiap bulan
+d152	Pukul 09:00 pada hari Minggu pertama setiap bulan
+d153	Pukul 09:00 pada hari Senin kedua setiap bulan
+d154	Pukul 09:00 pada hari Selasa kedua setiap bulan
+d155	Pukul 09:00:00 pada hari Rabu kedua setiap bulan
+d156	Pukul 09:00 pada hari Kamis kedua setiap bulan
+d157	Pukul 09:00 pada hari Jumat kedua setiap bulan
+d158	Pukul 09:00 pada hari Sabtu kedua setiap bulan
+d159	Pukul 09:00 pada hari Minggu kedua setiap bulan
+d160	Pukul 09:00 pada hari Senin ketiga setiap bulan
+d161	Pukul 09:00:00 pada hari Selasa ketiga setiap bulan
+d162	Pukul 09:00 pada hari Rabu ketiga setiap bulan
+d163	Pukul 09:00 pada hari Kamis ketiga setiap bulan
+d164	Pukul 09:00 pada hari Jumat ketiga setiap bulan
+d165	Pukul 09:00 pada hari Sabtu ketiga setiap bulan
+d166	Pukul 09:00:00 pada hari Minggu ketiga setiap bulan
+d167	Pukul 09:00:00 pada hari Senin keempat setiap bulan
+d168	Pukul 09:00 pada hari Selasa keempat setiap bulan
+d169	Pukul 09:00 pada hari Rabu keempat setiap bulan
+d170	Pukul 09:00 pada hari Kamis keempat setiap bulan
+d171	Pukul 09:00 pada hari Jumat keempat setiap bulan
+d172	Pukul 09:00:00 pada hari Sabtu keempat setiap bulan
+d173	Pukul 09:00 pada hari Minggu keempat setiap bulan
+d174	Pukul 09:00 pada hari Senin kelima setiap bulan
+d175	Pukul 09:00 pada hari Selasa kelima setiap bulan
+d176	Pukul 09:00 pada hari Rabu kelima setiap bulan
+d177	Pukul 09:00 pada hari Kamis kelima setiap bulan
+d178	Pukul 09:00:00 pada hari Jumat kelima setiap bulan
+d179	Pukul 09:00 pada hari Sabtu kelima setiap bulan
+d180	Pukul 09:00 pada hari Minggu kelima setiap bulan
+d181	Pukul 09:00 pada hari Senin terakhir setiap bulan
+d182	Pukul 09:00 pada hari Selasa terakhir setiap bulan
+d183	Pukul 09:00 pada hari Rabu terakhir setiap bulan
+d184	Pukul 09:00 pada hari Kamis terakhir setiap bulan
+d185	Pukul 09:00 pada hari Jumat terakhir setiap bulan
+d186	Pukul 09:00 pada hari Sabtu terakhir setiap bulan
+d187	Pukul 09:00 pada hari Minggu terakhir setiap bulan
+d188	Pukul 09:00 di bulan Februari pada setiap hari Senin dan setiap hari Sabtu
+d189	Pukul 09:00 pada setiap hari Sabtu dan hari Senin terakhir setiap bulan
+d190	Pukul 09:00 pada setiap hari Selasa, hari Senin kedua setiap bulan dan hari Jumat terakhir setiap bulan
+d191	Pukul 09:00 di bulan Februari pada tanggal 15, tetapi hanya jika jatuh pada hari Senin atau hari Sabtu
+d192	Pukul 09:00 di bulan Februari pada tanggal 15, dan juga pada setiap hari Senin dan setiap hari Sabtu
+d193	Pukul 09:00 di bulan Februari pada tanggal 15 dan tanggal 16, tetapi hanya jika jatuh pada hari Senin atau hari Sabtu
+d194	Pukul 09:00 di bulan Februari pada tanggal 15 dan tanggal 16, dan juga pada setiap hari Senin dan setiap hari Sabtu
+d195	Pukul 8, 10 (menit 10, 40; detik 0) di bulan April pada tanggal 5 dan 2 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat), tetapi hanya jika jatuh pada hari Sabtu atau hari Senin kelima bulan itu
+d196	Pukul 09:00:00 pada hari biasa (Senin–Jumat) terdekat dengan tanggal 7, hari biasa terakhir (Senin–Jumat) dan 3 hari sebelum hari terakhir setiap bulan
+d197	Pukul 09:00:00 di bulan Februari, September tahun 2027 pada hari biasa (Senin–Jumat) terdekat dengan tanggal 7, hari biasa terakhir (Senin–Jumat) dan 3 hari sebelum hari terakhir, tetapi hanya jika jatuh pada hari Selasa, hari Rabu pertama bulan itu atau hari Jumat terakhir bulan itu
+d198	Pukul 09:00 pada tanggal 15 dan hari terakhir setiap bulan
+d199	Pukul 09:00 pada 1 hari sebelum hari terakhir, 1 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) dan hari biasa (Senin–Jumat) terdekat dengan tanggal yang jatuh 1 hari sebelum hari terakhir setiap bulan
+d200	Pukul 09:00 pada 2 hari sebelum hari terakhir, 3 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat) dan hari biasa (Senin–Jumat) terdekat dengan tanggal yang jatuh 2 hari sebelum hari terakhir setiap bulan
+d201	Pukul 09:00 pada setiap hari Sabtu
+d202	Pukul 09:00 pada hari Senin ketiga setiap bulan dan hari Jumat terakhir setiap bulan
+d203	Pukul 09:00 pada tanggal 1 dan hari terakhir setiap bulan, dan juga pada hari Senin pertama setiap bulan dan hari Jumat terakhir setiap bulan
+d204	Pukul 09:00 pada tanggal 1 dan hari terakhir setiap bulan, tetapi hanya jika jatuh pada hari Senin pertama bulan itu atau hari Jumat terakhir bulan itu
+d205	Pukul 09:00 pada tanggal 15 dan hari biasa (Senin–Jumat) terdekat dengan tanggal 2 setiap bulan, tetapi hanya jika jatuh pada hari Rabu
+d206	Pukul 09:00 dan 09:30 setiap hari
+d207	Pukul 09:00, 09:20 dan 09:40 setiap hari
+d208	Pukul 06:12, 06:47, 19:12 dan 19:47 setiap hari
+d209	Pukul 09:00, 09:10, 09:20, 09:30 dan 09:40 setiap hari
+d210	Pukul 09:00, 09:30, 10:00, 10:30, 11:00 dan 11:30 setiap hari
+d211	Pukul 09:00:00 dan 09:00:30 setiap hari
+d212	Pukul 09:00:00 dan 09:30:00 setiap hari
+d213	Pukul 09:00 dan 09:30 pada setiap hari Senin, setiap hari Selasa, setiap hari Rabu, setiap hari Kamis dan setiap hari Jumat
+d214	Pukul 09:00 dan 09:30 pada tanggal 1 setiap bulan
+d215	Pukul 8, 9, 10 (menit 0, 20, 40) setiap hari
+d216	Pukul 8, 9, 10 (menit 0, 20, 40; detik 0) setiap hari
+d217	Pukul 09:00:00, 09:00:15, 09:00:30 dan 09:00:45 setiap hari
+d218	Pukul berapa saja (menit 0, 30) pada setiap hari Senin
+d219	Pukul berapa saja (menit 15) pada setiap hari Senin
+d220	Pukul berapa saja (menit 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55; detik 30) setiap hari
+d221	Pukul berapa saja (menit 0) pada tanggal 1 setiap bulan
+d222	Pukul 9 (menit 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10) setiap hari
+d223	Setiap hari pukul 09:00:00
+d224	Salah satu dari: Setiap minggu pada hari Senin, Selasa, Rabu, Kamis, Jumat pukul 09:00; Setiap minggu pada hari Minggu, Sabtu pukul 11:00
+d225	Salah satu dari: Setiap hari pukul 09:00; Setiap hari pukul 00:00
+d226	Salah satu dari: Setiap bulan pada tanggal 1 pukul 09:00; Setiap bulan pada tanggal 15 pukul 09:00; Setiap bulan pada hari terakhir pukul 18:00
+d227	Salah satu dari: Pukul 09:00:00 pada hari Senin pertama setiap bulan; Pukul 09:00:00 pada hari Jumat terakhir setiap bulan
+d228	Setiap hari pukul 09:00. Kecuali: Setiap bulan pada tanggal 1 pukul 09:00
+d229	Setiap hari pukul 09:00. Kecuali: Salah satu dari: Setiap bulan pada tanggal 1 pukul 09:00; Setiap bulan pada tanggal 15 pukul 09:00
+d230	Salah satu dari: Setiap minggu pada hari Senin, Selasa, Rabu, Kamis, Jumat pukul 09:00; Setiap minggu pada hari Minggu, Sabtu pukul 11:00. Kecuali: Setiap tahun pada tanggal 25 Desember pukul 09:00
+d231	Salah satu dari: Setiap 15 menit; Setiap minggu pada hari Minggu pukul 00:00. Kecuali: Pukul 0, 1, 2, 3, 4, 5, 6 (menit 0, 15, 30, 45) setiap hari
+d232	Setiap minggu pada hari Senin, Selasa, Rabu, Kamis, Jumat pukul 09:00. Kecuali: Pukul 09:00 setiap hari di bulan Desember tahun 2026
+d233	Pukul 09:00 pada tanggal 15 setiap bulan, dan juga pada setiap hari ke-8 dalam minggu
+d234	Pukul 8, 9, 10 (menit 0, 20, 40) pada tanggal 15 setiap bulan, dan juga pada setiap hari Senin
+d235	Pukul 09:00 di tahun 2027, 2028 pada tanggal 15 setiap bulan
+d236	Pukul 09:00 setiap hari di tahun 2027, 2028
+d237	Pukul 09:00 di tahun 2027, 2028 pada setiap hari Senin dan setiap hari Jumat
+d238	Pukul 09:00 di bulan Februari tahun 2027, 2028 pada hari terakhir

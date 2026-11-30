@@ -1,4 +1,4 @@
-unit maxCron.Plan;
+﻿unit maxCron.Plan;
 {$I maxCron.inc}
 
 interface
@@ -8,9 +8,27 @@ uses
   SysUtils
   {$ELSE}
   System.SysUtils
-  {$ENDIF};
+  {$ENDIF},
+  maxCron.Plan.Language;
 
 const
+  clEnglish = maxCron.Plan.Language.clEnglish;
+  clGerman = maxCron.Plan.Language.clGerman;
+  clFrench = maxCron.Plan.Language.clFrench;
+  clSpanish = maxCron.Plan.Language.clSpanish;
+  clRussian = maxCron.Plan.Language.clRussian;
+  clTurkish = maxCron.Plan.Language.clTurkish;
+  clItalian = maxCron.Plan.Language.clItalian;
+  clJapanese = maxCron.Plan.Language.clJapanese;
+  clKorean = maxCron.Plan.Language.clKorean;
+  clChineseSimplified = maxCron.Plan.Language.clChineseSimplified;
+  clChineseTraditional = maxCron.Plan.Language.clChineseTraditional;
+  clPortugueseBrazil = maxCron.Plan.Language.clPortugueseBrazil;
+  clSpanishLatinAmerica = maxCron.Plan.Language.clSpanishLatinAmerica;
+  clPolish = maxCron.Plan.Language.clPolish;
+  clIndonesian = maxCron.Plan.Language.clIndonesian;
+  clDutch = maxCron.Plan.Language.clDutch;
+
   cCronPlanUnionLimitConflict = 'Cron plan segments have different execution limits';
   cCronPlanUnionReboot = '@reboot cannot be combined with other cron plans';
   cCronExceptPlanLimit = 'ExceptPlan cannot have an execution limit';
@@ -29,6 +47,8 @@ const
 type
   /// Microseconds since 1899-12-30 00:00 on the originating wall clock.
   TCronInstantUs = Int64;
+  /// Description language for TCronSchedulePlan.Describe (re-exported from maxCron.Plan.Language).
+  TCronLanguage = maxCron.Plan.Language.TCronLanguage;
 
   TCronIntervalPlan = record
     IntervalMs: Cardinal;
@@ -169,10 +189,12 @@ type
       out aDay: Word): Boolean;
     function DaysInField(const aYear, aMonth: Word): TMonthDays;
     function PushSpecialDay(var aDate: TDateTime): Boolean;
-    function DescribeDomItem(const aItem: TDomItem; const aInList: Boolean): string;
+    function DescribeDomItem(const aItem: TDomItem; const aInList: Boolean;
+      const aTable: TCronLanguageTable): string;
+    function DescribeFirstDomItem(const aTable: TCronLanguageTable): string;
     function HasModifierList: Boolean;
     function TryDescribeCadence(out aStart, aStep: Word): Boolean;
-    function DescribeDays(const aAsCondition: Boolean): string;
+    function DescribeDays(const aAsCondition: Boolean; const aTable: TCronLanguageTable): string;
 
     function PushYear(var NextDate: TDateTime): boolean;
     function PushMonth(var NextDate: TDateTime): boolean;
@@ -260,9 +282,10 @@ type
     procedure ParseSingle(const aPlan: string);
     function ParseSegment(const aSegment: string): TCronSchedulePlan;
     class procedure FreeSegments(var aSegments: TSegments); static;
-    function DescribeSingle: string;
+    function DescribeSingle(const aTable: TCronLanguageTable): string;
     class function DescribeSegments(const aFirst: TCronSchedulePlan; const aRest: TSegments;
-      const aStartIndex: Integer = 0): string; static;
+      const aTable: TCronLanguageTable; const aStartIndex: Integer = 0): string; static;
+    function DescribeWithTable(const aTable: TCronLanguageTable): string;
     function RefreshSearchMask: Boolean;
     function StartExclusionQuery: Boolean;
     procedure RefreshCoverage;
@@ -276,8 +299,9 @@ type
     function SingleFindPreviousScheduleDate(const aBaseDate: TDateTime;
       out aPreviousDateTime: TDateTime): Boolean;
     function UsesDayOr: Boolean;
-    function DescribeTimeText(const aPreserveFieldList: Boolean): string;
-    function DescribeComposed(const aPreserveFieldList: Boolean): string;
+    function DescribeTimeText(const aPreserveFieldList: Boolean; const aTable: TCronLanguageTable;
+      out aIsFieldForm: Boolean): string;
+    function DescribeComposed(const aPreserveFieldList: Boolean; const aTable: TCronLanguageTable): string;
     function PushDomDow(var NextDate: TDateTime): boolean;
     procedure ApplyDialectToParts;
     function HasPossibleDayOfMonth: Boolean;
@@ -315,7 +339,14 @@ type
     function CountBetween(const aStart, aEnd: TDateTime;
       const aLimit: Integer = cCronQueryDefaultLimit): Integer;
     function HasOccurrenceBetween(const aStart, aEnd: TDateTime): Boolean;
-    function Describe: string;
+    /// English description; equals Describe(clEnglish).
+    function Describe: string; overload;
+    function Describe(const aLanguage: TCronLanguage): string; overload;
+    /// Language tag such as 'de', 'pt-BR' or 'zh_TW'; an unknown or empty tag gives English.
+    function Describe(const aLanguageTag: string): string; overload;
+    {$IFDEF MAXCRON_TESTS}
+    function DescribeWithTableForTests(const aTable: TCronLanguageTable): string;
+    {$ENDIF}
 
     property Second: TCronPart read FSecond write SetSecond;
     property Minute: TCronPart read FMinute write SetMinute;
@@ -363,6 +394,11 @@ function TryParseCronIntervalPlan(const aPlan: string; out aResult: TCronInterva
 function FormatCronIntervalPlan(const aPlan: TCronIntervalPlan): string;
 function DescribeCronIntervalPlan(const aPlan: TCronIntervalPlan): string;
 
+/// Canonical tag of a description language (re-exported from maxCron.Plan.Language).
+function CronLanguageTag(const aLanguage: TCronLanguage): string;
+/// Maps a language tag to a description language (re-exported from maxCron.Plan.Language).
+function TryCronLanguageFromTag(const aTag: string; out aLanguage: TCronLanguage): Boolean;
+
 implementation
 
 uses
@@ -377,36 +413,34 @@ const
   cCronMaxLastDayOffset = 30;
   cCronMaskWordBits = 64;
   cCronMaskWords = cCronSecondsPerDay div cCronMaskWordBits;
-  cDescribeAnyOf = 'Any of: %0:s';
-  cDescribeUnionSeparator = '; ';
-  cDescribeExcept = '%0:s. Except: %1:s';
-  cDescribeLastDayMinusDays = 'the last day minus %d days';
-  cDescribeLastWeekdayMinusWeekdays = 'the last weekday minus %d weekdays';
-  cDescribeNearestDay = 'the weekday nearest day %d';
-  cDescribeDay = 'day %d';
-  cDescribeLastNamedWeekday = 'the last %s';
-  cDescribeOrdinalWeekday = 'the %s %s';
-  cDescribeOrdinals: array[1..5] of string = ('first', 'second', 'third', 'fourth', 'fifth');
-  cDescribeListAnd = ' and ';
-  cDescribeListComma = ', ';
-  cDescribeWeeklyDay = 'every %s';
-  cDescribeMonthRelativeDay = '%s of each month';
-  cDescribeListOr = ' or ';
-  cDescribeConditionWeekday = 'a %s';
-  cDescribeConditionMonthRelativeDay = '%s of the month';
-  cDescribeComposedDaily = 'At %0:s every day%1:s';
-  cDescribeComposedDays = 'At %0:s%1:s on %2:s';
-  cDescribeComposedAnd = 'At %0:s%1:s on %2:s, but only when it is %3:s';
-  cDescribeComposedOr = 'At %0:s%1:s on %2:s, and also on %3:s';
-  cDescribeIn = ' in %s';
-  cDescribeClockLists: array[2..6] of string = (
-    '%0:s and %1:s', '%0:s, %1:s and %2:s', '%0:s, %1:s, %2:s and %3:s',
-    '%0:s, %1:s, %2:s, %3:s and %4:s', '%0:s, %1:s, %2:s, %3:s, %4:s and %5:s');
-  cDescribeTimeFields = 'hours %0:s, minutes %1:s, seconds %2:s';
-  cDescribeTimeFieldsWithoutSeconds = 'hours %0:s, minutes %1:s';
-  cDescribeZeroSecondSuffix = ' at second 00';
-  cDescribeAnyValue = 'any';
-  cDescribeLastDayNearestMinusDays = 'the nearest weekday to the last day minus %d days';
+  // Describe phrases live in maxCron.Plan.Language; clock lists of 2..6 times use these texts.
+  cDescribeClockLists: array[2..6] of TCronText = (
+    ctClockList2, ctClockList3, ctClockList4, ctClockList5, ctClockList6);
+
+function CronLanguageTag(const aLanguage: TCronLanguage): string;
+begin
+  Result := maxCron.Plan.Language.CronLanguageTag(aLanguage);
+end;
+
+function TryCronLanguageFromTag(const aTag: string; out aLanguage: TCronLanguage): Boolean;
+begin
+  Result := maxCron.Plan.Language.TryCronLanguageFromTag(aTag, aLanguage);
+end;
+
+function FormatCountText(const aTable: TCronLanguageTable; const aText: TCronCountText; const aCount: Word;
+  const aArg1, aArg2: string): string;
+begin
+  Result := Format(aTable.Counts[aText][CronPluralCategory(aTable.PluralRule, aCount)],
+    [CronIntToStr(aCount), aArg1, aArg2]);
+end;
+
+function FormatDayNumber(const aTable: TCronLanguageTable; const aDay: Word): string;
+begin
+  if aDay = 1 then
+    Result := Format(aTable.Texts[ctDayNumberFirst], [CronIntToStr(aDay)])
+  else
+    Result := Format(aTable.Texts[ctDayNumber], [CronIntToStr(aDay)]);
+end;
 
 function ParseCronInteger(const s: string): Integer;
 begin
@@ -2184,44 +2218,61 @@ begin
     Result := FormatTwo(aHour) + ':' + FormatTwo(aMinute);
 end;
 
-function FormatDowName(const aDow: Word): string;
+// Maps a stored day-of-week value (0 or 7 = Sunday) to the table index 1..7 (Mon..Sun).
+function TryDowTableIndex(const aDow: Word; out aIndex: Word): Boolean;
+begin
+  if aDow = 0 then
+    aIndex := 7
+  else
+    aIndex := aDow;
+  Result := (aIndex >= 1) and (aIndex <= 7);
+end;
+
+function FormatDowName(const aDow: Word; const aTable: TCronLanguageTable): string;
 var
   lIndex: Word;
 begin
-  if aDow = 0 then
-    lIndex := 7
-  else
-    lIndex := aDow;
-
-  if (lIndex >= 1) and (lIndex <= 7) then
-    Result := DayNames[lIndex]
+  if TryDowTableIndex(aDow, lIndex) then
+    Result := aTable.Weekdays[lIndex]
   else
     Result := CronIntToStr(aDow);
 end;
 
-function FormatMonthName(const aMonth: Word): string;
+function FormatMonthAlone(const aMonth: Word; const aTable: TCronLanguageTable): string;
 begin
   if (aMonth >= 1) and (aMonth <= 12) then
-    Result := MonthNames[aMonth]
+    Result := aTable.MonthsAlone[aMonth]
   else
     Result := CronIntToStr(aMonth);
 end;
 
-function JoinValues(const aValues: TWordArray; const aKind: TPartKind): string;
+function FormatMonthWithDay(const aMonth: Word; const aTable: TCronLanguageTable): string;
+begin
+  if (aMonth >= 1) and (aMonth <= 12) then
+    Result := aTable.MonthsWithDay[aMonth]
+  else
+    Result := CronIntToStr(aMonth);
+end;
+
+function JoinValues(const aValues: TWordArray; const aKind: TPartKind; const aTable: TCronLanguageTable): string;
 var
   i: Integer;
-  s: string;
+  s, lSeparator: string;
 begin
   s := '';
+  if aKind in [TPartKind.ckDayOfTheWeek, TPartKind.ckMonth] then
+    lSeparator := aTable.Texts[ctNameSeparator]
+  else
+    lSeparator := aTable.Texts[ctNumberSeparator];
   for i := 0 to Length(aValues) - 1 do
   begin
     if i > 0 then
-      s := s + ',';
+      s := s + lSeparator;
     case aKind of
       TPartKind.ckDayOfTheWeek:
-        s := s + FormatDowName(aValues[i]);
+        s := s + FormatDowName(aValues[i], aTable);
       TPartKind.ckMonth:
-        s := s + FormatMonthName(aValues[i]);
+        s := s + FormatMonthAlone(aValues[i], aTable);
     else
       s := s + CronIntToStr(aValues[i]);
     end;
@@ -2275,7 +2326,8 @@ begin
   Result := (fDayMatchMode = dmOr) and not FDayOfTheMonth.Fullrange and not FDayOfTheWeek.Fullrange;
 end;
 
-function TCronSchedulePlan.DescribeTimeText(const aPreserveFieldList: Boolean): string;
+function TCronSchedulePlan.DescribeTimeText(const aPreserveFieldList: Boolean;
+  const aTable: TCronLanguageTable; out aIsFieldForm: Boolean): string;
 var
   lHour, lMinute, lSecond: Word;
 
@@ -2302,7 +2354,7 @@ var
           lClocks[lCount] := FormatTime(h, m, s, lShowSeconds);
           Inc(lCount);
         end;
-    Result := Format(cDescribeClockLists[lCount],
+    Result := Format(aTable.Texts[cDescribeClockLists[lCount]],
       [lClocks[0], lClocks[1], lClocks[2], lClocks[3], lClocks[4], lClocks[5]]);
   end;
 
@@ -2311,12 +2363,13 @@ var
     lPartValues: TWordArray;
   begin
     if aPart.GetValues(lPartValues) then
-      Result := JoinValues(lPartValues, aPart.fPartKind)
+      Result := JoinValues(lPartValues, aPart.fPartKind, aTable)
     else
-      Result := cDescribeAnyValue;
+      Result := aTable.Texts[ctAnyValue];
   end;
 
 begin
+  aIsFieldForm := False;
   if Hour.TryGetSingleValue(lHour) and Minute.TryGetSingleValue(lMinute) and
     Second.TryGetSingleValue(lSecond) then
     Exit(FormatTime(lHour, lMinute, lSecond, (lSecond <> 0) or (fDialect = cdQuartzSecondsFirst)));
@@ -2326,85 +2379,140 @@ begin
     if Result <> '' then
       Exit;
   end;
+  aIsFieldForm := True;
   if not aPreserveFieldList and (fDialect <> cdQuartzSecondsFirst) and
     Second.TryGetSingleValue(lSecond) and (lSecond = 0) then
-    Exit(Format(cDescribeTimeFieldsWithoutSeconds, [TimeFieldValues(Hour), TimeFieldValues(Minute)]));
-  Result := Format(cDescribeTimeFields, [TimeFieldValues(Hour), TimeFieldValues(Minute), TimeFieldValues(Second)]);
+    Exit(Format(aTable.Texts[ctTimeFieldsWithoutSeconds], [TimeFieldValues(Hour), TimeFieldValues(Minute)]));
+  Result := Format(aTable.Texts[ctTimeFields],
+    [TimeFieldValues(Hour), TimeFieldValues(Minute), TimeFieldValues(Second)]);
 end;
 
-function TCronSchedulePlan.DescribeComposed(const aPreserveFieldList: Boolean): string;
+function TCronSchedulePlan.DescribeComposed(const aPreserveFieldList: Boolean;
+  const aTable: TCronLanguageTable): string;
+const
+  // Clock frames and their variants for the field form ("hours 8,10, minutes 10,40").
+  cDaily: array[Boolean] of TCronText = (ctComposedDaily, ctComposedDailyFields);
+  cDays: array[Boolean] of TCronText = (ctComposedDays, ctComposedDaysFields);
+  cAnd: array[Boolean] of TCronText = (ctComposedAnd, ctComposedAndFields);
+  cOr: array[Boolean] of TCronText = (ctComposedOr, ctComposedOrFields);
+  // Day-of-month items without and with a month scope.
+  cDomDays: array[Boolean] of TCronText = (ctMonthDays, ctMonthDaysInMonths);
+  // One month name or a list of them (the month noun can differ, as in Turkish "ayında" and "aylarında").
+  cMonthScope: array[Boolean] of TCronText = (ctMonthScopeOne, ctMonthScopeList);
 var
-  lTime, lScope: string;
+  lTime, lScope, lMonths, lYears: string;
   lValues: TWordArray;
-  lDom, lDow: Boolean;
+  lDom, lDow, lHasMonths, lHasYears, lYearList, lFields: Boolean;
 begin
-  lTime := DescribeTimeText(aPreserveFieldList);
-  lScope := '';
-  if Month.GetValues(lValues) then
-    lScope := Format(cDescribeIn, [JoinValues(lValues, ckMonth)]);
-  if Year.GetValues(lValues) then
-    lScope := lScope + Format(cDescribeIn, [JoinValues(lValues, ckYear)]);
+  lTime := DescribeTimeText(aPreserveFieldList, aTable, lFields);
+  lHasMonths := Month.GetValues(lValues);
+  if lHasMonths then
+    lMonths := Format(aTable.Texts[cMonthScope[Length(lValues) > 1]], [JoinValues(lValues, ckMonth, aTable)]);
+  lHasYears := Year.GetValues(lValues);
+  lYearList := lHasYears and (Length(lValues) > 1);
+  if lHasYears then
+    lYears := JoinValues(lValues, ckYear, aTable);
+  if lHasMonths and lHasYears then
+  begin
+    if lYearList then
+      lScope := Format(aTable.Texts[ctScopeMonthsYearList], [lMonths, lYears])
+    else
+      lScope := Format(aTable.Texts[ctScopeMonthsYears], [lMonths, lYears]);
+  end else if lHasMonths then
+    lScope := Format(aTable.Texts[ctScopeMonths], [lMonths])
+  else if lYearList then
+    lScope := Format(aTable.Texts[ctScopeYearList], [lYears])
+  else if lHasYears then
+    lScope := Format(aTable.Texts[ctScopeYears], [lYears])
+  else
+    lScope := '';
 
   lDom := not Day_of_the_Month.Fullrange;
   lDow := not Day_of_the_Week.Fullrange;
   if lDom and lDow then
   begin
     if UsesDayOr then
-      Result := Format(cDescribeComposedOr,
-        [lTime, lScope, Day_of_the_Month.DescribeDays(False), Day_of_the_Week.DescribeDays(False)])
+      Result := Format(aTable.Texts[cOr[lFields]],
+        [lTime, lScope, Format(aTable.Texts[cDomDays[lHasMonths]], [Day_of_the_Month.DescribeDays(False, aTable)]),
+        Day_of_the_Week.DescribeDays(False, aTable)])
     else
-      Result := Format(cDescribeComposedAnd,
-        [lTime, lScope, Day_of_the_Month.DescribeDays(False), Day_of_the_Week.DescribeDays(True)]);
+      Result := Format(aTable.Texts[cAnd[lFields]],
+        [lTime, lScope, Format(aTable.Texts[cDomDays[lHasMonths]], [Day_of_the_Month.DescribeDays(False, aTable)]),
+        Day_of_the_Week.DescribeDays(True, aTable)]);
   end else if lDom then
-    Result := Format(cDescribeComposedDays, [lTime, lScope, Day_of_the_Month.DescribeDays(False)])
+    Result := Format(aTable.Texts[cDays[lFields]],
+      [lTime, lScope, Format(aTable.Texts[cDomDays[lHasMonths]], [Day_of_the_Month.DescribeDays(False, aTable)])])
   else if lDow then
-    Result := Format(cDescribeComposedDays, [lTime, lScope, Day_of_the_Week.DescribeDays(False)])
+    Result := Format(aTable.Texts[cDays[lFields]], [lTime, lScope, Day_of_the_Week.DescribeDays(False, aTable)])
   else
-    Result := Format(cDescribeComposedDaily, [lTime, lScope]);
+    Result := Format(aTable.Texts[cDaily[lFields]], [lTime, lScope]);
 end;
 
 class function TCronSchedulePlan.DescribeSegments(const aFirst: TCronSchedulePlan;
-  const aRest: TSegments; const aStartIndex: Integer): string;
+  const aRest: TSegments; const aTable: TCronLanguageTable; const aStartIndex: Integer): string;
 var
   i: Integer;
 begin
-  Result := aFirst.DescribeSingle;
+  Result := aFirst.DescribeSingle(aTable);
   if aStartIndex < Length(aRest) then
   begin
     for i := aStartIndex to High(aRest) do
-      Result := Result + cDescribeUnionSeparator + aRest[i].DescribeSingle;
-    Result := Format(cDescribeAnyOf, [Result]);
+      Result := Result + aTable.Texts[ctUnionSeparator] + aRest[i].DescribeSingle(aTable);
+    Result := Format(aTable.Texts[ctAnyOf], [Result]);
+  end;
+end;
+
+function TCronSchedulePlan.DescribeWithTable(const aTable: TCronLanguageTable): string;
+var
+  lExcept: string;
+begin
+  Result := DescribeSegments(Self, fSegments, aTable);
+  if Length(fExceptSegments) > 0 then
+  begin
+    lExcept := DescribeSegments(fExceptSegments[0], fExceptSegments, aTable, 1);
+    Result := Format(aTable.Texts[ctExcept], [Result, lExcept]);
   end;
 end;
 
 function TCronSchedulePlan.Describe: string;
-var
-  lExcept: string;
 begin
-  Result := DescribeSegments(Self, fSegments);
-  if Length(fExceptSegments) > 0 then
-  begin
-    lExcept := DescribeSegments(fExceptSegments[0], fExceptSegments, 1);
-    Result := Format(cDescribeExcept, [Result, lExcept]);
-  end;
+  Result := DescribeWithTable(CronLanguageTable(clEnglish));
 end;
 
-function TCronSchedulePlan.DescribeSingle: string;
+function TCronSchedulePlan.Describe(const aLanguage: TCronLanguage): string;
+begin
+  Result := DescribeWithTable(CronLanguageTable(aLanguage));
+end;
+
+function TCronSchedulePlan.Describe(const aLanguageTag: string): string;
+var
+  lLanguage: TCronLanguage;
+begin
+  if not TryCronLanguageFromTag(aLanguageTag, lLanguage) then
+    lLanguage := clEnglish;
+  Result := DescribeWithTable(CronLanguageTable(lLanguage));
+end;
+
+{$IFDEF MAXCRON_TESTS}
+function TCronSchedulePlan.DescribeWithTableForTests(const aTable: TCronLanguageTable): string;
+begin
+  Result := DescribeWithTable(aTable);
+end;
+{$ENDIF}
+
+function TCronSchedulePlan.DescribeSingle(const aTable: TCronLanguageTable): string;
 var
   lHour: Word;
   lMinute: Word;
   lSecond: Word;
   lMonth: Word;
   lDom: Word;
-  lYear: Word;
   lHasHour: Boolean;
   lHasMinute: Boolean;
   lHasSecond: Boolean;
   lHasMonth: Boolean;
   lHasDom: Boolean;
-  lHasYear: Boolean;
   lTime: string;
-  lYearSuffix: string;
   lSecondSuffix: string;
   lValues: TWordArray;
   lStepStart: Word;
@@ -2416,25 +2524,22 @@ begin
   lHasSecond := Second.TryGetSingleValue(lSecond);
   lHasMonth := Month.TryGetSingleValue(lMonth);
   lHasDom := Day_of_the_Month.TryGetSingleValue(lDom);
-  lHasYear := Year.TryGetSingleValue(lYear);
-
-  lYearSuffix := '';
-  if lHasYear then
-    lYearSuffix := ' in ' + CronIntToStr(lYear);
+  // Every branch below that returns a fixed phrase requires Year.IsAny, so no year text is needed here;
+  // a restricted year reaches DescribeComposed, which names it in the scope.
 
   lSecondSuffix := '';
   if fDialect = cdQuartzSecondsFirst then
-    lSecondSuffix := cDescribeZeroSecondSuffix;
+    lSecondSuffix := aTable.Texts[ctZeroSecondSuffix];
 
   if Second.TryDescribeCadence(lStepStart, lStep) and
     (Minute.IsAny) and (Hour.IsAny) and (Day_of_the_Month.IsAny) and (Month.IsAny) and
     (Day_of_the_Week.IsAny) and (Year.IsAny) then
   begin
     if lStep = 1 then
-      Exit('Every second' + lYearSuffix);
+      Exit(aTable.Texts[ctEverySecond]);
     if lStepStart = 0 then
-      Exit(Format('Every %d seconds%s', [lStep, lYearSuffix]));
-    Exit(Format('Every %d seconds starting at %d%s', [lStep, lStepStart, lYearSuffix]));
+      Exit(FormatCountText(aTable, ccEverySeconds, lStep, '', ''));
+    Exit(FormatCountText(aTable, ccEverySecondsFrom, lStep, CronIntToStr(lStepStart), ''));
   end;
 
   if Minute.TryDescribeCadence(lStepStart, lStep) and
@@ -2444,10 +2549,10 @@ begin
     if lSecond = 0 then
     begin
       if lStep = 1 then
-        Exit('Every minute' + lSecondSuffix + lYearSuffix);
+        Exit(Format(aTable.Texts[ctEveryMinute], [lSecondSuffix]));
       if lStepStart = 0 then
-        Exit(Format('Every %d minutes%s', [lStep, lSecondSuffix + lYearSuffix]));
-      Exit(Format('Every %d minutes starting at minute %d%s', [lStep, lStepStart, lSecondSuffix + lYearSuffix]));
+        Exit(FormatCountText(aTable, ccEveryMinutes, lStep, lSecondSuffix, ''));
+      Exit(FormatCountText(aTable, ccEveryMinutesFrom, lStep, CronIntToStr(lStepStart), lSecondSuffix));
     end;
   end;
 
@@ -2458,10 +2563,10 @@ begin
     if (lMinute = 0) and (lSecond = 0) then
     begin
       if lStep = 1 then
-        Exit('Every hour' + lSecondSuffix + lYearSuffix);
+        Exit(Format(aTable.Texts[ctEveryHour], [lSecondSuffix]));
       if lStepStart = 0 then
-        Exit(Format('Every %d hours%s', [lStep, lSecondSuffix + lYearSuffix]));
-      Exit(Format('Every %d hours starting at hour %d%s', [lStep, lStepStart, lSecondSuffix + lYearSuffix]));
+        Exit(FormatCountText(aTable, ccEveryHours, lStep, lSecondSuffix, ''));
+      Exit(FormatCountText(aTable, ccEveryHoursFrom, lStep, CronIntToStr(lStepStart), lSecondSuffix));
     end;
   end;
 
@@ -2470,38 +2575,39 @@ begin
     lTime := FormatTime(lHour, lMinute, lSecond, (fDialect = cdQuartzSecondsFirst) or (lSecond <> 0));
 
   if (lTime <> '') and (Day_of_the_Month.IsAny) and (Month.IsAny) and (Day_of_the_Week.IsAny) and (Year.IsAny) then
-    Exit('Every day at ' + lTime + lYearSuffix);
+    Exit(Format(aTable.Texts[ctEveryDayAt], [lTime]));
 
   if Day_of_the_Month.HasModifierList or Day_of_the_Week.HasModifierList or
     Day_of_the_Week.fHasBareDow then
-    Exit(DescribeComposed(True));
+    Exit(DescribeComposed(True, aTable));
 
   if (lTime <> '') and (Day_of_the_Month.IsAny) and (Month.IsAny) and (Year.IsAny) and
     (not Day_of_the_Week.IsAny) and (not Day_of_the_Week.HasSpecialTokens) then
   begin
     if Day_of_the_Week.GetValues(lValues) then
-      Exit('Every week on ' + JoinValues(lValues, TPartKind.ckDayOfTheWeek) + ' at ' + lTime + lYearSuffix);
+      Exit(Format(aTable.Texts[ctEveryWeekOn], [JoinValues(lValues, TPartKind.ckDayOfTheWeek, aTable), lTime]));
   end;
 
   if (lTime <> '') and (Month.IsAny) and (Year.IsAny) and (Day_of_the_Week.IsAny) then
   begin
-    lDomText := Day_of_the_Month.DescribeDomSpecial;
+    lDomText := Day_of_the_Month.DescribeFirstDomItem(aTable);
     if lDomText <> '' then
-      Exit('Every month on ' + lDomText + ' at ' + lTime + lYearSuffix);
+      Exit(Format(aTable.Texts[ctEveryMonthOnPhrase], [lDomText, lTime]));
     if lHasDom then
-      Exit(Format('Every month on day %d at %s%s', [lDom, lTime, lYearSuffix]));
+      Exit(Format(aTable.Texts[ctEveryMonthOnDay], [FormatDayNumber(aTable, lDom), lTime]));
   end;
 
   if (lTime <> '') and lHasMonth and (Year.IsAny) and (Day_of_the_Week.IsAny) then
   begin
-    lDomText := Day_of_the_Month.DescribeDomSpecial;
+    lDomText := Day_of_the_Month.DescribeFirstDomItem(aTable);
     if lDomText <> '' then
-      Exit('Every year on ' + FormatMonthName(lMonth) + ' ' + lDomText + ' at ' + lTime + lYearSuffix);
+      Exit(Format(aTable.Texts[ctEveryYearOnPhrase], [FormatMonthAlone(lMonth, aTable), lDomText, lTime]));
     if lHasDom then
-      Exit(Format('Every year on %s %d at %s%s', [FormatMonthName(lMonth), lDom, lTime, lYearSuffix]));
+      Exit(Format(aTable.Texts[ctEveryYearOnDay],
+        [FormatMonthWithDay(lMonth, aTable), FormatDayNumber(aTable, lDom), lTime]));
   end;
 
-  Result := DescribeComposed(False);
+  Result := DescribeComposed(False, aTable);
 end;
 
 function TCronSchedulePlan.PushDomDow(var NextDate: TDateTime): boolean;
@@ -3594,36 +3700,40 @@ begin
   Result := True;
 end;
 
-function TCronPart.DescribeDomItem(const aItem: TDomItem; const aInList: Boolean): string;
+function TCronPart.DescribeDomItem(const aItem: TDomItem; const aInList: Boolean;
+  const aTable: TCronLanguageTable): string;
 begin
+  // The counted templates hold the singular for n = 1 ("minus 1 day").
   case aItem.fModifier of
     TCronDomModifier.cdmLastDay:
-      if aItem.fValue = 0 then Result := 'the last day'
-      else if aItem.fValue = 1 then Result := 'the last day minus 1 day'
-      else Result := Format(cDescribeLastDayMinusDays, [aItem.fValue]);
+      if aItem.fValue = 0 then Result := aTable.Texts[ctLastDay]
+      else Result := FormatCountText(aTable, ccLastDayMinus, aItem.fValue, '', '');
     TCronDomModifier.cdmLastWeekday:
-      if aItem.fValue = 0 then Result := 'the last weekday'
-      else if aItem.fValue = 1 then Result := 'the last weekday minus 1 weekday'
-      else Result := Format(cDescribeLastWeekdayMinusWeekdays, [aItem.fValue]);
+      if aItem.fValue = 0 then Result := aTable.Texts[ctLastWeekday]
+      else Result := FormatCountText(aTable, ccLastWeekdayMinus, aItem.fValue, '', '');
     TCronDomModifier.cdmLastDayNearestWeekday:
-      if aItem.fValue = 0 then Result := 'the nearest weekday to the last day'
-      else if aItem.fValue = 1 then Result := 'the nearest weekday to the last day minus 1 day'
-      else Result := Format(cDescribeLastDayNearestMinusDays, [aItem.fValue]);
+      if aItem.fValue = 0 then Result := aTable.Texts[ctNearestToLastDay]
+      else Result := FormatCountText(aTable, ccNearestToLastDayMinus, aItem.fValue, '', '');
     TCronDomModifier.cdmNearestWeekday:
       if aInList then
-        Result := Format(cDescribeNearestDay, [aItem.fValue])
+        Result := Format(aTable.Texts[ctWeekdayNearestDay], [FormatDayNumber(aTable, aItem.fValue)])
       else
-        Result := Format('the nearest weekday to %d', [aItem.fValue]);
+        Result := Format(aTable.Texts[ctNearestWeekdayTo], [FormatDayNumber(aTable, aItem.fValue)]);
   else
     Result := '';
   end;
 end;
 
-function TCronPart.DescribeDomSpecial: string;
+function TCronPart.DescribeFirstDomItem(const aTable: TCronLanguageTable): string;
 begin
   if Length(fDomItems) = 0 then
     Exit('');
-  Result := DescribeDomItem(fDomItems[0], False);
+  Result := DescribeDomItem(fDomItems[0], False, aTable);
+end;
+
+function TCronPart.DescribeDomSpecial: string;
+begin
+  Result := DescribeFirstDomItem(CronLanguageTable(clEnglish));
 end;
 
 function TCronPart.HasModifierList: Boolean;
@@ -3631,13 +3741,14 @@ begin
   Result := HasSpecial and (Pos(',', FData) > 0);
 end;
 
-function TCronPart.DescribeDays(const aAsCondition: Boolean): string;
+function TCronPart.DescribeDays(const aAsCondition: Boolean; const aTable: TCronLanguageTable): string;
 var
   lDom: TDomItem;
   lDow: TDowItem;
-  lText, lWeekdayFormat, lMonthRelativeFormat, lJoiner: string;
+  lText, lMonthRelativeFormat, lJoiner: string;
   lValues: TArray<string>;
   i, lCount: Integer;
+  lIndex: Word;
 
   procedure Add(const aText: string);
   begin
@@ -3650,34 +3761,38 @@ begin
   if IsAny then
     Exit;
 
-  lJoiner := cDescribeListAnd;
+  lJoiner := aTable.Texts[ctListAnd];
   if aAsCondition then
-    lJoiner := cDescribeListOr;
+    lJoiner := aTable.Texts[ctListOr];
   SetLength(lValues, FCount + Length(fDomItems) + Length(fDowItems));
   lCount := 0;
   if fPartKind = ckDayOfTheMonth then
   begin
     for i := 0 to FCount - 1 do
-      Add(Format(cDescribeDay, [fRange[i]]));
+      Add(Format(aTable.Texts[ctDay], [FormatDayNumber(aTable, fRange[i])]));
     for lDom in fDomItems do
-      Add(DescribeDomItem(lDom, True));
+      Add(DescribeDomItem(lDom, True, aTable));
   end else begin
     if aAsCondition then
-    begin
-      lWeekdayFormat := cDescribeConditionWeekday;
-      lMonthRelativeFormat := cDescribeConditionMonthRelativeDay;
-    end else begin
-      lWeekdayFormat := cDescribeWeeklyDay;
-      lMonthRelativeFormat := cDescribeMonthRelativeDay;
-    end;
+      lMonthRelativeFormat := aTable.Texts[ctConditionMonthRelativeDay]
+    else
+      lMonthRelativeFormat := aTable.Texts[ctMonthRelativeDay];
     for i := 0 to FCount - 1 do
-      Add(Format(lWeekdayFormat, [FormatDowName(fRange[i])]));
+      if aAsCondition then
+        Add(Format(aTable.Texts[ctConditionWeekday], [FormatDowName(fRange[i], aTable)]))
+      else if TryDowTableIndex(fRange[i], lIndex) then
+        Add(aTable.EveryWeekdays[lIndex])
+      else
+        Add(Format(aTable.Texts[ctEveryWeekdayNumber], [CronIntToStr(fRange[i])]));
     for lDow in fDowItems do
     begin
-      if lDow.fModifier = TCronDowModifier.cdwLastWeekday then
-        lText := Format(cDescribeLastNamedWeekday, [FormatDowName(lDow.fValue)])
+      // Stored weekday values are 0..7, so the table index is always valid here.
+      if not TryDowTableIndex(lDow.fValue, lIndex) then
+        lText := CronIntToStr(lDow.fValue)
+      else if lDow.fModifier = TCronDowModifier.cdwLastWeekday then
+        lText := aTable.LastWeekdays[lIndex]
       else
-        lText := Format(cDescribeOrdinalWeekday, [cDescribeOrdinals[lDow.fNth], FormatDowName(lDow.fValue)]);
+        lText := aTable.NthWeekdays[lDow.fNth, lIndex];
       Add(Format(lMonthRelativeFormat, [lText]));
     end;
   end;
@@ -3687,7 +3802,7 @@ begin
     if i = lCount - 1 then
       Result := Result + lJoiner + lValues[i]
     else
-      Result := Result + cDescribeListComma + lValues[i];
+      Result := Result + aTable.Texts[ctListComma] + lValues[i];
 end;
 
 procedure TCronPart.Parse;

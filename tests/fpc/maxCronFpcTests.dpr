@@ -11,6 +11,7 @@ uses
   TestChildMain in '../unit/TestChildMain.pas',
   TestChildProcess in '../unit/TestChildProcess.pas',
   TestCoordinationMultiProcess in '..\unit\TestCoordinationMultiProcess.pas',
+  TestCronDescribeLanguages in '..\unit\TestCronDescribeLanguages.pas',
   TestCronFuzzOracle in '..\unit\TestCronFuzzOracle.pas',
   TestCronInstant in '..\unit\TestCronInstant.pas',
   TestCronInvalidCorpus in '..\unit\TestCronInvalidCorpus.pas',

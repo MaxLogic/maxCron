@@ -1,0 +1,28 @@
+# Japanese (ja) glossary for maxCron Describe
+second: 秒 ("毎秒", "5秒ごと", "（00秒）")
+minute: 分 ("毎分", "5分ごと")
+hour: 時 / 時間 ("毎時", "2時間ごと", "毎日3時を起点に"; field "8、10時")
+day: 日 ("15日", "最終日")
+week: 週 ("毎週月曜日")
+month: 月 ("毎月", "2月", "その月の")
+year: 年 ("毎年", "2027年")
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): 平日（月〜金） ("最終平日（月〜金）", "15日に最も近い平日（月〜金）"); the range is always written because 平日 can exclude public holidays
+day of week names: 月曜日 火曜日 水曜日 木曜日 金曜日 土曜日 日曜日
+month names: 1月 ... 12月
+last: 最終 ("最終日", "最終金曜日")
+nearest weekday: "15日に最も近い平日（月〜金）"; LW-n "最終平日（月〜金）から平日だけを数えて2日前"
+every: 毎 ("毎日", "毎週", "毎月", "毎年"); cadence "5分ごと"
+at: no particle before the time; the time follows "の" ("15日の09:00")
+except: "ただし次を除く："
+any of: "次のいずれか："
+only when: "（ただし月曜日または土曜日の場合のみ）"
+also (OR mode): "、および"
+any value (time field): 毎 (gives "毎時0、30分")
+Plural: none (other only).
+Punctuation: full-width 、 ： ； （ ） and 。; no spaces; times and digits stay ASCII.
+Constructions:
+- Japanese order puts the days before the time and the month/year restriction after it: "毎月15日の09:00（2月のみ）", "毎日09:00".
+- Day-of-month items in composed descriptions are monthly ("毎月15日"); a month or year restriction follows the time in parentheses ("毎月15日の09:00（2027年2月、9月のみ）"), so it applies to every listed day.
+- Offsets restart in the containing unit: "毎分5秒を起点に15秒間隔", "毎時5分を起点に15分間隔".
+- Number lists use 、 ("8、10時").
+- In a day list the nearest weekday reads "平日（月〜金）のうち2日に最も近い日", so it stays a separate alternative after another date.

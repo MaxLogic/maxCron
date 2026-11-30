@@ -1,0 +1,29 @@
+# Turkish (tr) glossary for maxCron Describe
+second: saniye ("Her 5 saniyede bir", "00. saniyede")
+minute: dakika ("Her 5 dakikada bir")
+hour: saat ("Her 2 saatte bir"; also the clock word "saat 09:00")
+day: gün; day of month: "ayın 15. günü"
+week: hafta ("Her hafta ... günleri")
+month: ay ("Her ay", "her ayın", "Şubat ayında")
+year: yıl ("Her yıl", "2027 yılında")
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): "hafta içi günü (Pzt–Cum)"; "iş günü" is avoided (work calendar)
+day of week names: Pazartesi, Salı, Çarşamba, Perşembe, Cuma, Cumartesi, Pazar
+month names: Ocak ... Aralık; dates "15 Şubat günü"
+last: son ("ayın son günü", "son Cuma günü")
+nearest weekday: "ayın 15. gününe en yakın hafta içi günü (Pzt–Cum)"
+every: her ("Her gün", "her Pazartesi", "Her 5 dakikada bir")
+at: saat ("saat 09:00")
+except: "Hariç:"
+any of: "Şunlardan herhangi biri:"
+only when: "ancak yalnızca o gün Pazartesi veya Cumartesi ise"
+also (OR mode): "ve ayrıca"
+any value (time field): "herhangi bir değer"
+Plural: Turkish nouns stay singular after numbers, so one and other are identical.
+Constructions (no suffix is ever attached to an inserted value):
+- Times follow the word "saat" ("saat 09:00"), never "09:00'da".
+- Day numbers use the ordinal dot with a fixed noun ("ayın 15. günü", "15. gününe"), never "15'inde".
+- Month and year scopes use "ayında"/"yılında" after the name or number; weekday lists use "... günleri".
+- Composed descriptions start with "Saat <time>", followed by scope and days, so no sentence starts with a lowercase word.
+- The time-field form is labelled: "Zaman alanları (saat: 8, 10; dakika: 10, 40; saniye: 0)".
+- Scopes: "2027 yılında", "2027, 2028 yıllarında", "2027 yılının Şubat, Eylül ayında".
+- Month scopes: "şubat ayında", "şubat, mart aylarında", "2027 yılının şubat, eylül aylarında". Month names without a day number are lowercase (TDK); with a day number they stay capitalized ("15 Şubat").

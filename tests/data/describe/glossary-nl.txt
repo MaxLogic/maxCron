@@ -1,0 +1,25 @@
+# Dutch (nl) glossary for maxCron Describe
+second: seconde / seconden ("Om de 5 seconden", "op seconde 00")
+minute: minuut / minuten ("Om de 5 minuten")
+hour: uur (invariable after a number: "Om de 2 uur")
+day: dag / dagen; day of month: "op de 15e"
+week: week ("Elke week op maandag, dinsdag")
+month: maand ("Elke maand", "van elke maand", "van de maand")
+year: jaar ("Elk jaar"); year scope "in 2027"
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): "weekdag (ma–vr)"; "werkdag" is avoided (work calendar)
+day of week names: maandag ... zondag (lowercase)
+month names: januari ... december (lowercase); "op 15 februari", "in februari"
+last: laatste ("op de laatste dag", "op de laatste vrijdag")
+nearest weekday: "op de weekdag (ma–vr) die het dichtst bij de 15e ligt"
+every: elke/elk ("Elke minuut", "Elk uur", "elke maandag"); cadences "Om de 5 minuten"
+at: om ("om 09:00"); sentence start "Om 09:00"
+except: "Behalve:"
+any of: "Een van deze regels:"
+only when: "maar alleen op een maandag" / "maar alleen op de eerste maandag van de maand"
+also (OR mode): "en ook"
+any value (time field): elk
+Constructions:
+- Day items carry the preposition "op" (op de 15e, op de laatste weekdag (ma–vr)); offsets read "2 dagen vóór de laatste dag".
+- Day numbers in a list use the ordinal suffix -e ("de 15e"); calendar dates use cardinals ("15 februari").
+- The time-field form names each field: "Op de tijden (uur: elke waarde; minuut: 0, 30)".
+- Composed day-of-month items read "elke maand ..." unless a month scope names the months, so a year alone never owns a single date.

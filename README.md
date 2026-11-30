@@ -37,7 +37,7 @@ git clone --recursive https://github.com/MaxLogic/maxCron.git
 Add the repository folder to your project's unit search path, or add these units
 to the project:
 
-- `maxCron.pas`, `maxCron.Plan.pas`, `maxCron.Holidays.pas`
+- `maxCron.pas`, `maxCron.Plan.pas`, `maxCron.Plan.Language.pas`, `maxCron.Holidays.pas`
 - `maxCron.Internal.DeadlineQueue.pas`, `maxCron.Internal.Platform.pas`,
   `maxCron.Internal.Text.pas`, `maxCron.Internal.TimeZone.pas`,
   `maxCron.Internal.TZif.pas`
@@ -240,6 +240,8 @@ Additional syntax:
     that month has no match. `L-0` equals `L`; `LW-0` and `L-0W` match `LW`.
     For example, `L-2` is February 26 in 2027, `LW-2` is May 27 in 2026,
     and `L-30W` is August 3 in 2026. Large `LW-n` offsets can have no match in any month.
+    A weekday here is any Monday to Friday. Holiday calendars do not apply: a public holiday
+    on a weekday is still selected by `W` and `LW` and counts in `LW-n`.
   - DOW: `?` (no specific value), `nL` (last weekday in month), `n#k` (nth weekday, k=1..5),
     and bare `L` (Saturday every week in all dialects).
   - Day-of-month and day-of-week modifiers can appear in comma lists. A date matches the
@@ -833,6 +835,55 @@ end;
 
 A union's description starts with "Any of:" and lists each segment in text
 order. An exclusion adds ". Except:" followed by its description.
+
+#### Descriptions in other languages
+
+`Describe` without arguments always returns English. Pass a `TCronLanguage`
+value or a language tag to describe the plan in one of 16 languages:
+
+| Tag | Language | Tag | Language |
+| --- | --- | --- | --- |
+| `en` | English | `ko` | Korean |
+| `de` | German | `zh-Hans` | Chinese (Simplified) |
+| `fr` | French | `zh-Hant` | Chinese (Traditional) |
+| `es` | Spanish (Spain) | `pt-BR` | Portuguese (Brazil) |
+| `ru` | Russian | `es-419` | Spanish (Latin America) |
+| `tr` | Turkish | `pl` | Polish |
+| `it` | Italian | `id` | Indonesian |
+| `ja` | Japanese | `nl` | Dutch |
+
+```delphi
+Plan.Parse('*/5 * * * *');
+Plan.Describe(clGerman);  // "Alle 5 Minuten"
+Plan.Describe('pl');      // "Co 5 minut"
+Plan.Describe('es-MX');   // "Cada 5 minutos" (Latin American Spanish)
+Plan.Describe('xx');      // "Every 5 minutes": unknown tags fall back to English
+```
+
+`TCronLanguage`, its `cl...` values, `CronLanguageTag` and
+`TryCronLanguageFromTag` are declared in `maxCron.Plan.Language` and re-exported
+by `maxCron.Plan`. Tags match without regard to ASCII case, and `_` counts as
+`-`. A region or script selects the base language (`de-AT` gives `de`).
+Exceptions: `zh` gives `zh-Hant` with a `Hant`, `TW`, `HK` or `MO` subtag and
+`zh-Hans` otherwise; every `pt` tag gives `pt-BR`; `es` gives `es-419` for region
+`419`, a Latin American region or `US`, and `es` otherwise. Script and region
+subtags count only before the first extension or private-use subtag, so
+`es-x-MX` gives `es`. Use `TryCronLanguageFromTag` to detect an unsupported tag
+instead of the English fallback. A `TCronLanguage` value outside the declared
+range (for example from an unchecked cast) gives English in `Describe`,
+`CronLanguageTag` and `CronLanguageTable`. `CronLanguageTable` returns a copy of
+a phrase table; changing the copy does not change any description.
+
+Times keep the `HH:MM[:SS]` form and digits stay ASCII in every language.
+Counted words use each language's plural rules (for example Polish "Co 2
+minuty", "Co 5 minut" and Russian "Раз в 21 минуту"). The `W` and `LW` day
+modifiers are described as a weekday with the range written out, for example
+German "am letzten Wochentag (Mo–Fr)". In every language this weekday means any
+Monday to Friday: holiday calendars do not apply, so a public holiday on a
+weekday still qualifies and counts in `LW-n` offsets. Descriptions do not
+depend on the process locale, so concurrent calls on different plan instances
+are safe. Interval plans (`DescribeCronIntervalPlan`) and
+`TCronPart.DescribeDomSpecial` stay English.
 
 ## Scheduler lifecycle
 

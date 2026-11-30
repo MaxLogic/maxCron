@@ -1,0 +1,26 @@
+# Chinese, Simplified (zh-Hans) glossary for maxCron Describe
+second: 秒 ("每秒", "每5秒", "（第00秒）")
+minute: 分钟 ("每分钟", "每5分钟"; field "分")
+hour: 小时 ("每小时", "每2小时"; clock "3时起", field "8、10时")
+day: 天 / 日 ("每天", "15日", "最后一天前2天")
+week: 周 ("每周星期一、星期二", "每周一")
+month: 月 ("每月", "2月", "当月")
+year: 年 ("每年", "2027年")
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): 平日（周一至周五）; 工作日 is avoided because it follows the holiday calendar
+day of week names: 星期一 ... 星期日; in the "every" form 每周一 ... 每周日
+month names: 1月 ... 12月
+last: 最后 ("最后一天", "最后一个星期五")
+nearest weekday: "最接近15日的平日（周一至周五）"
+every: 每 ("每天", "每周一", "每5分钟")
+at: the time follows "的" ("15日的09:00"); no preposition
+except: "但不包括："
+any of: "以下任一："
+only when: "（仅当是星期一或星期六时）"
+also (OR mode): "以及"
+any value (time field): 每 (gives "每时0、30分")
+Plural: none (other only).
+Punctuation: full-width 、 ： ； （ ） and 。; no spaces; times and digits stay ASCII; number lists use 、 ("8、10时").
+Variant: Simplified characters and mainland wording (分钟, 小时, 当月). zh-Hant uses Traditional characters (分鐘, 小時, 當月, 個, 從, 僅).
+Constructions:
+- Chinese order puts the days before the time and the month/year restriction after it: "每月15日的09:00（仅限2月）", "每天09:00".
+- Day-of-month items in composed descriptions are monthly ("每月15日"); a month or year restriction follows the time in parentheses ("每月15日的09:00（仅限2027年2月、9月）"), so it applies to every listed day.

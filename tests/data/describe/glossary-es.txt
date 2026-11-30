@@ -1,0 +1,27 @@
+# Spanish (Spain) (es) glossary for maxCron Describe
+second: segundo / segundos ("Cada 5 segundos", "en el segundo 00")
+minute: minuto / minutos
+hour: hora / horas
+day: día / días; day of month: "el día 15"
+week: semana ("Cada semana")
+month: mes ("Cada mes", "de cada mes", "del mes")
+year: año ("Cada año"); year scope "en 2027"
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): "día entre semana (lun.–vie.)"; "día laborable" is avoided (work calendar)
+day of week names: lunes ... domingo (lowercase, all masculine)
+month names: enero ... diciembre (lowercase); "el 15 de febrero", "en febrero"
+last: último ("el último día", "el último viernes")
+nearest weekday: "el día entre semana (lun.–vie.) más cercano al día 15", "a la fecha que cae 2 días antes del último día" (L-2W)
+every: cada ("Cada minuto", "cada lunes"); "Todos los días"
+at: a las ("a las 09:00"); sentence start "A las 09:00"
+except: "Excepto:"
+any of: "Cualquiera de estas reglas:"
+only when: "pero solo si es un lunes"
+also (OR mode): "y también"
+any value (time field): cualquiera
+Variant: es (Spain) uses "día entre semana"; es-419 uses "día de semana". Everything else is shared.
+Notes:
+- "a las 01:00" is kept for every time (digits are never spelled out), although "a la una" would be used in speech.
+- Ordinals before a masculine weekday use the short forms "primer" and "tercer".
+- The time-field form names each field: "En los horarios (horas: 8, 10; minutos: 10, 40)".
+- Scopes: "en 2027", "en 2027, 2028", "en febrero, septiembre de 2027".
+- Composed day-of-month items read "cada mes ..." unless a month scope names the months, so a year alone never owns a single date.

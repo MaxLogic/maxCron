@@ -10,7 +10,8 @@ uses
   maxCron.Internal.Text in '..\..\maxCron.Internal.Text.pas',
   maxCron.Internal.TimeZone in '..\..\maxCron.Internal.TimeZone.pas',
   maxCron.Internal.TZif in '..\..\maxCron.Internal.TZif.pas',
-  maxCron.Plan in '..\..\maxCron.Plan.pas';
+  maxCron.Plan in '..\..\maxCron.Plan.pas',
+  maxCron.Plan.Language in '..\..\maxCron.Plan.Language.pas';
 
 begin
   WriteLn('maxCron FPC compile check');

@@ -207,6 +207,7 @@
         <DCCReference Include="..\maxCron.Coordination.FileLock.pas"/>
         <DCCReference Include="..\maxCron.Holidays.pas"/>
         <DCCReference Include="..\maxCron.Plan.pas"/>
+        <DCCReference Include="..\maxCron.Plan.Language.pas"/>
         <DCCReference Include="unit\TestCronTextParity.pas"/>
         <DCCReference Include="unit\TestLocalZoneOs.pas"/>
         <DCCReference Include="unit\TestLocalOverlap.pas"/>
@@ -221,6 +222,7 @@
         <DCCReference Include="unit\TestLocalZoneTzif.pas"/>
         <DCCReference Include="unit\TestPublicApiCompat.pas"/>
         <DCCReference Include="unit\TestRestartCatchUp.pas"/>
+        <DCCReference Include="unit\TestCronDescribeLanguages.pas"/>
         <DCCReference Include="unit\TestCronQuery.pas"/>
         <DCCReference Include="unit\TestMisfireOnTime.pas"/>
         <DCCReference Include="unit\TestCronInstant.pas"/>

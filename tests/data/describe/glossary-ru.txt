@@ -1,0 +1,30 @@
+# Russian (ru) glossary for maxCron Describe
+second: секунда (каждую 21 секунду / каждые 22 секунды / каждые 25 секунд; "на 00-й секунде")
+minute: минута (каждую 21 минуту / каждые 2 минуты / каждые 5 минут)
+hour: час (каждый 21 час / каждые 2 часа / каждые 5 часов)
+day: день; day of month: "15-го числа"; offsets "за 2 дня до последнего дня"
+week: неделя ("Каждую неделю")
+month: месяц ("Каждый месяц", "каждого месяца", "месяца")
+year: год ("Каждый год"); year scope "в 2027 г.", several years "в 2027, 2028 гг."
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): "будний день (пн–пт)"; "рабочий день" is avoided (work calendar)
+day of week names: accusative after в/во: в понедельник, во вторник, в среду, в четверг, в пятницу, в субботу, в воскресенье
+month names: genitive next to a day number (15-го февраля); prepositional after "в" (в феврале)
+last: последний / последнюю / последнее (gender of the weekday), "в последний день"
+nearest weekday: "в ближайший к 15-му числу будний день (пн–пт)"
+every: каждый / каждую / каждое (by gender), каждые (plural count forms)
+at: в ("в 09:00"); sentence start "В 09:00"
+except: "Кроме:"
+any of: "Любое из правил:"
+only when: "но только в понедельник или в субботу" / "но только в первый понедельник месяца"
+also (OR mode): "а также"
+any value (time field): любые
+Plural rule: one (n mod 10 = 1, n mod 100 <> 11), few (2-4 except 12-14), many (everything else).
+Constructions:
+- Day items carry their own preposition (в последний день, во второй вторник, в среду), so lists stay grammatical, including "во" before "вт".
+- Gendered phrases (every/nth/last weekday) are written out in full per weekday.
+- Ordinal suffixes are attached to the ASCII digits by the template ("15-го числа", "к 15-му числу", "с 5-й секунды").
+- Nearest-weekday phrases put the participle before the noun ("в ближайший к 15-му числу будний день (пн–пт)") so no commas are needed inside lists.
+- Counts in the "one" category say "Раз в 21 час" ("once per 21 hours"); "Каждый 21 час" could read as a numbered hour.
+- The time-field form names each field: "По расписанию (часы: 8, 10; минуты: 10, 40)".
+- Months of a year: "в феврале, сентябре 2027 г."
+- Composed day-of-month items read "каждый месяц ..." unless a month scope names the months, so a year alone never owns a single date.

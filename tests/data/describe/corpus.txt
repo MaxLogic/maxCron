@@ -1,0 +1,241 @@
+# maxCron Describe language corpus. Columns: id, dialect, daymatch, plan, exceptplan[, override].
+# UTF-8 without BOM, LF, TAB-separated. Lines starting with # are comments.
+# The optional override "dow=hour:<data>" assigns a parsed hour part as the day-of-week part.
+d001	maxcron	and	* * * * * * *	
+d002	quartz	and	* * * * * ?	
+d003	quartz	and	*/2 * * * * ?	
+d004	maxcron	and	* * * * * * */3	
+d005	maxcron	and	* * * * * * */5	
+d006	maxcron	and	* * * * * * */11	
+d007	quartz	and	*/12 * * * * ?	
+d008	maxcron	and	* * * * * * */21	
+d009	quartz	and	*/22 * * * * ?	
+d010	maxcron	and	* * * * * * */25	
+d011	maxcron	and	* * * * * * 5/15	
+d012	quartz	and	1/2 * * * * ?	
+d013	maxcron	and	* * * * * * 3/21	
+d014	quartz	and	10/25 * * * * ?	
+d015	standard	and	* * * * *	
+d016	quartz	and	0 * * * * ?	
+d017	quartz	and	0 */2 * * * ?	
+d018	standard	and	*/3 * * * *	
+d019	standard	and	*/5 * * * *	
+d020	standard	and	*/11 * * * *	
+d021	quartz	and	0 */12 * * * ?	
+d022	standard	and	*/21 * * * *	
+d023	quartz	and	0 */22 * * * ?	
+d024	standard	and	*/25 * * * *	
+d025	standard	and	5/15 * * * *	
+d026	quartz	and	0 1/2 * * * ?	
+d027	maxcron	and	3/21 * * * *	
+d028	quartz	and	0 7/22 * * * ?	
+d029	standard	and	0 * * * *	
+d030	quartz	and	0 0 * * * ?	
+d031	quartz	and	0 0 */2 * * ?	
+d032	standard	and	0 */3 * * *	
+d033	standard	and	0 */5 * * *	
+d034	standard	and	0 */11 * * *	
+d035	quartz	and	0 0 */12 * * ?	
+d036	standard	and	0 */21 * * *	
+d037	quartz	and	0 0 */22 * * ?	
+d038	standard	and	0 1/3 * * *	
+d039	quartz	and	0 0 2/5 * * ?	
+d040	maxcron	and	0 1/21 * * *	
+d041	standard	and	0 9 * * *	
+d042	maxcron	and	0 9 * * * * 30	
+d043	quartz	and	0 0 9 * * ?	
+d044	quartz	and	45 30 23 * * ?	
+d045	standard	and	30 8 * * 0	
+d046	standard	and	30 8 * * 1	
+d047	standard	and	30 8 * * 2	
+d048	standard	and	30 8 * * 3	
+d049	standard	and	30 8 * * 4	
+d050	standard	and	30 8 * * 5	
+d051	standard	and	30 8 * * 6	
+d052	standard	and	0 9 * * MON-FRI	
+d053	maxcron	and	0 9 * * SAT,SUN	
+d054	standard	and	0 9 * * FRI-MON	
+d055	quartz	and	0 15 10 ? * 2,4,6	
+d056	maxcron	and	0 9 * * 1-5 * 15	
+d057	standard	and	0 9 1 * *	
+d058	maxcron	and	0 9 2 * *	
+d059	standard	and	0 9 3 * *	
+d060	standard	and	0 9 15 * *	
+d061	standard	and	0 9 21 * *	
+d062	maxcron	and	0 9 22 * *	
+d063	standard	and	0 9 23 * *	
+d064	standard	and	0 9 31 * *	
+d065	quartz	and	0 0 12 1 * ?	
+d066	maxcron	and	0 6 15 * * * 30	
+d067	standard	and	0 9 L * *	
+d068	quartz	and	0 0 9 L * ?	
+d069	standard	and	0 9 L-1 * *	
+d070	maxcron	and	0 9 L-2 * *	
+d071	standard	and	0 9 L-3 * *	
+d072	standard	and	0 9 L-5 * *	
+d073	standard	and	0 9 L-11 * *	
+d074	standard	and	0 9 L-21 * *	
+d075	maxcron	and	0 9 L-22 * *	
+d076	maxcron	and	0 9 L-30 * *	
+d077	standard	and	0 9 LW * *	
+d078	maxcron	and	0 9 LW-1 * *	
+d079	standard	and	0 9 LW-2 * *	
+d080	maxcron	and	0 9 LW-3 * *	
+d081	maxcron	and	0 9 LW-5 * *	
+d082	maxcron	and	0 9 LW-11 * *	
+d083	maxcron	and	0 9 LW-21 * *	
+d084	standard	and	0 9 LW-22 * *	
+d085	standard	and	0 9 LW-30 * *	
+d086	standard	and	0 9 L-0W * *	
+d087	standard	and	0 9 L-1W * *	
+d088	standard	and	0 9 L-2W * *	
+d089	standard	and	0 9 L-5W * *	
+d090	standard	and	0 9 1W * *	
+d091	standard	and	0 9 2W * *	
+d092	quartz	and	0 0 9 15W * ?	
+d093	standard	and	0 9 31W * *	
+d094	standard	and	0 9 8 1 *	
+d095	standard	and	0 9 15 2 *	
+d096	maxcron	and	0 9 22 3 *	
+d097	standard	and	0 9 1 4 *	
+d098	standard	and	0 9 8 5 *	
+d099	maxcron	and	0 9 15 6 *	
+d100	standard	and	0 9 22 7 *	
+d101	standard	and	0 9 1 8 *	
+d102	maxcron	and	0 9 8 9 *	
+d103	standard	and	0 9 15 10 *	
+d104	standard	and	0 9 22 11 *	
+d105	maxcron	and	0 9 1 12 *	
+d106	standard	and	0 9 L 1 *	
+d107	standard	and	0 9 LW 2 *	
+d108	standard	and	0 9 L-2 3 *	
+d109	standard	and	0 9 15W 4 *	
+d110	standard	and	0 9 LW-1 5 *	
+d111	quartz	and	0 0 9 L-1W 6 ?	
+d112	standard	and	0 9 L-3 7 *	
+d113	standard	and	0 9 1W 8 *	
+d114	standard	and	0 9 LW-5 9 *	
+d115	standard	and	0 9 L-0W 10 *	
+d116	standard	and	0 9 L-1 11 *	
+d117	standard	and	0 9 LW-2 12 *	
+d118	standard	and	0 9 1 JAN *	
+d119	quartz	and	0 30 7 25 DEC ?	
+d120	standard	and	0 9 * 2 *	
+d121	standard	and	0 9 * 2,9 *	
+d122	maxcron	and	0 9 * * * 2027	
+d123	maxcron	and	0 9 * 3-5 * 2027,2028	
+d124	quartz	and	0 0 9 * 6 ? 2030	
+d125	maxcron	and	0 9 15 * * 2027	
+d126	maxcron	and	0 9 * * 1 2027	
+d127	maxcron	and	0 9 L * * 2027	
+d128	standard	and	0 9 15 2,3 *	
+d129	standard	and	0 9 L 2,3 *	
+d130	standard	and	0 9 15W 2,3 *	
+d131	standard	and	0 9 1-3 * *	
+d132	standard	and	0 9 1,15 * *	
+d133	standard	and	0 9 * 1 1	
+d134	standard	and	0 9 * 3 2	
+d135	standard	and	0 9 * 4 3	
+d136	standard	and	0 9 * 5 4	
+d137	standard	and	0 9 * 7 5	
+d138	standard	and	0 9 * 8 6	
+d139	maxcron	and	0 9 * 10 0	
+d140	standard	and	0 9 15 * 1	
+d141	standard	or	0 9 15 * 1	
+d142	standard	and	0 9 1,15 * 1-5	
+d143	standard	or	0 9 1,15 * 1-5	
+d144	maxcron	and	0 9 13 * 5 2026	
+d145	quartz	or	0 0 9 13 * 5	
+d146	standard	and	0 9 * * 1#1	
+d147	standard	and	0 9 * * 2#1	
+d148	standard	and	0 9 * * 3#1	
+d149	quartz	and	0 0 9 ? * 5#1	
+d150	standard	and	0 9 * * 5#1	
+d151	standard	and	0 9 * * 6#1	
+d152	standard	and	0 9 * * 0#1	
+d153	standard	and	0 9 * * 1#2	
+d154	standard	and	0 9 * * 2#2	
+d155	quartz	and	0 0 9 ? * 4#2	
+d156	standard	and	0 9 * * 4#2	
+d157	standard	and	0 9 * * 5#2	
+d158	standard	and	0 9 * * 6#2	
+d159	standard	and	0 9 * * 0#2	
+d160	standard	and	0 9 * * 1#3	
+d161	quartz	and	0 0 9 ? * 3#3	
+d162	standard	and	0 9 * * 3#3	
+d163	standard	and	0 9 * * 4#3	
+d164	standard	and	0 9 * * 5#3	
+d165	standard	and	0 9 * * 6#3	
+d166	quartz	and	0 0 9 ? * 1#3	
+d167	quartz	and	0 0 9 ? * 2#4	
+d168	standard	and	0 9 * * 2#4	
+d169	standard	and	0 9 * * 3#4	
+d170	standard	and	0 9 * * 4#4	
+d171	standard	and	0 9 * * 5#4	
+d172	quartz	and	0 0 9 ? * 7#4	
+d173	standard	and	0 9 * * 0#4	
+d174	standard	and	0 9 * * 1#5	
+d175	standard	and	0 9 * * 2#5	
+d176	standard	and	0 9 * * 3#5	
+d177	standard	and	0 9 * * 4#5	
+d178	quartz	and	0 0 9 ? * 6#5	
+d179	standard	and	0 9 * * 6#5	
+d180	standard	and	0 9 * * 0#5	
+d181	standard	and	0 9 * * 1L	
+d182	standard	and	0 9 * * 2L	
+d183	standard	and	0 9 * * 3L	
+d184	standard	and	0 9 * * 4L	
+d185	standard	and	0 9 * * 5L	
+d186	standard	and	0 9 * * 6L	
+d187	standard	and	0 9 * * 0L	
+d188	maxcron	and	0 9 * FEB L,MON	
+d189	maxcron	and	0 9 * * L,MONL	
+d190	maxcron	and	0 9 * * TUE,MON#2,FRIL	
+d191	maxcron	and	0 9 15 FEB L,MON	
+d192	maxcron	or	0 9 15 FEB L,MON	
+d193	maxcron	and	0 9 15,16 FEB L,MON	
+d194	maxcron	or	0 9 15,16 FEB L,MON	
+d195	standard	and	10,40 8-10/2 5,LW-2 APR MON#5,L	
+d196	quartz	and	0 0 9 7W,LW,L-3 * ?	
+d197	quartz	and	0 0 9 7W,LW,L-3 FEB,SEP TUE,WED#1,FRIL 2027	
+d198	maxcron	and	0 9 15,L * *	
+d199	maxcron	and	0 9 L-1,LW-1,L-1W * *	
+d200	maxcron	and	0 9 L-2,LW-3,L-2W * *	
+d201	maxcron	and	0 9 * * L	
+d202	standard	and	0 9 * * 1#3,5L	
+d203	maxcron	or	0 9 1,L * MON#1,FRIL	
+d204	maxcron	and	0 9 1,L * MON#1,FRIL	
+d205	maxcron	and	0 9 2W,15 * WED	
+d206	standard	and	0,30 9 * * *	
+d207	standard	and	0,20,40 9 * * *	
+d208	standard	and	12,47 6,19 * * *	
+d209	standard	and	0,10,20,30,40 9 * * *	
+d210	standard	and	0,30 9,10,11 * * *	
+d211	maxcron	and	0 9 * * * * 0,30	
+d212	quartz	and	0 0,30 9 * * ?	
+d213	maxcron	and	0,30 9 * * 1-5	
+d214	standard	and	0,30 9 1 * *	
+d215	standard	and	*/20 8-10 * * *	
+d216	quartz	and	0 */20 8-10 * * ?	
+d217	maxcron	and	0 9 * * * * 0,15,30,45	
+d218	standard	and	0,30 * * * 1	
+d219	standard	and	15 * * * 1	
+d220	maxcron	and	*/5 * * * * * 30	
+d221	standard	and	0 * 1 * *	
+d222	standard	and	0-10 9 * * *	
+d223	quartz	or	0 0 9 * * ?	
+d224	standard	and	0 9 * * 1-5 | 0 11 * * 6,0	
+d225	standard	and	0 9 * * * | 0 0 * * *	
+d226	standard	and	0 9 1 * * | 0 9 15 * * | 0 18 L * *	
+d227	quartz	and	0 0 9 ? * MON#1 | 0 0 9 ? * FRIL	
+d228	standard	and	0 9 * * *	0 9 1 * *
+d229	standard	and	0 9 * * *	0 9 1 * * | 0 9 15 * *
+d230	standard	and	0 9 * * 1-5 | 0 11 * * 6,0	0 9 25 12 *
+d231	standard	and	*/15 * * * * | 0 0 * * 0	0,15,30,45 0-6 * * *
+d232	maxcron	and	0 9 * * 1-5 * 0 0	0 9 * 12 * 2026
+d233	standard	or	0 9 15 * *		dow=hour:8
+d234	standard	or	*/20 8-10 15 * MON	
+d235	maxcron	and	0 9 15 * * 2027,2028	
+d236	maxcron	and	0 9 * * * 2027,2028	
+d237	maxcron	and	0 9 * * 1,5 2027,2028	
+d238	maxcron	and	0 9 L 2 * 2027,2028	

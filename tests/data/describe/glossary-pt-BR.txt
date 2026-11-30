@@ -1,0 +1,28 @@
+# Portuguese, Brazil (pt-BR) glossary for maxCron Describe
+second: segundo / segundos ("A cada 5 segundos", "no segundo 00")
+minute: minuto / minutos
+hour: hora / horas
+day: dia / dias; day of month: "no dia 15", day 1: "no dia 1º" (Brazilian convention for the first day)
+week: semana ("Semanalmente (segunda-feira, sexta-feira)")
+month: mês ("Todo mês", "de cada mês", "do mês")
+year: ano ("Todo ano"); year scope "em 2027"
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): "dia de semana (seg.–sex.)"; "dia útil" is avoided (work calendar)
+day of week names: segunda-feira ... sexta-feira (feminine), sábado, domingo (masculine)
+month names: janeiro ... dezembro (lowercase); "no dia 15 de fevereiro", "em fevereiro"
+last: último / última ("no último dia", "na última sexta-feira", "no último sábado")
+nearest weekday: "no dia de semana (seg.–sex.) mais próximo do dia 15", "da data que cai 2 dias antes do último dia" (L-2W)
+every: "A cada" for cadences, "Todos os dias", "Todo mês", "Todo ano", "toda segunda-feira", "todo sábado"
+at: às ("às 09:00"); sentence start "Às 09:00"
+except: "Exceto:"
+any of: "Qualquer uma das regras:"
+only when: "mas somente se for segunda-feira" / "mas somente se for na primeira segunda-feira do mês"
+also (OR mode): "e também"
+any value (time field): qualquer
+Variant: Brazilian Portuguese, not European Portuguese (pt-PT maps here because it is the closest available): "A cada", "Todo mês" and "1º" follow Brazilian usage.
+Constructions:
+- The weekly list is parenthesized ("Semanalmente (segunda-feira, terça-feira) às 09:00") so no article or contraction has to agree with a mix of feminine and masculine weekday names.
+- Day items carry their contracted preposition (no dia 15, na primeira segunda-feira, no último sábado).
+- "às 01:00" is kept for every time (digits are never spelled out).
+- Nth and last weekday phrases carry the article ("a primeira segunda-feira", "o último sábado"). The list form contracts it ("na primeira segunda-feira de cada mês"); the condition keeps it ("se for a primeira segunda-feira do mês").
+- The time-field form names each field: "Nos horários (horas: 8, 10; minutos: 10, 40)".
+- Composed day-of-month items read "todo mês ..." unless a month scope names the months, so a year alone never owns a single date.

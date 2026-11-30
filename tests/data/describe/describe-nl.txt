@@ -1,0 +1,238 @@
+d001	Elke seconde
+d002	Elke seconde
+d003	Om de 2 seconden
+d004	Om de 3 seconden
+d005	Om de 5 seconden
+d006	Om de 11 seconden
+d007	Om de 12 seconden
+d008	Om de 21 seconden
+d009	Om de 22 seconden
+d010	Om de 25 seconden
+d011	Om de 15 seconden vanaf seconde 5
+d012	Om de 2 seconden vanaf seconde 1
+d013	Om de 21 seconden vanaf seconde 3
+d014	Om de 25 seconden vanaf seconde 10
+d015	Elke minuut
+d016	Elke minuut op seconde 00
+d017	Om de 2 minuten op seconde 00
+d018	Om de 3 minuten
+d019	Om de 5 minuten
+d020	Om de 11 minuten
+d021	Om de 12 minuten op seconde 00
+d022	Om de 21 minuten
+d023	Om de 22 minuten op seconde 00
+d024	Om de 25 minuten
+d025	Om de 15 minuten vanaf minuut 5
+d026	Om de 2 minuten vanaf minuut 1 op seconde 00
+d027	Om de 21 minuten vanaf minuut 3
+d028	Om de 22 minuten vanaf minuut 7 op seconde 00
+d029	Elk uur
+d030	Elk uur op seconde 00
+d031	Om de 2 uur op seconde 00
+d032	Om de 3 uur
+d033	Om de 5 uur
+d034	Om de 11 uur
+d035	Om de 12 uur op seconde 00
+d036	Om de 21 uur
+d037	Om de 22 uur op seconde 00
+d038	Om de 3 uur vanaf uur 1
+d039	Om de 5 uur vanaf uur 2 op seconde 00
+d040	Om de 21 uur vanaf uur 1
+d041	Elke dag om 09:00
+d042	Elke dag om 09:00:30
+d043	Elke dag om 09:00:00
+d044	Elke dag om 23:30:45
+d045	Elke week op zondag om 08:30
+d046	Elke week op maandag om 08:30
+d047	Elke week op dinsdag om 08:30
+d048	Elke week op woensdag om 08:30
+d049	Elke week op donderdag om 08:30
+d050	Elke week op vrijdag om 08:30
+d051	Elke week op zaterdag om 08:30
+d052	Elke week op maandag, dinsdag, woensdag, donderdag, vrijdag om 09:00
+d053	Elke week op zondag, zaterdag om 09:00
+d054	Elke week op zondag, maandag, vrijdag, zaterdag om 09:00
+d055	Elke week op maandag, woensdag, vrijdag om 10:15:00
+d056	Elke week op maandag, dinsdag, woensdag, donderdag, vrijdag om 09:00:15
+d057	Elke maand op de 1e om 09:00
+d058	Elke maand op de 2e om 09:00
+d059	Elke maand op de 3e om 09:00
+d060	Elke maand op de 15e om 09:00
+d061	Elke maand op de 21e om 09:00
+d062	Elke maand op de 22e om 09:00
+d063	Elke maand op de 23e om 09:00
+d064	Elke maand op de 31e om 09:00
+d065	Elke maand op de 1e om 12:00:00
+d066	Elke maand op de 15e om 06:00:30
+d067	Elke maand op de laatste dag om 09:00
+d068	Elke maand op de laatste dag om 09:00:00
+d069	Elke maand 1 dag vóór de laatste dag om 09:00
+d070	Elke maand 2 dagen vóór de laatste dag om 09:00
+d071	Elke maand 3 dagen vóór de laatste dag om 09:00
+d072	Elke maand 5 dagen vóór de laatste dag om 09:00
+d073	Elke maand 11 dagen vóór de laatste dag om 09:00
+d074	Elke maand 21 dagen vóór de laatste dag om 09:00
+d075	Elke maand 22 dagen vóór de laatste dag om 09:00
+d076	Elke maand 30 dagen vóór de laatste dag om 09:00
+d077	Elke maand op de laatste weekdag (ma–vr) om 09:00
+d078	Elke maand 1 weekdag vóór de laatste weekdag (ma–vr) om 09:00
+d079	Elke maand 2 weekdagen vóór de laatste weekdag (ma–vr) om 09:00
+d080	Elke maand 3 weekdagen vóór de laatste weekdag (ma–vr) om 09:00
+d081	Elke maand 5 weekdagen vóór de laatste weekdag (ma–vr) om 09:00
+d082	Elke maand 11 weekdagen vóór de laatste weekdag (ma–vr) om 09:00
+d083	Elke maand 21 weekdagen vóór de laatste weekdag (ma–vr) om 09:00
+d084	Elke maand 22 weekdagen vóór de laatste weekdag (ma–vr) om 09:00
+d085	Elke maand 30 weekdagen vóór de laatste weekdag (ma–vr) om 09:00
+d086	Elke maand op de weekdag (ma–vr) die het dichtst bij de laatste dag ligt om 09:00
+d087	Elke maand op de weekdag (ma–vr) die het dichtst bij de datum 1 dag vóór de laatste dag ligt om 09:00
+d088	Elke maand op de weekdag (ma–vr) die het dichtst bij de datum 2 dagen vóór de laatste dag ligt om 09:00
+d089	Elke maand op de weekdag (ma–vr) die het dichtst bij de datum 5 dagen vóór de laatste dag ligt om 09:00
+d090	Elke maand op de weekdag (ma–vr) die het dichtst bij de 1e ligt om 09:00
+d091	Elke maand op de weekdag (ma–vr) die het dichtst bij de 2e ligt om 09:00
+d092	Elke maand op de weekdag (ma–vr) die het dichtst bij de 15e ligt om 09:00:00
+d093	Elke maand op de weekdag (ma–vr) die het dichtst bij de 31e ligt om 09:00
+d094	Elk jaar op 8 januari om 09:00
+d095	Elk jaar op 15 februari om 09:00
+d096	Elk jaar op 22 maart om 09:00
+d097	Elk jaar op 1 april om 09:00
+d098	Elk jaar op 8 mei om 09:00
+d099	Elk jaar op 15 juni om 09:00
+d100	Elk jaar op 22 juli om 09:00
+d101	Elk jaar op 1 augustus om 09:00
+d102	Elk jaar op 8 september om 09:00
+d103	Elk jaar op 15 oktober om 09:00
+d104	Elk jaar op 22 november om 09:00
+d105	Elk jaar op 1 december om 09:00
+d106	Elk jaar in januari op de laatste dag om 09:00
+d107	Elk jaar in februari op de laatste weekdag (ma–vr) om 09:00
+d108	Elk jaar in maart 2 dagen vóór de laatste dag om 09:00
+d109	Elk jaar in april op de weekdag (ma–vr) die het dichtst bij de 15e ligt om 09:00
+d110	Elk jaar in mei 1 weekdag vóór de laatste weekdag (ma–vr) om 09:00
+d111	Elk jaar in juni op de weekdag (ma–vr) die het dichtst bij de datum 1 dag vóór de laatste dag ligt om 09:00:00
+d112	Elk jaar in juli 3 dagen vóór de laatste dag om 09:00
+d113	Elk jaar in augustus op de weekdag (ma–vr) die het dichtst bij de 1e ligt om 09:00
+d114	Elk jaar in september 5 weekdagen vóór de laatste weekdag (ma–vr) om 09:00
+d115	Elk jaar in oktober op de weekdag (ma–vr) die het dichtst bij de laatste dag ligt om 09:00
+d116	Elk jaar in november 1 dag vóór de laatste dag om 09:00
+d117	Elk jaar in december 2 weekdagen vóór de laatste weekdag (ma–vr) om 09:00
+d118	Elk jaar op 1 januari om 09:00
+d119	Elk jaar op 25 december om 07:30:00
+d120	Elke dag om 09:00 in februari
+d121	Elke dag om 09:00 in februari, september
+d122	Elke dag om 09:00 in 2027
+d123	Elke dag om 09:00 in maart, april, mei van de jaren 2027, 2028
+d124	Elke dag om 09:00:00 in juni 2030
+d125	Om 09:00 in 2027 elke maand op de 15e
+d126	Om 09:00 in 2027 elke maandag
+d127	Om 09:00 in 2027 elke maand op de laatste dag
+d128	Om 09:00 in februari, maart op de 15e
+d129	Om 09:00 in februari, maart op de laatste dag
+d130	Om 09:00 in februari, maart op de weekdag (ma–vr) die het dichtst bij de 15e ligt
+d131	Om 09:00 elke maand op de 1e, op de 2e en op de 3e
+d132	Om 09:00 elke maand op de 1e en op de 15e
+d133	Om 09:00 in januari elke maandag
+d134	Om 09:00 in maart elke dinsdag
+d135	Om 09:00 in april elke woensdag
+d136	Om 09:00 in mei elke donderdag
+d137	Om 09:00 in juli elke vrijdag
+d138	Om 09:00 in augustus elke zaterdag
+d139	Om 09:00 in oktober elke zondag
+d140	Om 09:00 elke maand op de 15e, maar alleen op een maandag
+d141	Om 09:00 elke maand op de 15e, en ook elke maandag
+d142	Om 09:00 elke maand op de 1e en op de 15e, maar alleen op een maandag, op een dinsdag, op een woensdag, op een donderdag of op een vrijdag
+d143	Om 09:00 elke maand op de 1e en op de 15e, en ook elke maandag, elke dinsdag, elke woensdag, elke donderdag en elke vrijdag
+d144	Om 09:00 in 2026 elke maand op de 13e, maar alleen op een vrijdag
+d145	Om 09:00:00 elke maand op de 13e, en ook elke donderdag
+d146	Om 09:00 op de eerste maandag van elke maand
+d147	Om 09:00 op de eerste dinsdag van elke maand
+d148	Om 09:00 op de eerste woensdag van elke maand
+d149	Om 09:00:00 op de eerste donderdag van elke maand
+d150	Om 09:00 op de eerste vrijdag van elke maand
+d151	Om 09:00 op de eerste zaterdag van elke maand
+d152	Om 09:00 op de eerste zondag van elke maand
+d153	Om 09:00 op de tweede maandag van elke maand
+d154	Om 09:00 op de tweede dinsdag van elke maand
+d155	Om 09:00:00 op de tweede woensdag van elke maand
+d156	Om 09:00 op de tweede donderdag van elke maand
+d157	Om 09:00 op de tweede vrijdag van elke maand
+d158	Om 09:00 op de tweede zaterdag van elke maand
+d159	Om 09:00 op de tweede zondag van elke maand
+d160	Om 09:00 op de derde maandag van elke maand
+d161	Om 09:00:00 op de derde dinsdag van elke maand
+d162	Om 09:00 op de derde woensdag van elke maand
+d163	Om 09:00 op de derde donderdag van elke maand
+d164	Om 09:00 op de derde vrijdag van elke maand
+d165	Om 09:00 op de derde zaterdag van elke maand
+d166	Om 09:00:00 op de derde zondag van elke maand
+d167	Om 09:00:00 op de vierde maandag van elke maand
+d168	Om 09:00 op de vierde dinsdag van elke maand
+d169	Om 09:00 op de vierde woensdag van elke maand
+d170	Om 09:00 op de vierde donderdag van elke maand
+d171	Om 09:00 op de vierde vrijdag van elke maand
+d172	Om 09:00:00 op de vierde zaterdag van elke maand
+d173	Om 09:00 op de vierde zondag van elke maand
+d174	Om 09:00 op de vijfde maandag van elke maand
+d175	Om 09:00 op de vijfde dinsdag van elke maand
+d176	Om 09:00 op de vijfde woensdag van elke maand
+d177	Om 09:00 op de vijfde donderdag van elke maand
+d178	Om 09:00:00 op de vijfde vrijdag van elke maand
+d179	Om 09:00 op de vijfde zaterdag van elke maand
+d180	Om 09:00 op de vijfde zondag van elke maand
+d181	Om 09:00 op de laatste maandag van elke maand
+d182	Om 09:00 op de laatste dinsdag van elke maand
+d183	Om 09:00 op de laatste woensdag van elke maand
+d184	Om 09:00 op de laatste donderdag van elke maand
+d185	Om 09:00 op de laatste vrijdag van elke maand
+d186	Om 09:00 op de laatste zaterdag van elke maand
+d187	Om 09:00 op de laatste zondag van elke maand
+d188	Om 09:00 in februari elke maandag en elke zaterdag
+d189	Om 09:00 elke zaterdag en op de laatste maandag van elke maand
+d190	Om 09:00 elke dinsdag, op de tweede maandag van elke maand en op de laatste vrijdag van elke maand
+d191	Om 09:00 in februari op de 15e, maar alleen op een maandag of op een zaterdag
+d192	Om 09:00 in februari op de 15e, en ook elke maandag en elke zaterdag
+d193	Om 09:00 in februari op de 15e en op de 16e, maar alleen op een maandag of op een zaterdag
+d194	Om 09:00 in februari op de 15e en op de 16e, en ook elke maandag en elke zaterdag
+d195	Op de tijden (uur: 8, 10; minuut: 10, 40; seconde: 0) in april op de 5e en 2 weekdagen vóór de laatste weekdag (ma–vr), maar alleen op een zaterdag of op de vijfde maandag van de maand
+d196	Om 09:00:00 elke maand op de weekdag (ma–vr) die het dichtst bij de 7e ligt, op de laatste weekdag (ma–vr) en 3 dagen vóór de laatste dag
+d197	Om 09:00:00 in februari, september 2027 op de weekdag (ma–vr) die het dichtst bij de 7e ligt, op de laatste weekdag (ma–vr) en 3 dagen vóór de laatste dag, maar alleen op een dinsdag, op de eerste woensdag van de maand of op de laatste vrijdag van de maand
+d198	Om 09:00 elke maand op de 15e en op de laatste dag
+d199	Om 09:00 elke maand 1 dag vóór de laatste dag, 1 weekdag vóór de laatste weekdag (ma–vr) en op de weekdag (ma–vr) die het dichtst bij de datum 1 dag vóór de laatste dag ligt
+d200	Om 09:00 elke maand 2 dagen vóór de laatste dag, 3 weekdagen vóór de laatste weekdag (ma–vr) en op de weekdag (ma–vr) die het dichtst bij de datum 2 dagen vóór de laatste dag ligt
+d201	Om 09:00 elke zaterdag
+d202	Om 09:00 op de derde maandag van elke maand en op de laatste vrijdag van elke maand
+d203	Om 09:00 elke maand op de 1e en op de laatste dag, en ook op de eerste maandag van elke maand en op de laatste vrijdag van elke maand
+d204	Om 09:00 elke maand op de 1e en op de laatste dag, maar alleen op de eerste maandag van de maand of op de laatste vrijdag van de maand
+d205	Om 09:00 elke maand op de 15e en op de weekdag (ma–vr) die het dichtst bij de 2e ligt, maar alleen op een woensdag
+d206	Elke dag om 09:00 en 09:30
+d207	Elke dag om 09:00, 09:20 en 09:40
+d208	Elke dag om 06:12, 06:47, 19:12 en 19:47
+d209	Elke dag om 09:00, 09:10, 09:20, 09:30 en 09:40
+d210	Elke dag om 09:00, 09:30, 10:00, 10:30, 11:00 en 11:30
+d211	Elke dag om 09:00:00 en 09:00:30
+d212	Elke dag om 09:00:00 en 09:30:00
+d213	Om 09:00 en 09:30 elke maandag, elke dinsdag, elke woensdag, elke donderdag en elke vrijdag
+d214	Om 09:00 en 09:30 elke maand op de 1e
+d215	Elke dag op de tijden (uur: 8, 9, 10; minuut: 0, 20, 40)
+d216	Elke dag op de tijden (uur: 8, 9, 10; minuut: 0, 20, 40; seconde: 0)
+d217	Elke dag om 09:00:00, 09:00:15, 09:00:30 en 09:00:45
+d218	Op de tijden (uur: elke waarde; minuut: 0, 30) elke maandag
+d219	Op de tijden (uur: elke waarde; minuut: 15) elke maandag
+d220	Elke dag op de tijden (uur: elke waarde; minuut: 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55; seconde: 30)
+d221	Op de tijden (uur: elke waarde; minuut: 0) elke maand op de 1e
+d222	Elke dag op de tijden (uur: 9; minuut: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+d223	Elke dag om 09:00:00
+d224	Een van deze regels: Elke week op maandag, dinsdag, woensdag, donderdag, vrijdag om 09:00; Elke week op zondag, zaterdag om 11:00
+d225	Een van deze regels: Elke dag om 09:00; Elke dag om 00:00
+d226	Een van deze regels: Elke maand op de 1e om 09:00; Elke maand op de 15e om 09:00; Elke maand op de laatste dag om 18:00
+d227	Een van deze regels: Om 09:00:00 op de eerste maandag van elke maand; Om 09:00:00 op de laatste vrijdag van elke maand
+d228	Elke dag om 09:00. Behalve: Elke maand op de 1e om 09:00
+d229	Elke dag om 09:00. Behalve: Een van deze regels: Elke maand op de 1e om 09:00; Elke maand op de 15e om 09:00
+d230	Een van deze regels: Elke week op maandag, dinsdag, woensdag, donderdag, vrijdag om 09:00; Elke week op zondag, zaterdag om 11:00. Behalve: Elk jaar op 25 december om 09:00
+d231	Een van deze regels: Om de 15 minuten; Elke week op zondag om 00:00. Behalve: Elke dag op de tijden (uur: 0, 1, 2, 3, 4, 5, 6; minuut: 0, 15, 30, 45)
+d232	Elke week op maandag, dinsdag, woensdag, donderdag, vrijdag om 09:00. Behalve: Elke dag om 09:00 in december 2026
+d233	Om 09:00 elke maand op de 15e, en ook elke dag nr. 8 van de week
+d234	Op de tijden (uur: 8, 9, 10; minuut: 0, 20, 40) elke maand op de 15e, en ook elke maandag
+d235	Om 09:00 in 2027, 2028 elke maand op de 15e
+d236	Elke dag om 09:00 in 2027, 2028
+d237	Om 09:00 in 2027, 2028 elke maandag en elke vrijdag
+d238	Om 09:00 in februari van de jaren 2027, 2028 op de laatste dag

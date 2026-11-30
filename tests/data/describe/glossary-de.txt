@@ -1,0 +1,25 @@
+# German (de) glossary for maxCron Describe
+second: Sekunde / Sekunden (field label "Sekunde")
+minute: Minute / Minuten (field label "Minute")
+hour: Stunde / Stunden (field label "Stunde")
+day: Tag / Tage; day of month: "am 15." (ordinal dot after the number)
+week: Woche ("Wöchentlich")
+month: Monat ("Monatlich", "jedes Monats", "des Monats")
+year: Jahr ("Jährlich", scope "im Jahr 2027", "in den Jahren 2027, 2028", "im März, April der Jahre 2027, 2028")
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): "Wochentag (Mo–Fr)", the range written once per phrase. "Arbeitstag" and "Werktag" are avoided: they imply a work calendar or include Saturday.
+day of week names: Montag ... Sonntag (full names, no abbreviations)
+last: letzte (dative "am letzten Tag", "am letzten Freitag")
+nearest weekday: "am nächstgelegenen Wochentag (Mo–Fr) zum 15.", "zum Datum 2 Tage vor dem Monatsende" (L-2W)
+every: jede/jeden/alle ("Jede Minute", "Alle 5 Minuten", "jeden Montag"); adverbs "Täglich", "Wöchentlich", "Monatlich", "Jährlich"
+at: um ("um 09:00")
+except: "Ausgenommen:"
+any of: "Eine dieser Regeln:"
+only when: "aber nur an einem Montag" / "aber nur am ersten Montag des Monats"
+also (OR mode): "sowie"
+any value (time field): beliebig
+Constructions:
+- Day items carry their own preposition (am 15., am letzten Tag, jeden Montag, am ersten Montag), so lists and frames need no case changes.
+- Condition form uses "an einem <Wochentag>" and "am <n.> <Wochentag> des Monats" (dative, like the list form).
+- Offsets L-n/LW-n: "2 Tage vor dem letzten Tag", "2 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr)".
+- The time-field form names each field: "Zu den Zeiten (Stunde: 8, 10; Minute: 10, 40)"; it only appears for long or open time lists.
+- Composed day-of-month items read "jeden Monat ..." unless a month scope names the months, so a year alone never owns a single date.

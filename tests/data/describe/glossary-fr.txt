@@ -1,0 +1,28 @@
+# French (fr) glossary for maxCron Describe
+second: seconde / secondes ("Toutes les 5 secondes", "à la seconde 00")
+minute: minute / minutes
+hour: heure / heures ("Toutes les 2 heures", start "à partir de 3 h")
+day: jour / jours; day of month: "le 15", day 1: "le 1er"
+week: semaine ("Chaque semaine")
+month: mois ("Chaque mois", "de chaque mois", "du mois")
+year: année ("Chaque année"); year scope "en 2027"
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): "jour de semaine (lun.–ven.)"; "jour ouvré" and "jour ouvrable" are avoided (work calendar, Saturday)
+day of week names: lundi ... dimanche (lowercase, all masculine)
+month names: janvier ... décembre (lowercase); "en février"
+last: dernier ("le dernier jour", "le dernier vendredi")
+nearest weekday: "le jour de semaine (lun.–ven.) le plus proche du 15"
+every: "Toutes les ..." for cadences, "Tous les jours", "Chaque semaine/mois/année", "chaque lundi"
+at: à ("à 09:00"); sentence start "À 09:00"
+except: "Sauf :"
+any of: "L’une des règles suivantes :"
+only when: "mais seulement si c’est un lundi"
+also (OR mode): "et aussi"
+any value (time field): toutes
+Plural rule: one for 0 and 1 (CLDR fr), other otherwise.
+Typography: a regular space before ":" and ";" (French style; a no-break space would be typographically ideal but is avoided in plain UI text). Apostrophe ’ (U+2019) in "c’est" and "L’une".
+Constructions:
+- "1er" for day 1 via the day-number-first slot; every other day number is cardinal.
+- Year with a DOM phrase: "Chaque année en février, le dernier jour, à 09:00".
+- The time-field form names each field: "Aux horaires (heures : 8, 10 ; minutes : 10, 40)".
+- Scopes: "en 2027", "en 2027, 2028", "en février, septembre 2027", "en mars, avril des années 2027, 2028".
+- Composed day-of-month items read "chaque mois ..." unless a month scope names the months, so a year alone never owns a single date.

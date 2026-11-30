@@ -1,0 +1,27 @@
+# Indonesian (id) glossary for maxCron Describe
+second: detik ("Setiap 5 detik", "pada detik 00")
+minute: menit ("Setiap 5 menit")
+hour: jam ("Setiap 2 jam"); clock word "pukul 09:00"
+day: hari; day of month: "tanggal 15"
+week: minggu ("Setiap minggu pada hari Senin, Selasa"); note "Minggu" (capitalized) is also Sunday
+month: bulan ("Setiap bulan", "setiap bulan", "bulan itu", scope "di bulan Februari")
+year: tahun ("Setiap tahun", scope "di tahun 2027")
+weekday (cron W/LW, always Monday to Friday; holidays are not considered): "hari biasa (Senin–Jumat)"; "hari kerja" is avoided (work calendar)
+day of week names: Senin, Selasa, Rabu, Kamis, Jumat, Sabtu, Minggu
+month names: Januari ... Desember; dates "tanggal 15 Februari"
+last: terakhir ("hari terakhir", "hari Jumat terakhir")
+nearest weekday: "hari biasa (Senin–Jumat) terdekat dengan tanggal 15"
+every: setiap ("Setiap menit", "setiap hari Senin")
+at: pukul ("pukul 09:00")
+except: "Kecuali:"
+any of: "Salah satu dari:"
+only when: "tetapi hanya jika jatuh pada hari Senin atau hari Sabtu"
+also (OR mode): "dan juga pada"
+any value (time field): "berapa saja"
+Plural: none (other only).
+Constructions:
+- Ordinals follow the noun: "hari Senin kedua", "hari Jumat terakhir".
+- Lists put "dan"/"atau" before the last item without a serial comma.
+- Field values are separated by ", " and fields by "; ": "Pukul 8, 10 (menit 10, 40; detik 0)".
+- Composed day-of-month items read "... setiap bulan" unless a month scope names the months, so a year alone never owns a single date.
+- LW-n counts Monday-Friday days: "2 hari Senin–Jumat sebelum hari biasa terakhir (Senin–Jumat)".

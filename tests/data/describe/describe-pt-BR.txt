@@ -1,0 +1,238 @@
+d001	A cada segundo
+d002	A cada segundo
+d003	A cada 2 segundos
+d004	A cada 3 segundos
+d005	A cada 5 segundos
+d006	A cada 11 segundos
+d007	A cada 12 segundos
+d008	A cada 21 segundos
+d009	A cada 22 segundos
+d010	A cada 25 segundos
+d011	A cada 15 segundos a partir do segundo 5
+d012	A cada 2 segundos a partir do segundo 1
+d013	A cada 21 segundos a partir do segundo 3
+d014	A cada 25 segundos a partir do segundo 10
+d015	A cada minuto
+d016	A cada minuto no segundo 00
+d017	A cada 2 minutos no segundo 00
+d018	A cada 3 minutos
+d019	A cada 5 minutos
+d020	A cada 11 minutos
+d021	A cada 12 minutos no segundo 00
+d022	A cada 21 minutos
+d023	A cada 22 minutos no segundo 00
+d024	A cada 25 minutos
+d025	A cada 15 minutos a partir do minuto 5
+d026	A cada 2 minutos a partir do minuto 1 no segundo 00
+d027	A cada 21 minutos a partir do minuto 3
+d028	A cada 22 minutos a partir do minuto 7 no segundo 00
+d029	A cada hora
+d030	A cada hora no segundo 00
+d031	A cada 2 horas no segundo 00
+d032	A cada 3 horas
+d033	A cada 5 horas
+d034	A cada 11 horas
+d035	A cada 12 horas no segundo 00
+d036	A cada 21 horas
+d037	A cada 22 horas no segundo 00
+d038	A cada 3 horas a partir da hora 1
+d039	A cada 5 horas a partir da hora 2 no segundo 00
+d040	A cada 21 horas a partir da hora 1
+d041	Todos os dias às 09:00
+d042	Todos os dias às 09:00:30
+d043	Todos os dias às 09:00:00
+d044	Todos os dias às 23:30:45
+d045	Semanalmente (domingo) às 08:30
+d046	Semanalmente (segunda-feira) às 08:30
+d047	Semanalmente (terça-feira) às 08:30
+d048	Semanalmente (quarta-feira) às 08:30
+d049	Semanalmente (quinta-feira) às 08:30
+d050	Semanalmente (sexta-feira) às 08:30
+d051	Semanalmente (sábado) às 08:30
+d052	Semanalmente (segunda-feira, terça-feira, quarta-feira, quinta-feira, sexta-feira) às 09:00
+d053	Semanalmente (domingo, sábado) às 09:00
+d054	Semanalmente (domingo, segunda-feira, sexta-feira, sábado) às 09:00
+d055	Semanalmente (segunda-feira, quarta-feira, sexta-feira) às 10:15:00
+d056	Semanalmente (segunda-feira, terça-feira, quarta-feira, quinta-feira, sexta-feira) às 09:00:15
+d057	Todo mês no dia 1º às 09:00
+d058	Todo mês no dia 2 às 09:00
+d059	Todo mês no dia 3 às 09:00
+d060	Todo mês no dia 15 às 09:00
+d061	Todo mês no dia 21 às 09:00
+d062	Todo mês no dia 22 às 09:00
+d063	Todo mês no dia 23 às 09:00
+d064	Todo mês no dia 31 às 09:00
+d065	Todo mês no dia 1º às 12:00:00
+d066	Todo mês no dia 15 às 06:00:30
+d067	Todo mês no último dia às 09:00
+d068	Todo mês no último dia às 09:00:00
+d069	Todo mês 1 dia antes do último dia às 09:00
+d070	Todo mês 2 dias antes do último dia às 09:00
+d071	Todo mês 3 dias antes do último dia às 09:00
+d072	Todo mês 5 dias antes do último dia às 09:00
+d073	Todo mês 11 dias antes do último dia às 09:00
+d074	Todo mês 21 dias antes do último dia às 09:00
+d075	Todo mês 22 dias antes do último dia às 09:00
+d076	Todo mês 30 dias antes do último dia às 09:00
+d077	Todo mês no último dia de semana (seg.–sex.) às 09:00
+d078	Todo mês 1 dia de semana antes do último dia de semana (seg.–sex.) às 09:00
+d079	Todo mês 2 dias de semana antes do último dia de semana (seg.–sex.) às 09:00
+d080	Todo mês 3 dias de semana antes do último dia de semana (seg.–sex.) às 09:00
+d081	Todo mês 5 dias de semana antes do último dia de semana (seg.–sex.) às 09:00
+d082	Todo mês 11 dias de semana antes do último dia de semana (seg.–sex.) às 09:00
+d083	Todo mês 21 dias de semana antes do último dia de semana (seg.–sex.) às 09:00
+d084	Todo mês 22 dias de semana antes do último dia de semana (seg.–sex.) às 09:00
+d085	Todo mês 30 dias de semana antes do último dia de semana (seg.–sex.) às 09:00
+d086	Todo mês no dia de semana (seg.–sex.) mais próximo do último dia às 09:00
+d087	Todo mês no dia de semana (seg.–sex.) mais próximo da data que cai 1 dia antes do último dia às 09:00
+d088	Todo mês no dia de semana (seg.–sex.) mais próximo da data que cai 2 dias antes do último dia às 09:00
+d089	Todo mês no dia de semana (seg.–sex.) mais próximo da data que cai 5 dias antes do último dia às 09:00
+d090	Todo mês no dia de semana (seg.–sex.) mais próximo do dia 1º às 09:00
+d091	Todo mês no dia de semana (seg.–sex.) mais próximo do dia 2 às 09:00
+d092	Todo mês no dia de semana (seg.–sex.) mais próximo do dia 15 às 09:00:00
+d093	Todo mês no dia de semana (seg.–sex.) mais próximo do dia 31 às 09:00
+d094	Todo ano no dia 8 de janeiro às 09:00
+d095	Todo ano no dia 15 de fevereiro às 09:00
+d096	Todo ano no dia 22 de março às 09:00
+d097	Todo ano no dia 1º de abril às 09:00
+d098	Todo ano no dia 8 de maio às 09:00
+d099	Todo ano no dia 15 de junho às 09:00
+d100	Todo ano no dia 22 de julho às 09:00
+d101	Todo ano no dia 1º de agosto às 09:00
+d102	Todo ano no dia 8 de setembro às 09:00
+d103	Todo ano no dia 15 de outubro às 09:00
+d104	Todo ano no dia 22 de novembro às 09:00
+d105	Todo ano no dia 1º de dezembro às 09:00
+d106	Todo ano em janeiro, no último dia, às 09:00
+d107	Todo ano em fevereiro, no último dia de semana (seg.–sex.), às 09:00
+d108	Todo ano em março, 2 dias antes do último dia, às 09:00
+d109	Todo ano em abril, no dia de semana (seg.–sex.) mais próximo do dia 15, às 09:00
+d110	Todo ano em maio, 1 dia de semana antes do último dia de semana (seg.–sex.), às 09:00
+d111	Todo ano em junho, no dia de semana (seg.–sex.) mais próximo da data que cai 1 dia antes do último dia, às 09:00:00
+d112	Todo ano em julho, 3 dias antes do último dia, às 09:00
+d113	Todo ano em agosto, no dia de semana (seg.–sex.) mais próximo do dia 1º, às 09:00
+d114	Todo ano em setembro, 5 dias de semana antes do último dia de semana (seg.–sex.), às 09:00
+d115	Todo ano em outubro, no dia de semana (seg.–sex.) mais próximo do último dia, às 09:00
+d116	Todo ano em novembro, 1 dia antes do último dia, às 09:00
+d117	Todo ano em dezembro, 2 dias de semana antes do último dia de semana (seg.–sex.), às 09:00
+d118	Todo ano no dia 1º de janeiro às 09:00
+d119	Todo ano no dia 25 de dezembro às 07:30:00
+d120	Todos os dias às 09:00 em fevereiro
+d121	Todos os dias às 09:00 em fevereiro, setembro
+d122	Todos os dias às 09:00 em 2027
+d123	Todos os dias às 09:00 em março, abril, maio de 2027, 2028
+d124	Todos os dias às 09:00:00 em junho de 2030
+d125	Às 09:00 em 2027 todo mês no dia 15
+d126	Às 09:00 em 2027 toda segunda-feira
+d127	Às 09:00 em 2027 todo mês no último dia
+d128	Às 09:00 em fevereiro, março no dia 15
+d129	Às 09:00 em fevereiro, março no último dia
+d130	Às 09:00 em fevereiro, março no dia de semana (seg.–sex.) mais próximo do dia 15
+d131	Às 09:00 todo mês no dia 1º, no dia 2 e no dia 3
+d132	Às 09:00 todo mês no dia 1º e no dia 15
+d133	Às 09:00 em janeiro toda segunda-feira
+d134	Às 09:00 em março toda terça-feira
+d135	Às 09:00 em abril toda quarta-feira
+d136	Às 09:00 em maio toda quinta-feira
+d137	Às 09:00 em julho toda sexta-feira
+d138	Às 09:00 em agosto todo sábado
+d139	Às 09:00 em outubro todo domingo
+d140	Às 09:00 todo mês no dia 15, mas somente se for segunda-feira
+d141	Às 09:00 todo mês no dia 15 e também toda segunda-feira
+d142	Às 09:00 todo mês no dia 1º e no dia 15, mas somente se for segunda-feira, terça-feira, quarta-feira, quinta-feira ou sexta-feira
+d143	Às 09:00 todo mês no dia 1º e no dia 15 e também toda segunda-feira, toda terça-feira, toda quarta-feira, toda quinta-feira e toda sexta-feira
+d144	Às 09:00 em 2026 todo mês no dia 13, mas somente se for sexta-feira
+d145	Às 09:00:00 todo mês no dia 13 e também toda quinta-feira
+d146	Às 09:00 na primeira segunda-feira de cada mês
+d147	Às 09:00 na primeira terça-feira de cada mês
+d148	Às 09:00 na primeira quarta-feira de cada mês
+d149	Às 09:00:00 na primeira quinta-feira de cada mês
+d150	Às 09:00 na primeira sexta-feira de cada mês
+d151	Às 09:00 no primeiro sábado de cada mês
+d152	Às 09:00 no primeiro domingo de cada mês
+d153	Às 09:00 na segunda segunda-feira de cada mês
+d154	Às 09:00 na segunda terça-feira de cada mês
+d155	Às 09:00:00 na segunda quarta-feira de cada mês
+d156	Às 09:00 na segunda quinta-feira de cada mês
+d157	Às 09:00 na segunda sexta-feira de cada mês
+d158	Às 09:00 no segundo sábado de cada mês
+d159	Às 09:00 no segundo domingo de cada mês
+d160	Às 09:00 na terceira segunda-feira de cada mês
+d161	Às 09:00:00 na terceira terça-feira de cada mês
+d162	Às 09:00 na terceira quarta-feira de cada mês
+d163	Às 09:00 na terceira quinta-feira de cada mês
+d164	Às 09:00 na terceira sexta-feira de cada mês
+d165	Às 09:00 no terceiro sábado de cada mês
+d166	Às 09:00:00 no terceiro domingo de cada mês
+d167	Às 09:00:00 na quarta segunda-feira de cada mês
+d168	Às 09:00 na quarta terça-feira de cada mês
+d169	Às 09:00 na quarta quarta-feira de cada mês
+d170	Às 09:00 na quarta quinta-feira de cada mês
+d171	Às 09:00 na quarta sexta-feira de cada mês
+d172	Às 09:00:00 no quarto sábado de cada mês
+d173	Às 09:00 no quarto domingo de cada mês
+d174	Às 09:00 na quinta segunda-feira de cada mês
+d175	Às 09:00 na quinta terça-feira de cada mês
+d176	Às 09:00 na quinta quarta-feira de cada mês
+d177	Às 09:00 na quinta quinta-feira de cada mês
+d178	Às 09:00:00 na quinta sexta-feira de cada mês
+d179	Às 09:00 no quinto sábado de cada mês
+d180	Às 09:00 no quinto domingo de cada mês
+d181	Às 09:00 na última segunda-feira de cada mês
+d182	Às 09:00 na última terça-feira de cada mês
+d183	Às 09:00 na última quarta-feira de cada mês
+d184	Às 09:00 na última quinta-feira de cada mês
+d185	Às 09:00 na última sexta-feira de cada mês
+d186	Às 09:00 no último sábado de cada mês
+d187	Às 09:00 no último domingo de cada mês
+d188	Às 09:00 em fevereiro toda segunda-feira e todo sábado
+d189	Às 09:00 todo sábado e na última segunda-feira de cada mês
+d190	Às 09:00 toda terça-feira, na segunda segunda-feira de cada mês e na última sexta-feira de cada mês
+d191	Às 09:00 em fevereiro no dia 15, mas somente se for segunda-feira ou sábado
+d192	Às 09:00 em fevereiro no dia 15 e também toda segunda-feira e todo sábado
+d193	Às 09:00 em fevereiro no dia 15 e no dia 16, mas somente se for segunda-feira ou sábado
+d194	Às 09:00 em fevereiro no dia 15 e no dia 16 e também toda segunda-feira e todo sábado
+d195	Nos horários (horas: 8, 10; minutos: 10, 40; segundos: 0) em abril no dia 5 e 2 dias de semana antes do último dia de semana (seg.–sex.), mas somente se for sábado ou a quinta segunda-feira do mês
+d196	Às 09:00:00 todo mês no dia de semana (seg.–sex.) mais próximo do dia 7, no último dia de semana (seg.–sex.) e 3 dias antes do último dia
+d197	Às 09:00:00 em fevereiro, setembro de 2027 no dia de semana (seg.–sex.) mais próximo do dia 7, no último dia de semana (seg.–sex.) e 3 dias antes do último dia, mas somente se for terça-feira, a primeira quarta-feira do mês ou a última sexta-feira do mês
+d198	Às 09:00 todo mês no dia 15 e no último dia
+d199	Às 09:00 todo mês 1 dia antes do último dia, 1 dia de semana antes do último dia de semana (seg.–sex.) e no dia de semana (seg.–sex.) mais próximo da data que cai 1 dia antes do último dia
+d200	Às 09:00 todo mês 2 dias antes do último dia, 3 dias de semana antes do último dia de semana (seg.–sex.) e no dia de semana (seg.–sex.) mais próximo da data que cai 2 dias antes do último dia
+d201	Às 09:00 todo sábado
+d202	Às 09:00 na terceira segunda-feira de cada mês e na última sexta-feira de cada mês
+d203	Às 09:00 todo mês no dia 1º e no último dia e também na primeira segunda-feira de cada mês e na última sexta-feira de cada mês
+d204	Às 09:00 todo mês no dia 1º e no último dia, mas somente se for a primeira segunda-feira do mês ou a última sexta-feira do mês
+d205	Às 09:00 todo mês no dia 15 e no dia de semana (seg.–sex.) mais próximo do dia 2, mas somente se for quarta-feira
+d206	Todos os dias às 09:00 e 09:30
+d207	Todos os dias às 09:00, 09:20 e 09:40
+d208	Todos os dias às 06:12, 06:47, 19:12 e 19:47
+d209	Todos os dias às 09:00, 09:10, 09:20, 09:30 e 09:40
+d210	Todos os dias às 09:00, 09:30, 10:00, 10:30, 11:00 e 11:30
+d211	Todos os dias às 09:00:00 e 09:00:30
+d212	Todos os dias às 09:00:00 e 09:30:00
+d213	Às 09:00 e 09:30 toda segunda-feira, toda terça-feira, toda quarta-feira, toda quinta-feira e toda sexta-feira
+d214	Às 09:00 e 09:30 todo mês no dia 1º
+d215	Todos os dias nos horários (horas: 8, 9, 10; minutos: 0, 20, 40)
+d216	Todos os dias nos horários (horas: 8, 9, 10; minutos: 0, 20, 40; segundos: 0)
+d217	Todos os dias às 09:00:00, 09:00:15, 09:00:30 e 09:00:45
+d218	Nos horários (horas: qualquer; minutos: 0, 30) toda segunda-feira
+d219	Nos horários (horas: qualquer; minutos: 15) toda segunda-feira
+d220	Todos os dias nos horários (horas: qualquer; minutos: 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55; segundos: 30)
+d221	Nos horários (horas: qualquer; minutos: 0) todo mês no dia 1º
+d222	Todos os dias nos horários (horas: 9; minutos: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+d223	Todos os dias às 09:00:00
+d224	Qualquer uma das regras: Semanalmente (segunda-feira, terça-feira, quarta-feira, quinta-feira, sexta-feira) às 09:00; Semanalmente (domingo, sábado) às 11:00
+d225	Qualquer uma das regras: Todos os dias às 09:00; Todos os dias às 00:00
+d226	Qualquer uma das regras: Todo mês no dia 1º às 09:00; Todo mês no dia 15 às 09:00; Todo mês no último dia às 18:00
+d227	Qualquer uma das regras: Às 09:00:00 na primeira segunda-feira de cada mês; Às 09:00:00 na última sexta-feira de cada mês
+d228	Todos os dias às 09:00. Exceto: Todo mês no dia 1º às 09:00
+d229	Todos os dias às 09:00. Exceto: Qualquer uma das regras: Todo mês no dia 1º às 09:00; Todo mês no dia 15 às 09:00
+d230	Qualquer uma das regras: Semanalmente (segunda-feira, terça-feira, quarta-feira, quinta-feira, sexta-feira) às 09:00; Semanalmente (domingo, sábado) às 11:00. Exceto: Todo ano no dia 25 de dezembro às 09:00
+d231	Qualquer uma das regras: A cada 15 minutos; Semanalmente (domingo) às 00:00. Exceto: Todos os dias nos horários (horas: 0, 1, 2, 3, 4, 5, 6; minutos: 0, 15, 30, 45)
+d232	Semanalmente (segunda-feira, terça-feira, quarta-feira, quinta-feira, sexta-feira) às 09:00. Exceto: Todos os dias às 09:00 em dezembro de 2026
+d233	Às 09:00 todo mês no dia 15 e também todo dia nº 8 da semana
+d234	Nos horários (horas: 8, 9, 10; minutos: 0, 20, 40) todo mês no dia 15 e também toda segunda-feira
+d235	Às 09:00 em 2027, 2028 todo mês no dia 15
+d236	Todos os dias às 09:00 em 2027, 2028
+d237	Às 09:00 em 2027, 2028 toda segunda-feira e toda sexta-feira
+d238	Às 09:00 em fevereiro de 2027, 2028 no último dia

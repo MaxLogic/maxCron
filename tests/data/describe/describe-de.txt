@@ -1,0 +1,238 @@
+d001	Jede Sekunde
+d002	Jede Sekunde
+d003	Alle 2 Sekunden
+d004	Alle 3 Sekunden
+d005	Alle 5 Sekunden
+d006	Alle 11 Sekunden
+d007	Alle 12 Sekunden
+d008	Alle 21 Sekunden
+d009	Alle 22 Sekunden
+d010	Alle 25 Sekunden
+d011	Alle 15 Sekunden ab Sekunde 5
+d012	Alle 2 Sekunden ab Sekunde 1
+d013	Alle 21 Sekunden ab Sekunde 3
+d014	Alle 25 Sekunden ab Sekunde 10
+d015	Jede Minute
+d016	Jede Minute zur Sekunde 00
+d017	Alle 2 Minuten zur Sekunde 00
+d018	Alle 3 Minuten
+d019	Alle 5 Minuten
+d020	Alle 11 Minuten
+d021	Alle 12 Minuten zur Sekunde 00
+d022	Alle 21 Minuten
+d023	Alle 22 Minuten zur Sekunde 00
+d024	Alle 25 Minuten
+d025	Alle 15 Minuten ab Minute 5
+d026	Alle 2 Minuten ab Minute 1 zur Sekunde 00
+d027	Alle 21 Minuten ab Minute 3
+d028	Alle 22 Minuten ab Minute 7 zur Sekunde 00
+d029	Jede Stunde
+d030	Jede Stunde zur Sekunde 00
+d031	Alle 2 Stunden zur Sekunde 00
+d032	Alle 3 Stunden
+d033	Alle 5 Stunden
+d034	Alle 11 Stunden
+d035	Alle 12 Stunden zur Sekunde 00
+d036	Alle 21 Stunden
+d037	Alle 22 Stunden zur Sekunde 00
+d038	Alle 3 Stunden ab Stunde 1
+d039	Alle 5 Stunden ab Stunde 2 zur Sekunde 00
+d040	Alle 21 Stunden ab Stunde 1
+d041	Täglich um 09:00
+d042	Täglich um 09:00:30
+d043	Täglich um 09:00:00
+d044	Täglich um 23:30:45
+d045	Wöchentlich am Sonntag um 08:30
+d046	Wöchentlich am Montag um 08:30
+d047	Wöchentlich am Dienstag um 08:30
+d048	Wöchentlich am Mittwoch um 08:30
+d049	Wöchentlich am Donnerstag um 08:30
+d050	Wöchentlich am Freitag um 08:30
+d051	Wöchentlich am Samstag um 08:30
+d052	Wöchentlich am Montag, Dienstag, Mittwoch, Donnerstag, Freitag um 09:00
+d053	Wöchentlich am Sonntag, Samstag um 09:00
+d054	Wöchentlich am Sonntag, Montag, Freitag, Samstag um 09:00
+d055	Wöchentlich am Montag, Mittwoch, Freitag um 10:15:00
+d056	Wöchentlich am Montag, Dienstag, Mittwoch, Donnerstag, Freitag um 09:00:15
+d057	Monatlich am 1. um 09:00
+d058	Monatlich am 2. um 09:00
+d059	Monatlich am 3. um 09:00
+d060	Monatlich am 15. um 09:00
+d061	Monatlich am 21. um 09:00
+d062	Monatlich am 22. um 09:00
+d063	Monatlich am 23. um 09:00
+d064	Monatlich am 31. um 09:00
+d065	Monatlich am 1. um 12:00:00
+d066	Monatlich am 15. um 06:00:30
+d067	Monatlich am letzten Tag um 09:00
+d068	Monatlich am letzten Tag um 09:00:00
+d069	Monatlich 1 Tag vor dem letzten Tag um 09:00
+d070	Monatlich 2 Tage vor dem letzten Tag um 09:00
+d071	Monatlich 3 Tage vor dem letzten Tag um 09:00
+d072	Monatlich 5 Tage vor dem letzten Tag um 09:00
+d073	Monatlich 11 Tage vor dem letzten Tag um 09:00
+d074	Monatlich 21 Tage vor dem letzten Tag um 09:00
+d075	Monatlich 22 Tage vor dem letzten Tag um 09:00
+d076	Monatlich 30 Tage vor dem letzten Tag um 09:00
+d077	Monatlich am letzten Wochentag (Mo–Fr) um 09:00
+d078	Monatlich 1 Wochentag (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d079	Monatlich 2 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d080	Monatlich 3 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d081	Monatlich 5 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d082	Monatlich 11 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d083	Monatlich 21 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d084	Monatlich 22 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d085	Monatlich 30 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d086	Monatlich am nächstgelegenen Wochentag (Mo–Fr) zum letzten Tag um 09:00
+d087	Monatlich am nächstgelegenen Wochentag (Mo–Fr) zum Datum 1 Tag vor dem Monatsende um 09:00
+d088	Monatlich am nächstgelegenen Wochentag (Mo–Fr) zum Datum 2 Tage vor dem Monatsende um 09:00
+d089	Monatlich am nächstgelegenen Wochentag (Mo–Fr) zum Datum 5 Tage vor dem Monatsende um 09:00
+d090	Monatlich am nächstgelegenen Wochentag (Mo–Fr) zum 1. um 09:00
+d091	Monatlich am nächstgelegenen Wochentag (Mo–Fr) zum 2. um 09:00
+d092	Monatlich am nächstgelegenen Wochentag (Mo–Fr) zum 15. um 09:00:00
+d093	Monatlich am nächstgelegenen Wochentag (Mo–Fr) zum 31. um 09:00
+d094	Jährlich am 8. Januar um 09:00
+d095	Jährlich am 15. Februar um 09:00
+d096	Jährlich am 22. März um 09:00
+d097	Jährlich am 1. April um 09:00
+d098	Jährlich am 8. Mai um 09:00
+d099	Jährlich am 15. Juni um 09:00
+d100	Jährlich am 22. Juli um 09:00
+d101	Jährlich am 1. August um 09:00
+d102	Jährlich am 8. September um 09:00
+d103	Jährlich am 15. Oktober um 09:00
+d104	Jährlich am 22. November um 09:00
+d105	Jährlich am 1. Dezember um 09:00
+d106	Jährlich im Januar am letzten Tag um 09:00
+d107	Jährlich im Februar am letzten Wochentag (Mo–Fr) um 09:00
+d108	Jährlich im März 2 Tage vor dem letzten Tag um 09:00
+d109	Jährlich im April am nächstgelegenen Wochentag (Mo–Fr) zum 15. um 09:00
+d110	Jährlich im Mai 1 Wochentag (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d111	Jährlich im Juni am nächstgelegenen Wochentag (Mo–Fr) zum Datum 1 Tag vor dem Monatsende um 09:00:00
+d112	Jährlich im Juli 3 Tage vor dem letzten Tag um 09:00
+d113	Jährlich im August am nächstgelegenen Wochentag (Mo–Fr) zum 1. um 09:00
+d114	Jährlich im September 5 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d115	Jährlich im Oktober am nächstgelegenen Wochentag (Mo–Fr) zum letzten Tag um 09:00
+d116	Jährlich im November 1 Tag vor dem letzten Tag um 09:00
+d117	Jährlich im Dezember 2 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) um 09:00
+d118	Jährlich am 1. Januar um 09:00
+d119	Jährlich am 25. Dezember um 07:30:00
+d120	Täglich um 09:00 im Februar
+d121	Täglich um 09:00 im Februar, September
+d122	Täglich um 09:00 im Jahr 2027
+d123	Täglich um 09:00 im März, April, Mai der Jahre 2027, 2028
+d124	Täglich um 09:00:00 im Juni 2030
+d125	Um 09:00 im Jahr 2027 jeden Monat am 15.
+d126	Um 09:00 im Jahr 2027 jeden Montag
+d127	Um 09:00 im Jahr 2027 jeden Monat am letzten Tag
+d128	Um 09:00 im Februar, März am 15.
+d129	Um 09:00 im Februar, März am letzten Tag
+d130	Um 09:00 im Februar, März am nächstgelegenen Wochentag (Mo–Fr) zum 15.
+d131	Um 09:00 jeden Monat am 1., am 2. und am 3.
+d132	Um 09:00 jeden Monat am 1. und am 15.
+d133	Um 09:00 im Januar jeden Montag
+d134	Um 09:00 im März jeden Dienstag
+d135	Um 09:00 im April jeden Mittwoch
+d136	Um 09:00 im Mai jeden Donnerstag
+d137	Um 09:00 im Juli jeden Freitag
+d138	Um 09:00 im August jeden Samstag
+d139	Um 09:00 im Oktober jeden Sonntag
+d140	Um 09:00 jeden Monat am 15., aber nur an einem Montag
+d141	Um 09:00 jeden Monat am 15. sowie jeden Montag
+d142	Um 09:00 jeden Monat am 1. und am 15., aber nur an einem Montag, an einem Dienstag, an einem Mittwoch, an einem Donnerstag oder an einem Freitag
+d143	Um 09:00 jeden Monat am 1. und am 15. sowie jeden Montag, jeden Dienstag, jeden Mittwoch, jeden Donnerstag und jeden Freitag
+d144	Um 09:00 im Jahr 2026 jeden Monat am 13., aber nur an einem Freitag
+d145	Um 09:00:00 jeden Monat am 13. sowie jeden Donnerstag
+d146	Um 09:00 am ersten Montag jedes Monats
+d147	Um 09:00 am ersten Dienstag jedes Monats
+d148	Um 09:00 am ersten Mittwoch jedes Monats
+d149	Um 09:00:00 am ersten Donnerstag jedes Monats
+d150	Um 09:00 am ersten Freitag jedes Monats
+d151	Um 09:00 am ersten Samstag jedes Monats
+d152	Um 09:00 am ersten Sonntag jedes Monats
+d153	Um 09:00 am zweiten Montag jedes Monats
+d154	Um 09:00 am zweiten Dienstag jedes Monats
+d155	Um 09:00:00 am zweiten Mittwoch jedes Monats
+d156	Um 09:00 am zweiten Donnerstag jedes Monats
+d157	Um 09:00 am zweiten Freitag jedes Monats
+d158	Um 09:00 am zweiten Samstag jedes Monats
+d159	Um 09:00 am zweiten Sonntag jedes Monats
+d160	Um 09:00 am dritten Montag jedes Monats
+d161	Um 09:00:00 am dritten Dienstag jedes Monats
+d162	Um 09:00 am dritten Mittwoch jedes Monats
+d163	Um 09:00 am dritten Donnerstag jedes Monats
+d164	Um 09:00 am dritten Freitag jedes Monats
+d165	Um 09:00 am dritten Samstag jedes Monats
+d166	Um 09:00:00 am dritten Sonntag jedes Monats
+d167	Um 09:00:00 am vierten Montag jedes Monats
+d168	Um 09:00 am vierten Dienstag jedes Monats
+d169	Um 09:00 am vierten Mittwoch jedes Monats
+d170	Um 09:00 am vierten Donnerstag jedes Monats
+d171	Um 09:00 am vierten Freitag jedes Monats
+d172	Um 09:00:00 am vierten Samstag jedes Monats
+d173	Um 09:00 am vierten Sonntag jedes Monats
+d174	Um 09:00 am fünften Montag jedes Monats
+d175	Um 09:00 am fünften Dienstag jedes Monats
+d176	Um 09:00 am fünften Mittwoch jedes Monats
+d177	Um 09:00 am fünften Donnerstag jedes Monats
+d178	Um 09:00:00 am fünften Freitag jedes Monats
+d179	Um 09:00 am fünften Samstag jedes Monats
+d180	Um 09:00 am fünften Sonntag jedes Monats
+d181	Um 09:00 am letzten Montag jedes Monats
+d182	Um 09:00 am letzten Dienstag jedes Monats
+d183	Um 09:00 am letzten Mittwoch jedes Monats
+d184	Um 09:00 am letzten Donnerstag jedes Monats
+d185	Um 09:00 am letzten Freitag jedes Monats
+d186	Um 09:00 am letzten Samstag jedes Monats
+d187	Um 09:00 am letzten Sonntag jedes Monats
+d188	Um 09:00 im Februar jeden Montag und jeden Samstag
+d189	Um 09:00 jeden Samstag und am letzten Montag jedes Monats
+d190	Um 09:00 jeden Dienstag, am zweiten Montag jedes Monats und am letzten Freitag jedes Monats
+d191	Um 09:00 im Februar am 15., aber nur an einem Montag oder an einem Samstag
+d192	Um 09:00 im Februar am 15. sowie jeden Montag und jeden Samstag
+d193	Um 09:00 im Februar am 15. und am 16., aber nur an einem Montag oder an einem Samstag
+d194	Um 09:00 im Februar am 15. und am 16. sowie jeden Montag und jeden Samstag
+d195	Zu den Zeiten (Stunde: 8, 10; Minute: 10, 40; Sekunde: 0) im April am 5. und 2 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr), aber nur an einem Samstag oder am fünften Montag des Monats
+d196	Um 09:00:00 jeden Monat am nächstgelegenen Wochentag (Mo–Fr) zum 7., am letzten Wochentag (Mo–Fr) und 3 Tage vor dem letzten Tag
+d197	Um 09:00:00 im Februar, September 2027 am nächstgelegenen Wochentag (Mo–Fr) zum 7., am letzten Wochentag (Mo–Fr) und 3 Tage vor dem letzten Tag, aber nur an einem Dienstag, am ersten Mittwoch des Monats oder am letzten Freitag des Monats
+d198	Um 09:00 jeden Monat am 15. und am letzten Tag
+d199	Um 09:00 jeden Monat 1 Tag vor dem letzten Tag, 1 Wochentag (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) und am nächstgelegenen Wochentag (Mo–Fr) zum Datum 1 Tag vor dem Monatsende
+d200	Um 09:00 jeden Monat 2 Tage vor dem letzten Tag, 3 Wochentage (Mo–Fr) vor dem letzten Wochentag (Mo–Fr) und am nächstgelegenen Wochentag (Mo–Fr) zum Datum 2 Tage vor dem Monatsende
+d201	Um 09:00 jeden Samstag
+d202	Um 09:00 am dritten Montag jedes Monats und am letzten Freitag jedes Monats
+d203	Um 09:00 jeden Monat am 1. und am letzten Tag sowie am ersten Montag jedes Monats und am letzten Freitag jedes Monats
+d204	Um 09:00 jeden Monat am 1. und am letzten Tag, aber nur am ersten Montag des Monats oder am letzten Freitag des Monats
+d205	Um 09:00 jeden Monat am 15. und am nächstgelegenen Wochentag (Mo–Fr) zum 2., aber nur an einem Mittwoch
+d206	Täglich um 09:00 und 09:30
+d207	Täglich um 09:00, 09:20 und 09:40
+d208	Täglich um 06:12, 06:47, 19:12 und 19:47
+d209	Täglich um 09:00, 09:10, 09:20, 09:30 und 09:40
+d210	Täglich um 09:00, 09:30, 10:00, 10:30, 11:00 und 11:30
+d211	Täglich um 09:00:00 und 09:00:30
+d212	Täglich um 09:00:00 und 09:30:00
+d213	Um 09:00 und 09:30 jeden Montag, jeden Dienstag, jeden Mittwoch, jeden Donnerstag und jeden Freitag
+d214	Um 09:00 und 09:30 jeden Monat am 1.
+d215	Täglich zu den Zeiten (Stunde: 8, 9, 10; Minute: 0, 20, 40)
+d216	Täglich zu den Zeiten (Stunde: 8, 9, 10; Minute: 0, 20, 40; Sekunde: 0)
+d217	Täglich um 09:00:00, 09:00:15, 09:00:30 und 09:00:45
+d218	Zu den Zeiten (Stunde: beliebig; Minute: 0, 30) jeden Montag
+d219	Zu den Zeiten (Stunde: beliebig; Minute: 15) jeden Montag
+d220	Täglich zu den Zeiten (Stunde: beliebig; Minute: 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55; Sekunde: 30)
+d221	Zu den Zeiten (Stunde: beliebig; Minute: 0) jeden Monat am 1.
+d222	Täglich zu den Zeiten (Stunde: 9; Minute: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+d223	Täglich um 09:00:00
+d224	Eine dieser Regeln: Wöchentlich am Montag, Dienstag, Mittwoch, Donnerstag, Freitag um 09:00; Wöchentlich am Sonntag, Samstag um 11:00
+d225	Eine dieser Regeln: Täglich um 09:00; Täglich um 00:00
+d226	Eine dieser Regeln: Monatlich am 1. um 09:00; Monatlich am 15. um 09:00; Monatlich am letzten Tag um 18:00
+d227	Eine dieser Regeln: Um 09:00:00 am ersten Montag jedes Monats; Um 09:00:00 am letzten Freitag jedes Monats
+d228	Täglich um 09:00. Ausgenommen: Monatlich am 1. um 09:00
+d229	Täglich um 09:00. Ausgenommen: Eine dieser Regeln: Monatlich am 1. um 09:00; Monatlich am 15. um 09:00
+d230	Eine dieser Regeln: Wöchentlich am Montag, Dienstag, Mittwoch, Donnerstag, Freitag um 09:00; Wöchentlich am Sonntag, Samstag um 11:00. Ausgenommen: Jährlich am 25. Dezember um 09:00
+d231	Eine dieser Regeln: Alle 15 Minuten; Wöchentlich am Sonntag um 00:00. Ausgenommen: Täglich zu den Zeiten (Stunde: 0, 1, 2, 3, 4, 5, 6; Minute: 0, 15, 30, 45)
+d232	Wöchentlich am Montag, Dienstag, Mittwoch, Donnerstag, Freitag um 09:00. Ausgenommen: Täglich um 09:00 im Dezember 2026
+d233	Um 09:00 jeden Monat am 15. sowie jeden Tag Nr. 8 der Woche
+d234	Zu den Zeiten (Stunde: 8, 9, 10; Minute: 0, 20, 40) jeden Monat am 15. sowie jeden Montag
+d235	Um 09:00 in den Jahren 2027, 2028 jeden Monat am 15.
+d236	Täglich um 09:00 in den Jahren 2027, 2028
+d237	Um 09:00 in den Jahren 2027, 2028 jeden Montag und jeden Freitag
+d238	Um 09:00 im Februar der Jahre 2027, 2028 am letzten Tag

@@ -28,6 +28,7 @@ uses
   maxCron.Coordination.FileLock in '..\maxCron.Coordination.FileLock.pas',
   maxCron.Holidays in '..\maxCron.Holidays.pas',
   maxCron.Plan in '..\maxCron.Plan.pas',
+  maxCron.Plan.Language in '..\maxCron.Plan.Language.pas',
   maxCron in '..\maxCron.pas',
   TestCronTextParity in 'unit\TestCronTextParity.pas',
   {$IFDEF MSWINDOWS}
@@ -59,6 +60,7 @@ uses
   TestCalendarTimeZone in 'unit\TestCalendarTimeZone.pas',
   TestChaosFaultInjection in 'unit\TestChaosFaultInjection.pas',
   TestCronFuzzOracle in 'unit\TestCronFuzzOracle.pas',
+  TestCronDescribeLanguages in 'unit\TestCronDescribeLanguages.pas',
   TestCronQuery in 'unit\TestCronQuery.pas',
   TestDispatchStartFailures in 'unit\TestDispatchStartFailures.pas',
   TestExecutionLimit in 'unit\TestExecutionLimit.pas',
@@ -135,6 +137,7 @@ begin
     TDUnitX.RegisterTestFixture(TTestCalendarTimeZone);
     TDUnitX.RegisterTestFixture(TTestChaosFaultInjection);
     TDUnitX.RegisterTestFixture(TTestCronFuzzOracle);
+    TDUnitX.RegisterTestFixture(TTestCronDescribeLanguages);
     TDUnitX.RegisterTestFixture(TTestCronQuery);
     TDUnitX.RegisterTestFixture(TTestDispatchStartFailures);
     TDUnitX.RegisterTestFixture(TTestExecutionLimit);
