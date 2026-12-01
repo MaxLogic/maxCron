@@ -48,6 +48,7 @@ All notable user-visible changes to this project will be documented in this file
 - Reorganized the README around using the library, with a console quick start and corrected examples. Build, test and benchmark documentation moved to `DEVELOPMENT.md`.
 
 ### Fixed
+- On Windows, shared-job state writes can recover from error 1224 when a reader has a mapped view of a stale temporary state file. Failed writes preserve the last committed state.
 - `Free` reports a drain timeout when scheduler work outlasts its grace period. Calling `Free` from one of the scheduler's own callbacks still raises immediately.
 - An edit inside an interval expiry callback now rechecks the remaining batch. Explicit disable cancels its outstanding tickets, and changed validity bounds suppress slots outside the revised window.
 - Interval deadlines now use whole UTC milliseconds, rounded down to the checkpoint precision. Fixed-delay callbacks may become due less than 1 ms sooner after completion. After restore, interval deadlines match the live schedule to the millisecond. With less than 1 ms of clock skew, wakes at least 1 ms from every deadline deliver the same slots. A wake within 1 ms of a deadline may resolve as it would with that much clock jitter.

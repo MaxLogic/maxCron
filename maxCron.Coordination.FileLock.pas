@@ -314,13 +314,28 @@ begin
 end;
 
 function OpenStateFile(const aPath: string; aForWrite: Boolean): TRunFileHandle;
+var
+  lError: Cardinal;
 begin
-  if aForWrite then
-    Result := CreateFileW(PWideChar(aPath), GENERIC_WRITE, cShareAll, nil,
-      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0)
-  else
-    Result := CreateFileW(PWideChar(aPath), GENERIC_READ, cShareAll, nil,
-      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if not aForWrite then
+    Exit(CreateFileW(PWideChar(aPath), GENERIC_READ, cShareAll, nil,
+      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0));
+
+  Result := CreateFileW(PWideChar(aPath), GENERIC_WRITE, cShareAll, nil,
+    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  if (Result <> cInvalidRunFile) or (LastFileError <> ERROR_USER_MAPPED_FILE) then
+    Exit;
+
+  // The key lock is held and this path is the unpublished temp file.
+  // A mapped view can outlive the name even when Windows refuses to truncate it.
+  if not DeleteFileW(PWideChar(aPath)) then
+  begin
+    lError := LastFileError;
+    if lError <> cMissingFile then
+      RaiseFileError('DeleteFileW', aPath, lError);
+  end;
+  Result := CreateFileW(PWideChar(aPath), GENERIC_WRITE, cShareAll, nil,
+    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
 end;
 
 function ReadStateChunk(aHandle: TRunFileHandle; aBuffer: PAnsiChar; aCount: Integer;

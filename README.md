@@ -44,6 +44,13 @@ to the project:
 - For file-based run coordination, add `maxCron.Coordination.pas` and
   `maxCron.Coordination.FileLock.pas`.
 
+On Windows, the file coordinator publishes shared-job state by replacing the
+state file after flushing a temporary file. If a reader has mapped an old
+`.state.tmp` file and Windows refuses to truncate it, the coordinator removes
+that temporary name and tries to create it again once. If Windows blocks the
+removal, creation or replacement, the coordination error includes the operation,
+path and OS error code. The last committed `.state` stays intact.
+
 Keep `maxCron.inc` and `maxCron.Internal.TimeZoneNames.inc` beside them. For
 Delphi, also add `lib/MaxLogicFoundation` to the search path. Free Pascal builds
 use only the RTL; see [Free Pascal (FPC)](#free-pascal-fpc).

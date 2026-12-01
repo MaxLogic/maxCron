@@ -24,6 +24,10 @@ type
     [Test] procedure StateRoundTripGolden;
     [Test] procedure CorruptStateVariants;
     [Test] procedure TruncatedStateReportsCorruption;
+    {$IFDEF MSWINDOWS}
+    [Test] procedure MappedStateCanBeCorrupted;
+    [Test] procedure MappedStateAndStaleTempCanBeReplaced;
+    {$ENDIF}
     [Test] procedure OrphanWriteFailurePreventsClaim;
     [Test] procedure CreatesMissingFolder;
     [Test] procedure FolderPathIsAFile;
@@ -106,21 +110,80 @@ end;
 procedure WriteBytes(const aPath: string; const aBytes: AnsiString);
 var
   lHandle: THandle;
-  lFile: THandleStream;
+  {$IFDEF MSWINDOWS}
+  lTempPath: string;
+  {$ENDIF}
+
+  procedure WriteAndClose(aHandle: THandle);
+  var
+    lFile: THandleStream;
+  begin
+    lFile := nil;
+    try
+      lFile := THandleStream.Create(aHandle);
+      if Length(aBytes) > 0 then
+        lFile.WriteBuffer(aBytes[1], Length(aBytes));
+    finally
+      lFile.Free;
+      {$IFDEF FPC}SysUtils{$ELSE}System.SysUtils{$ENDIF}.FileClose(aHandle);
+    end;
+  end;
+
 begin
   lHandle := {$IFDEF FPC}SysUtils{$ELSE}System.SysUtils{$ENDIF}.FileCreate(aPath);
-  if lHandle = THandle(-1) then
+  if lHandle <> THandle(-1) then
+  begin
+    WriteAndClose(lHandle);
+    Exit;
+  end;
+  {$IFDEF MSWINDOWS}
+  if GetLastError = ERROR_USER_MAPPED_FILE then
+  begin
+    // A scanner can map an earlier variant. Publish the exact new bytes under the same name.
+    lTempPath := aPath + '.fixture';
+    lHandle := CreateFileW(PWideChar(lTempPath), GENERIC_WRITE, 0, nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+    if lHandle = INVALID_HANDLE_VALUE then
+      RaiseLastOSError;
+    try
+      WriteAndClose(lHandle);
+      if not MoveFileExW(PWideChar(lTempPath), PWideChar(aPath), MOVEFILE_REPLACE_EXISTING) then
+        RaiseLastOSError;
+    except
+      // Preserve the write or rename exception if removing the fixture temp fails.
+      DeleteFileW(PWideChar(lTempPath));
+      raise;
+    end;
+    Exit;
+  end;
+  {$ENDIF}
+  RaiseLastOSError;
+end;
+
+{$IFDEF MSWINDOWS}
+function MapReadOnly(const aPath: string): Pointer;
+var
+  lFile, lMapping: THandle;
+begin
+  lFile := CreateFileW(PWideChar(aPath), GENERIC_READ, FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+    nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if lFile = INVALID_HANDLE_VALUE then
     RaiseLastOSError;
-  lFile := nil;
   try
-    lFile := THandleStream.Create(lHandle);
-    if Length(aBytes) > 0 then
-      lFile.WriteBuffer(aBytes[1], Length(aBytes));
+    lMapping := CreateFileMappingW(lFile, nil, PAGE_READONLY, 0, 0, nil);
+    if lMapping = 0 then
+      RaiseLastOSError;
+    try
+      Result := MapViewOfFile(lMapping, FILE_MAP_READ, 0, 0, 0);
+      if Result = nil then
+        RaiseLastOSError;
+    finally
+      CloseHandle(lMapping);
+    end;
   finally
-    lFile.Free;
-    {$IFDEF FPC}SysUtils{$ELSE}System.SysUtils{$ENDIF}.FileClose(lHandle);
+    CloseHandle(lFile);
   end;
 end;
+{$ENDIF}
 
 function ReadBytes(const aPath: string): AnsiString;
 var
@@ -452,6 +515,74 @@ begin
     RemoveFolder(lFolder);
   end;
 end;
+
+{$IFDEF MSWINDOWS}
+procedure TTestFileRunCoordinator.MappedStateCanBeCorrupted;
+var
+  lFolder, lPath: string;
+  lLock: IMaxCronRunLock;
+  lState: TmaxCronRunState;
+  lView: Pointer;
+begin
+  lFolder := NewFolder;
+  try
+    lLock := TakeLock(lFolder);
+    lPath := ChildPath(lFolder, cStem + '.state');
+    WriteCompleted(lLock, cInstant);
+    lView := MapReadOnly(lPath);
+    try
+      WriteBytes(lPath, cHeader);
+      AssertRead(srCorrupt, lLock.ReadState(lState));
+      Assert.IsTrue(ReadBytes(lPath) = cHeader, 'the fixture must publish the exact corrupt bytes');
+      Assert.IsTrue(CompareMem(lView, PAnsiChar(cGolden), Length(cGolden)), 'the old view must remain intact');
+    finally
+      UnmapViewOfFile(lView);
+    end;
+  finally
+    lLock := nil;
+    RemoveFolder(lFolder);
+  end;
+end;
+
+procedure TTestFileRunCoordinator.MappedStateAndStaleTempCanBeReplaced;
+const
+  cStaleTemp: AnsiString = 'unfinished replacement';
+var
+  lFolder, lPath, lTempPath: string;
+  lLock: IMaxCronRunLock;
+  lState: TmaxCronRunState;
+  lStateView, lTempView: Pointer;
+begin
+  lFolder := NewFolder;
+  try
+    lLock := TakeLock(lFolder);
+    lPath := ChildPath(lFolder, cStem + '.state');
+    lTempPath := lPath + '.tmp';
+    WriteCompleted(lLock, cInstant);
+    WriteBytes(lTempPath, cStaleTemp);
+    lStateView := MapReadOnly(lPath);
+    try
+      lTempView := MapReadOnly(lTempPath);
+      try
+        WriteCompleted(lLock, cInstant + 1);
+        AssertRead(srValid, lLock.ReadState(lState));
+        Assert.AreEqual<Int64>(cInstant + 1, lState.StartedUtcUs);
+        Assert.AreEqual<Int64>(cInstant + 1, lState.CompletedUtcUs);
+        Assert.IsFalse(FileExists(lTempPath), 'successful replacement consumes the temp');
+        Assert.IsTrue(CompareMem(lStateView, PAnsiChar(cGolden), Length(cGolden)), 'the old state view must remain intact');
+        Assert.IsTrue(CompareMem(lTempView, PAnsiChar(cStaleTemp), Length(cStaleTemp)), 'the stale temp view must remain intact');
+      finally
+        UnmapViewOfFile(lTempView);
+      end;
+    finally
+      UnmapViewOfFile(lStateView);
+    end;
+  finally
+    lLock := nil;
+    RemoveFolder(lFolder);
+  end;
+end;
+{$ENDIF}
 
 procedure TTestFileRunCoordinator.OrphanWriteFailurePreventsClaim;
 var
