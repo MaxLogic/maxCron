@@ -66,6 +66,11 @@ begin
         TInterlocked.Increment(Count);
       end;
     Evt.Run;
+    {$IFDEF MAXCRON_TESTS}
+    // The test build starts with the native timer stopped. The same fixture
+    // exercises constructor auto-start when built without MAXCRON_TESTS.
+    Cron.StartTimerForTests(1000);
+    {$ENDIF}
 
     Sw := TStopwatch.StartNew;
     while (TInterlocked.CompareExchange(Count, 0, 0) = 0) and (Sw.ElapsedMilliseconds < 5000) do

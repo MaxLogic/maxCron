@@ -22,6 +22,8 @@ const
 type
   TVirtualSettle = (vsAll, vsAdmission);
 
+  TVirtualMainThreadPump = procedure;
+
   TVirtualTimer = class
   private
     fLock: TCriticalSection;
@@ -38,6 +40,8 @@ type
     fReleased: Integer;
     fInHook: Integer;
     fOwnerThread: TThreadID;
+    fMainThreadPump: TVirtualMainThreadPump;
+    fPumping: Boolean;
     fTimerAdmissions, fForeignAdmissions: Integer;
     fAdmissionHook: TmaxCronAdmissionHook;
     fHolds: TList<TEvent>;
@@ -52,9 +56,10 @@ type
   public
     constructor Create(const aStartMonoUs, aStartUtcUs: Int64);
     destructor Destroy; override;
-    procedure Start(const aCron: TmaxCron);
+    procedure Start(const aCron: TmaxCron; const aMainThreadPump: TVirtualMainThreadPump = nil);
     procedure Settle(const aSettle: TVirtualSettle);
     procedure Step(const aSettle: TVirtualSettle = vsAll);
+    procedure StepWithoutPumping;
     procedure RunUntil(const aMonoUs: Int64; const aSettle: TVirtualSettle = vsAll);
     procedure Advance(const aDeltaUs: Int64);
     procedure JumpWall(const aDeltaUs: Int64);
@@ -118,6 +123,12 @@ begin
   if aPoint = cCronBeforeExecutionForTests then
   begin
     if TThread.CurrentThread.ThreadID = fOwnerThread then
+    begin
+      if fPumping then
+        TInterlocked.Increment(fTimerAdmissions)
+      else
+        TInterlocked.Increment(fForeignAdmissions);
+    end else if Assigned(fMainThreadPump) then
       TInterlocked.Increment(fForeignAdmissions)
     else
       TInterlocked.Increment(fTimerAdmissions);
@@ -277,14 +288,28 @@ begin
 end;
 
 procedure TVirtualTimer.Resume(const aPollOnly: Boolean);
+var
+  lTicksBefore, lSpinBefore, lTicks, lSpin, lExceptions: UInt64;
 begin
+  lTicksBefore := 0;
+  lSpinBefore := 0;
+  if Assigned(fMainThreadPump) then
+    fCron.GetTimerDiagnosticsForTests(lTicksBefore, lSpinBefore, lExceptions);
   fPollOnly := aPollOnly;
   fResume.SetEvent;
   WaitParked;
+  if Assigned(fMainThreadPump) then
+  begin
+    // The main thread cannot clear the queued tick until it pumps messages.
+    fCron.GetTimerDiagnosticsForTests(lTicks, lSpin, lExceptions);
+    Assert.IsTrue((lTicks - lTicksBefore <= 1) and (lSpin = lSpinBefore),
+      'VCL timer repeated a tick or hit the spin guard before pumping');
+  end;
 end;
 
-procedure TVirtualTimer.Start(const aCron: TmaxCron);
+procedure TVirtualTimer.Start(const aCron: TmaxCron; const aMainThreadPump: TVirtualMainThreadPump);
 begin
+  fMainThreadPump := aMainThreadPump;
   fCron := aCron;
   fCron.SetTimerWaitHookForTests(OnWait);
   fCron.StartTimerForTests(1000);
@@ -298,6 +323,19 @@ var
 begin
   lWatch := TStopwatch.StartNew;
   repeat
+    if Assigned(fMainThreadPump) then
+    begin
+      fPumping := True;
+      try
+        fMainThreadPump();
+      finally
+        fPumping := False;
+      end;
+      if (aSettle = vsAdmission) or (GetMaxCronLiveExecutionsForTests(fCron) = 0) then
+        Exit;
+      TThread.Sleep(1);
+      Continue;
+    end;
     while CheckSynchronize(0) do
       ;
     if (aSettle = vsAdmission) or (GetMaxCronLiveExecutionsForTests(fCron) = 0) then
@@ -318,13 +356,28 @@ begin
   Settle(aSettle);
 end;
 
-procedure TVirtualTimer.RunUntil(const aMonoUs: Int64; const aSettle: TVirtualSettle);
-var
-  lGuard, lParks: Integer;
-  lDeadline: Int64;
+procedure TVirtualTimer.StepWithoutPumping;
 begin
+  Resume(False);
+end;
+
+procedure TVirtualTimer.RunUntil(const aMonoUs: Int64; const aSettle: TVirtualSettle);
+const
+  cMaxVclStalledCycles = 8;
+var
+  lGuard, lParks, lAdmissions, lStalledCycles: Integer;
+  lDeadline, lPreviousMonoUs: Int64;
+begin
+  lAdmissions := 0;
+  lPreviousMonoUs := 0;
+  lStalledCycles := 0;
   for lGuard := 1 to 100000 do
   begin
+    if Assigned(fMainThreadPump) then
+    begin
+      lPreviousMonoUs := MonoUs;
+      lAdmissions := TimerAdmissions;
+    end;
     fLock.Acquire;
     try
       lDeadline := fParkMonoUs + fParkDelayUs;
@@ -333,25 +386,32 @@ begin
       fLock.Release;
     end;
     if lDeadline <= aMonoUs then
+      Step(aSettle)
+    else begin
+      // A pending Wake shortens the wait; let the thread recompute before stopping.
+      Resume(True);
+      if Parks <> lParks then
+        Settle(aSettle)
+      else begin
+        fLock.Acquire;
+        try
+          if fMonoUs < aMonoUs then
+            fMonoUs := aMonoUs;
+        finally
+          fLock.Release;
+        end;
+        Exit;
+      end;
+    end;
+    if Assigned(fMainThreadPump) then
     begin
-      Step(aSettle);
-      Continue;
+      if (MonoUs > lPreviousMonoUs) or (TimerAdmissions > lAdmissions) then
+        lStalledCycles := 0
+      else
+        Inc(lStalledCycles);
+      Assert.IsTrue(lStalledCycles < cMaxVclStalledCycles,
+        'VCL timer wake cycles made no clock or callback admission progress');
     end;
-    // A pending Wake shortens the wait; let the thread recompute before stopping.
-    Resume(True);
-    if Parks <> lParks then
-    begin
-      Settle(aSettle);
-      Continue;
-    end;
-    fLock.Acquire;
-    try
-      if fMonoUs < aMonoUs then
-        fMonoUs := aMonoUs;
-    finally
-      fLock.Release;
-    end;
-    Exit;
   end;
   FailWatchdog('no progress (timer spins)');
 end;
@@ -417,7 +477,7 @@ begin
     raise aFirstError;
   if lTeardown <> '' then
     Assert.Fail('Virtual timer teardown: ' + lTeardown);
-  Assert.AreEqual(0, lForeign, 'dispatch outside the timer thread');
+  Assert.AreEqual(0, lForeign, 'dispatch outside the timer thread or its main-thread pump');
 end;
 
 procedure AssertVirtualTimerResolution(const aCron: TmaxCron; const aMode: string);

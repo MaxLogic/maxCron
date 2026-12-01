@@ -20,7 +20,8 @@ uses
   maxCron.Coordination in '..\maxCron.Coordination.pas',
   maxCron in '..\maxCron.pas',
   TestVclBackend in 'unit\TestVclBackend.pas',
-  TestVclDeadline in 'unit\TestVclDeadline.pas';
+  TestVclDeadline in 'unit\TestVclDeadline.pas'{$IFDEF MAXCRON_TESTS},
+  TestVirtualTimer in 'unit\TestVirtualTimer.pas'{$ENDIF};
 
 var
   Runner: ITestRunner;

@@ -82,6 +82,7 @@
     </PropertyGroup>
     <Import Project="..\..\..\MaxLogicFoundation\MaxLogicDefault.optset" Condition="'$(Base)'!='' And Exists('..\..\..\MaxLogicFoundation\MaxLogicDefault.optset')"/>
     <PropertyGroup Condition="'$(Base)'!=''">
+        <DCC_Define>MAXCRON_TESTS;$(DCC_Define)</DCC_Define>
         <DCC_DcuOutput>.\$(Platform)\$(Config)\dcu\maxCronVclTests</DCC_DcuOutput>
         <DCC_E>false</DCC_E>
         <DCC_F>false</DCC_F>
@@ -165,6 +166,7 @@
         <DCCReference Include="..\maxCron.Coordination.pas"/>
         <DCCReference Include="..\maxCron.pas"/>
         <DCCReference Include="unit\TestVclDeadline.pas"/>
+        <DCCReference Include="unit\TestVirtualTimer.pas"/>
         <DCCReference Include="unit\TestVclBackend.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
