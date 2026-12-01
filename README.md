@@ -878,6 +878,39 @@ begin
 end;
 ```
 
+### Previewing an event's runs
+
+`Event.GetUpcomingRuns(10)` returns up to ten occurrences from the event's
+current schedule. `Event.GetRunsBetween(StartUtc, EndUtc)` rounds both UTC
+bounds to the nearest millisecond and uses an inclusive start and exclusive
+end. Both return arrays of `TMaxCronPreviewRun`.
+`UtcUs` gives the scheduled instant in microseconds, `Utc` gives it as a UTC
+`TDateTime` at millisecond precision, and `LocalTime` gives the scheduled wall
+time in the event's zone. LOCAL and interval events use the system zone.
+
+Preview uses the live occurrence search, including the event's time zone,
+DST policies, date exclusions, weekdays-only setting, blackout and validity
+window. It leaves the event state unchanged. A paused event previews the
+schedule that an immediate `Resume` would produce. Disabled or unparsed
+events return an empty array.
+
+Preview starts from the pending due and uses the event's misfire policy to
+select overdue occurrences. Entries identify runs by scheduled due, and
+windows filter by that due. Preview assumes no edits, manual runs or restarts
+and models neither catch-up pacing nor callback duration. Fixed-delay
+successors assume instantaneous completion at the later of now and the due.
+
+All reserved executions, including queued `RunNow` calls, count against the
+preview's remaining execution limit. With `omSerializeCoalesce`, a scheduled
+occurrence can reuse a queued `RunNow` reservation even when preview is empty.
+
+Both methods are capped at `cCronQueryDefaultLimit` (10,000). Pass a third
+argument to `GetRunsBetween` for a smaller result limit. For a cron event with
+an execution limit, the range query walks earlier occurrences to determine
+how much capacity remains at the requested window. A cron preview can return
+a partial list if its search reaches its limit or the event is reconfigured
+during the query.
+
 ### Previous occurrences and range queries
 
 `TCronSchedulePlan` also searches backwards and queries a time window:
@@ -1549,7 +1582,8 @@ lEvent := lCron.Add('job', '* * * * *', lCallback);
 ## Upgrading
 
 Rebuild consumers against the updated library. Custom `IMaxCronEvent`
-implementations need to add `Pause`, `Resume`, `RunNow` and `GetPaused`.
+implementations need to add `Pause`, `Resume`, `RunNow`, `GetPaused`,
+`GetUpcomingRuns` and `GetRunsBetween`.
 `TMaxCronPersistedEvent` has a new record layout. Update custom stores to read
 and write the two pause fields, using a 64-bit integer for `PausedRemainingMs`
 and defaults for older rows.

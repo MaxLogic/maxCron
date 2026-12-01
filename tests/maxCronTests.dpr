@@ -56,6 +56,7 @@ uses
   TestCoordinationMultiProcess in 'unit\TestCoordinationMultiProcess.pas',
   TestFileRunCoordinator in 'unit\TestFileRunCoordinator.pas',
   TestHolidays in 'unit\TestHolidays.pas',
+  TestEventPreview in 'unit\TestEventPreview.pas',
   TestPauseResume in 'unit\TestPauseResume.pas',
   TestRunContext in 'unit\TestRunContext.pas',
   TestRunCoordination in 'unit\TestRunCoordination.pas',
@@ -136,6 +137,7 @@ begin
     TDUnitX.RegisterTestFixture(TTestCoordinationMultiProcess);
     TDUnitX.RegisterTestFixture(TTestFileRunCoordinator);
     TDUnitX.RegisterTestFixture(TTestHolidays);
+    TDUnitX.RegisterTestFixture(TTestEventPreview);
     TDUnitX.RegisterTestFixture(TTestPauseResume);
     TDUnitX.RegisterTestFixture(TTestRunContext);
     TDUnitX.RegisterTestFixture(TTestRunCoordination);

@@ -115,6 +115,9 @@ type
     function Resume: Boolean; virtual; abstract;
     function RunNow: Boolean; virtual; abstract;
     function GetPaused: Boolean; virtual; abstract;
+    function GetUpcomingRuns(const aCount: Integer): maxCron.TMaxCronPreviewRuns; virtual; abstract;
+    function GetRunsBetween(const aStartUtc, aEndUtc: TDateTime;
+      const aLimit: Integer = cCronQueryDefaultLimit): maxCron.TMaxCronPreviewRuns; virtual; abstract;
   end;
 
 

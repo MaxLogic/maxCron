@@ -5,6 +5,7 @@ All notable user-visible changes to this project will be documented in this file
 ## [Unreleased]
 
 ### Added
+- `IMaxCronEvent.GetUpcomingRuns` and `GetRunsBetween` preview cron and interval occurrences using the scheduler's time zone, exclusions, validity and remaining execution limit. Results include the scheduled UTC instant and local time.
 - `IMaxCronEvent.Pause`, `Resume` and `Paused` freeze interval countdowns and skip missed cron occurrences. `RunNow` requests an extra run under the event's overlap and execution limit policies. The new `TMaxCronPersistedEvent` layout adds `Paused` and 64-bit `PausedRemainingMs` for stores to persist. Older rows default to unpaused.
 - Schedule callbacks and dead-letter handlers can read their occurrence's scheduled UTC instant and attempt number through `TryGetCurrentCronRun`.
 - `TCronSchedulePlan.Describe(aLanguage)` and `Describe(aLanguageTag)` describe cron plans in 16 languages: en, de, fr, es, ru, tr, it, ja, ko, zh-Hans, zh-Hant, pt-BR, es-419, pl, id and nl. The new unit `maxCron.Plan.Language` holds the phrase tables, `TCronLanguage`, `CronLanguageTag` and `TryCronLanguageFromTag`; unknown tags and out-of-range `TCronLanguage` values fall back to English. `CronLanguageTable` returns a copy of a phrase table. Plain `Describe` stays English and unchanged.

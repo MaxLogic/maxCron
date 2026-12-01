@@ -38,6 +38,7 @@ uses
   TestLocalZoneTzif in '..\unit\TestLocalZoneTzif.pas',
   TestRestartCatchUp in '..\unit\TestRestartCatchUp.pas',
   TestRoster in '..\TestRoster.pas',
+  TestEventPreview in '..\unit\TestEventPreview.pas',
   TestPauseResume in '..\unit\TestPauseResume.pas',
   TestVirtualTimer in '../unit/TestVirtualTimer.pas',
   TestRunContext in '..\unit\TestRunContext.pas',

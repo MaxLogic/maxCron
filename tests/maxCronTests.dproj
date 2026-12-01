@@ -242,6 +242,7 @@
         <DCCReference Include="unit\TestCoordinationMultiProcess.pas"/>
         <DCCReference Include="unit\TestFileRunCoordinator.pas"/>
         <DCCReference Include="unit\TestHolidays.pas"/>
+        <DCCReference Include="unit\TestEventPreview.pas"/>
         <DCCReference Include="unit\TestPauseResume.pas"/>
         <DCCReference Include="unit\TestRunContext.pas"/>
         <DCCReference Include="unit\TestRunCoordination.pas"/>
