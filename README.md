@@ -43,6 +43,8 @@ to the project:
   `maxCron.Internal.TZif.pas`
 - For file-based run coordination, add `maxCron.Coordination.pas` and
   `maxCron.Coordination.FileLock.pas`.
+- For JSON schedule persistence, add `maxCron.Store.Json.pas`. FPC also needs the
+  `fcl-json` package on the unit search path.
 
 On Windows, the file coordinator publishes shared-job state by replacing the
 state file after flushing a temporary file. If a reader has mapped an old
@@ -1157,20 +1159,33 @@ own callbacks or dead-letter handlers raises immediately.
 
 ### Persistent schedule save/restore
 
-We can plug in persistent storage for scheduler state:
+Add `maxCron.Store.Json` to your `uses` clause to persist schedules in a
+UTF-8 JSON file on Delphi or FPC. The parent directory must exist when saving.
 
 ```delphi
-type
-  TMyScheduleStore = class(TInterfacedObject, IMaxCronScheduleStore)
-  public
-    procedure Save(const aEvents: TArray<TMaxCronPersistedEvent>);
-    function TryLoad(out aEvents: TArray<TMaxCronPersistedEvent>): Boolean;
-  end;
-
-CronScheduler.ScheduleStore := TMyScheduleStore.Create;
+CronScheduler.ScheduleStore := CreateMaxCronJsonScheduleStore('schedules.json');
 CronScheduler.SaveScheduleState;
 CronScheduler.RestoreScheduleState(True); // replace existing events
 ```
+
+A missing file makes `TryLoad` return `False`. A document with an empty
+`events` array loads successfully. Version 1 uses UTF-8 without a BOM and
+requires unique decoded member names in every object. Malformed files,
+including documents with a BOM or duplicate members, and unsupported format
+versions raise `EMaxCronJsonStoreError` before the scheduler changes any
+events. The format ignores unrecognized fields and reads absent optional
+fields as their zero values. Wide integers are decimal strings. Times and the retry
+multiplier are stored as decimal strings for their signed IEEE 754 bit
+patterns so they round-trip exactly.
+
+The store flushes a uniquely named temporary sibling and replaces the file
+atomically. On Windows it retries transient replacement errors for a bounded
+period and uses a write-through rename. On Linux the kernel resolves the
+path components, including symlinks followed by `..`. The store also flushes
+the resolved parent directory after the rename. If that final flush fails, the new complete file
+may already be visible and the save raises `EMaxCronJsonStoreError`.
+File I/O errors include the operation, path and native error code. Custom
+stores can implement `IMaxCronScheduleStore`.
 
 Only named events are persisted. `SaveScheduleState` omits unnamed events and
 returns the number of events saved. Both restore modes skip unnamed rows in

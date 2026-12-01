@@ -6,6 +6,7 @@ uses
   SysUtils,
   AutoFree in 'AutoFree.pas',
   DUnitX.TestFramework in 'DUnitX.TestFramework.pas',
+  maxCron.Store.Json in '..\..\maxCron.Store.Json.pas',
   maxCronFpcTestRunner in 'maxCronFpcTestRunner.pas',
   TestCalendarTimeZone in '..\unit\TestCalendarTimeZone.pas',
   TestChildMain in '../unit/TestChildMain.pas',
@@ -27,6 +28,7 @@ uses
   TestHashJitter in '..\unit\TestHashJitter.pas',
   TestHolidays in '..\unit\TestHolidays.pas',
   TestIntervalPlan in '..\unit\TestIntervalPlan.pas',
+  TestJsonScheduleStore in '..\unit\TestJsonScheduleStore.pas',
   {$IFDEF MSWINDOWS}
   TestLocalZoneOs in '..\unit\TestLocalZoneOs.pas',
   {$ELSE}

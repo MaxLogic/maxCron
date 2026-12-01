@@ -17,6 +17,7 @@ uses
   maxCron.Internal.TZif in '..\maxCron.Internal.TZif.pas',
   maxCron.Plan in '..\maxCron.Plan.pas',
   maxCron.Plan.Language in '..\maxCron.Plan.Language.pas',
+  maxCron.Store.Json in '..\maxCron.Store.Json.pas',
   TestDeadlineTimer in 'unit\TestDeadlineTimer.pas',
   TestDeadlineTimerStress in 'unit\TestDeadlineTimerStress.pas',
   TestEnvironment in 'unit\TestEnvironment.pas',

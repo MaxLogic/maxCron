@@ -27,3 +27,4 @@ TestWindowsZoneOracle.TTestWindowsZoneOracle.UnexpectedChangeFoundExactly | Wind
 TestWindowsZoneOracle.TTestWindowsZoneOracle.WallClockYearFrame | Windows zone provider (D6)
 TestFileRunCoordinator.TTestFileRunCoordinator.MappedStateCanBeCorrupted | Windows mapped-file behavior (CRON-131)
 TestFileRunCoordinator.TTestFileRunCoordinator.MappedStateAndStaleTempCanBeReplaced | Windows mapped-file behavior (CRON-131)
+TestJsonScheduleStore.TTestJsonScheduleStore.BlockedReplaceLeavesCommittedFile | Windows file sharing and MoveFileExW

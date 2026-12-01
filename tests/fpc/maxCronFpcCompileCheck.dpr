@@ -12,7 +12,8 @@ uses
   maxCron.Internal.TimeZone in '..\..\maxCron.Internal.TimeZone.pas',
   maxCron.Internal.TZif in '..\..\maxCron.Internal.TZif.pas',
   maxCron.Plan in '..\..\maxCron.Plan.pas',
-  maxCron.Plan.Language in '..\..\maxCron.Plan.Language.pas';
+  maxCron.Plan.Language in '..\..\maxCron.Plan.Language.pas',
+  maxCron.Store.Json in '..\..\maxCron.Store.Json.pas';
 
 begin
   WriteLn('maxCron FPC compile check');

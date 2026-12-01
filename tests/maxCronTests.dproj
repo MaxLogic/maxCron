@@ -208,6 +208,7 @@
         <DCCReference Include="..\maxCron.Holidays.pas"/>
         <DCCReference Include="..\maxCron.Plan.pas"/>
         <DCCReference Include="..\maxCron.Plan.Language.pas"/>
+        <DCCReference Include="..\maxCron.Store.Json.pas"/>
         <DCCReference Include="unit\TestCronTextParity.pas"/>
         <DCCReference Include="unit\TestLocalZoneOs.pas"/>
         <DCCReference Include="unit\TestLocalOverlap.pas"/>
@@ -242,6 +243,7 @@
         <DCCReference Include="unit\TestCoordinationMultiProcess.pas"/>
         <DCCReference Include="unit\TestFileRunCoordinator.pas"/>
         <DCCReference Include="unit\TestHolidays.pas"/>
+        <DCCReference Include="unit\TestJsonScheduleStore.pas"/>
         <DCCReference Include="unit\TestEventPreview.pas"/>
         <DCCReference Include="unit\TestPauseResume.pas"/>
         <DCCReference Include="unit\TestRunContext.pas"/>

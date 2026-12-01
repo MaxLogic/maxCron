@@ -208,6 +208,7 @@
         <DCCReference Include="..\maxCron.Internal.TZif.pas"/>
         <DCCReference Include="..\maxCron.Plan.pas"/>
         <DCCReference Include="..\maxCron.Plan.Language.pas"/>
+        <DCCReference Include="..\maxCron.Store.Json.pas"/>
         <DCCReference Include="..\maxCron.Coordination.pas"/>
         <DCCReference Include="..\maxCron.Holidays.pas"/>
         <DCCReference Include="..\maxCron.pas"/>

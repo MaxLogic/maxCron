@@ -30,6 +30,7 @@ uses
   maxCron.Holidays in '..\maxCron.Holidays.pas',
   maxCron.Plan in '..\maxCron.Plan.pas',
   maxCron.Plan.Language in '..\maxCron.Plan.Language.pas',
+  maxCron.Store.Json in '..\maxCron.Store.Json.pas',
   maxCron in '..\maxCron.pas',
   TestCronTextParity in 'unit\TestCronTextParity.pas',
   {$IFDEF MSWINDOWS}
@@ -80,6 +81,7 @@ uses
   TestMaxCron in 'unit\TestMaxCron.pas',
   TestMetricsSnapshot in 'unit\TestMetricsSnapshot.pas',
   TestPersistenceRecovery in 'unit\TestPersistenceRecovery.pas',
+  TestJsonScheduleStore in 'unit\TestJsonScheduleStore.pas',
   TestRestartCatchUp in 'unit\TestRestartCatchUp.pas',
   TestRetryBackoff in 'unit\TestRetryBackoff.pas',
   TestRobustCoverage in 'unit\TestRobustCoverage.pas',
@@ -161,6 +163,7 @@ begin
     TDUnitX.RegisterTestFixture(TTestMaxCron);
     TDUnitX.RegisterTestFixture(TTestMetricsSnapshot);
     TDUnitX.RegisterTestFixture(TTestPersistenceRecovery);
+    TDUnitX.RegisterTestFixture(TTestJsonScheduleStore);
     TDUnitX.RegisterTestFixture(TTestRestartCatchUp);
     TDUnitX.RegisterTestFixture(TTestRetryBackoff);
     TDUnitX.RegisterTestFixture(TTestRobustCoverage);

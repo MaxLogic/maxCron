@@ -19,6 +19,7 @@ uses
   maxCron.Internal.TZif in '..\maxCron.Internal.TZif.pas',
   maxCron.Plan in '..\maxCron.Plan.pas',
   maxCron.Plan.Language in '..\maxCron.Plan.Language.pas',
+  maxCron.Store.Json in '..\maxCron.Store.Json.pas',
   maxCron.Coordination in '..\maxCron.Coordination.pas',
   maxCron.Holidays in '..\maxCron.Holidays.pas',
   maxCron in '..\maxCron.pas',
