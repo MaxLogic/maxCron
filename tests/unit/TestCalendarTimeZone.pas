@@ -22,7 +22,32 @@ type
     function TryFindInvalidLocalTime(out aDateTime: TDateTime): Boolean; overload;
     function TryFindInvalidLocalTime(const aNow: TDateTime; out aDateTime: TDateTime): Boolean; overload;
     function TryFindAmbiguousLocalTime(const aNow: TDateTime; out aDateTime: TDateTime): Boolean;
+    procedure ObserveExceptPlan(aSender: IMaxCronEvent);
   public
+    [Test]
+    procedure ExceptPlan_EventSkipsMatchedOccurrences;
+
+    [Test]
+    procedure ExceptPlan_CoversAll_NoNextSchedule;
+
+    [Test]
+    procedure ExceptPlan_IntervalRejectedBothOrders;
+
+    [Test]
+    procedure ExceptPlan_InvalidKeepsPrevious;
+
+    [Test]
+    procedure ExceptPlan_DialectChangeValidates;
+
+    [Test]
+    procedure ExceptPlan_WithWeekdaysOnlyAndBlackout;
+
+    [Test]
+    procedure ExceptPlan_NamedZone;
+
+    [Test]
+    procedure ExceptPlan_ExecutionLimitCountsEligibleRuns;
+
     [Test]
     procedure TransitionSelection_PreservesSchedulingMargin;
 
@@ -58,7 +83,303 @@ uses
   {$IFNDEF MSWINDOWS}
   TestEnvironment,
   {$ENDIF}
-  TestZoneFakes;
+  TestVirtualTimer, TestZoneFakes;
+
+function ExceptPlanUtcUs(const aMonth, aDay, aHour: Word): Int64;
+begin
+  Result := CronDateTimeToInstantUs(EncodeDateTime(2027, aMonth, aDay, aHour, 0, 0, 0));
+end;
+
+function ExceptPlanHostMs(const aUtcUs: Int64): Int64;
+begin
+  Result := CronSystemZoneRules.UtcToLocalMs(aUtcUs div cCronUsPerMs);
+end;
+
+procedure TTestCalendarTimeZone.ObserveExceptPlan(aSender: IMaxCronEvent);
+begin
+  aSender.Tag := aSender.Tag + 1;
+end;
+
+procedure TTestCalendarTimeZone.ExceptPlan_EventSkipsMatchedOccurrences;
+var
+  lTimer: TVirtualTimer;
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lRuns: TMaxCronPreviewRuns;
+begin
+  lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, ExceptPlanUtcUs(3, 1, 0));
+  lCron := nil;
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    lEvent := lCron.Add('Daily at nine');
+    lEvent.TimeZoneId := 'UTC';
+    lEvent.EventPlan := '0 9 * * *';
+    lEvent.Run;
+    lEvent.ExceptPlan := '0 9 1 * * | 0 10 * * *';
+    Assert.AreEqual(ExceptPlanHostMs(ExceptPlanUtcUs(3, 2, 9)), CronDateTimeToMs(lEvent.NextSchedule));
+    lRuns := lEvent.GetUpcomingRuns(2);
+    Assert.AreEqual(2, Integer(Length(lRuns)));
+    Assert.AreEqual(ExceptPlanUtcUs(3, 2, 9), lRuns[0].UtcUs);
+    Assert.AreEqual(ExceptPlanUtcUs(3, 3, 9), lRuns[1].UtcUs);
+    lRuns := lEvent.GetRunsBetween(EncodeDate(2027, 3, 1), EncodeDate(2027, 3, 4));
+    Assert.AreEqual(2, Integer(Length(lRuns)));
+    Assert.AreEqual(ExceptPlanUtcUs(3, 2, 9), lRuns[0].UtcUs);
+    Assert.AreEqual(ExceptPlanUtcUs(3, 3, 9), lRuns[1].UtcUs);
+    lRuns := lEvent.GetRunsBetween(EncodeDate(2027, 3, 31), EncodeDate(2027, 4, 3));
+    Assert.AreEqual(2, Integer(Length(lRuns)));
+    Assert.AreEqual(CronDateTimeToInstantUs(EncodeDateTime(2027, 3, 31, 9, 0, 0, 0)), lRuns[0].UtcUs);
+    Assert.AreEqual(CronDateTimeToInstantUs(EncodeDateTime(2027, 4, 2, 9, 0, 0, 0)), lRuns[1].UtcUs);
+  finally
+    FinishVirtualScenario(lTimer, lCron, nil);
+  end;
+end;
+
+procedure TTestCalendarTimeZone.ExceptPlan_CoversAll_NoNextSchedule;
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+begin
+  lCron := TmaxCron.Create(ctPortable);
+  try
+    lEvent := lCron.Add('All excluded');
+    lEvent.TimeZoneId := 'UTC';
+    lEvent.EventPlan := '0 9 * * *';
+    lEvent.Run;
+    Assert.IsTrue(lEvent.Enabled);
+    Assert.IsTrue(lEvent.NextSchedule > 0);
+    lEvent.ExceptPlan := '* * * * *';
+    Assert.IsFalse(lEvent.Enabled);
+    Assert.AreEqual(Int64(0), CronDateTimeToMs(lEvent.NextSchedule));
+    Assert.AreEqual(0, Integer(Length(lEvent.GetUpcomingRuns(1))));
+    lEvent.ExceptPlan := '';
+    lEvent.Run;
+    Assert.IsTrue(lEvent.Enabled);
+    lEvent.ExceptPlan := '0 9 1-15 * * | 0 9 16-31 * *';
+    Assert.IsFalse(lEvent.Enabled, 'Coverage by two segments also exhausts the schedule');
+    Assert.AreEqual(Int64(0), CronDateTimeToMs(lEvent.NextSchedule));
+  finally
+    lCron.Free;
+  end;
+end;
+
+procedure TTestCalendarTimeZone.ExceptPlan_IntervalRejectedBothOrders;
+var
+  lCron: TmaxCron;
+  lCronEvent, lInterval: IMaxCronEvent;
+begin
+  lCron := TmaxCron.Create(ctPortable);
+  try
+    lInterval := lCron.Add('Interval');
+    lInterval.EventPlan := '@every 1s';
+    try
+      lInterval.ExceptPlan := '0 9 1 * *';
+      Assert.Fail('An interval accepted an exclusion');
+    except
+      on E: Exception do Assert.AreEqual('ExceptPlan applies only to cron plans', E.Message);
+    end;
+    lInterval.ExceptPlan := ' ';
+    Assert.AreEqual('@every 1s', lInterval.EventPlan);
+
+    lCronEvent := lCron.Add('Cron');
+    lCronEvent.ExceptPlan := '0 9 1 * *';
+    lCronEvent.EventPlan := '0 9 * * *';
+    try
+      lCronEvent.EventPlan := '@every 1s';
+      Assert.Fail('An excluded cron plan was replaced by an interval');
+    except
+      on E: Exception do Assert.AreEqual('ExceptPlan applies only to cron plans', E.Message);
+    end;
+    Assert.AreEqual('0 9 * * *', lCronEvent.EventPlan);
+    Assert.AreEqual('0 9 1 * *', lCronEvent.ExceptPlan);
+    lCronEvent.ExceptPlan := '';
+    lCronEvent.EventPlan := '@every 1s';
+    Assert.AreEqual('@every 1s', lCronEvent.EventPlan);
+  finally
+    lCron.Free;
+  end;
+end;
+
+procedure TTestCalendarTimeZone.ExceptPlan_InvalidKeepsPrevious;
+const
+  cBadText: array[0..1] of string = ('0 9 1 * * | ', '0 9 1 * * | bogus 9 * * *');
+  cError: array[0..1] of string = ('Cron plan must have at least 5 fields', 'Invalid cron token');
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lNextMs: Int64;
+  i: Integer;
+begin
+  lCron := TmaxCron.Create(ctPortable);
+  try
+    lEvent := lCron.Add('Invalid exclusion');
+    lEvent.Dialect := cdMaxCron;
+    lEvent.EventPlan := '0 9 * * *';
+    lEvent.ExceptPlan := '0 9 1 * *';
+    lEvent.Run;
+    lNextMs := CronDateTimeToMs(lEvent.NextSchedule);
+    for i := Low(cBadText) to High(cBadText) do
+    begin
+      try
+        lEvent.ExceptPlan := cBadText[i];
+        Assert.Fail('Invalid exclusion was accepted');
+      except
+        on E: Exception do Assert.AreEqual(cError[i], E.Message);
+      end;
+      Assert.AreEqual('0 9 1 * *', lEvent.ExceptPlan);
+      Assert.IsTrue(lEvent.Enabled);
+      Assert.AreEqual(lNextMs, CronDateTimeToMs(lEvent.NextSchedule));
+    end;
+  finally
+    lCron.Free;
+  end;
+end;
+
+procedure TTestCalendarTimeZone.ExceptPlan_DialectChangeValidates;
+var
+  lTimer: TVirtualTimer;
+  lCron: TmaxCron;
+  lEvent, lUnparsed: IMaxCronEvent;
+  lRuns: TMaxCronPreviewRuns;
+begin
+  lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, ExceptPlanUtcUs(3, 1, 0));
+  lCron := nil;
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    lEvent := lCron.Add('Change dialect');
+    lEvent.TimeZoneId := 'UTC';
+    lEvent.Dialect := cdMaxCron;
+    lEvent.EventPlan := '0 9 * * *';
+    lEvent.ExceptPlan := '0 9 1 * * *';
+    lEvent.Run;
+    try
+      lEvent.Dialect := cdStandard;
+      Assert.Fail('Dialect accepted an incompatible exclusion');
+    except
+      on E: Exception do Assert.AreEqual('Cron plan must have exactly 5 fields', E.Message);
+    end;
+    Assert.IsTrue(lEvent.Dialect = cdMaxCron);
+    Assert.AreEqual('0 9 1 * * *', lEvent.ExceptPlan);
+
+    lUnparsed := lCron.Add('Exclusion before plan');
+    lUnparsed.Dialect := cdMaxCron;
+    lUnparsed.ExceptPlan := '0 9 1 * * *';
+    try
+      lUnparsed.Dialect := cdStandard;
+      Assert.Fail('Dialect skipped validation on an unparsed event');
+    except
+      on E: Exception do Assert.AreEqual('Cron plan must have exactly 5 fields', E.Message);
+    end;
+    Assert.IsTrue(lUnparsed.Dialect = cdMaxCron);
+    Assert.AreEqual('0 9 1 * * *', lUnparsed.ExceptPlan);
+
+    lEvent.ExceptPlan := '0 9 1 * *';
+    lEvent.Dialect := cdStandard;
+    Assert.IsTrue(lEvent.Dialect = cdStandard);
+    Assert.AreEqual('0 9 1 * *', lEvent.ExceptPlan);
+    lRuns := lEvent.GetUpcomingRuns(1);
+    Assert.AreEqual(1, Integer(Length(lRuns)));
+    Assert.AreEqual(ExceptPlanUtcUs(3, 2, 9), lRuns[0].UtcUs, 'Dialect kept the active exclusion');
+  finally
+    FinishVirtualScenario(lTimer, lCron, nil);
+  end;
+end;
+
+procedure TTestCalendarTimeZone.ExceptPlan_WithWeekdaysOnlyAndBlackout;
+var
+  lTimer: TVirtualTimer;
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lRuns: TMaxCronPreviewRuns;
+begin
+  lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, ExceptPlanUtcUs(2, 27, 0));
+  lCron := nil;
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    lEvent := lCron.Add('Combined exclusions');
+    lEvent.TimeZoneId := 'UTC';
+    lEvent.EventPlan := '0 9,10 * * *';
+    lEvent.ExceptPlan := '0 9 1 * *';
+    lEvent.WeekdaysOnly := True;
+    lEvent.BlackoutStartTime := EncodeTime(10, 0, 0, 0);
+    lEvent.BlackoutEndTime := EncodeTime(11, 0, 0, 0);
+    lEvent.Run;
+    lRuns := lEvent.GetUpcomingRuns(2);
+    Assert.AreEqual(2, Integer(Length(lRuns)));
+    Assert.AreEqual(ExceptPlanUtcUs(3, 2, 9), lRuns[0].UtcUs);
+    Assert.AreEqual(ExceptPlanUtcUs(3, 3, 9), lRuns[1].UtcUs);
+  finally
+    FinishVirtualScenario(lTimer, lCron, nil);
+  end;
+end;
+
+procedure TTestCalendarTimeZone.ExceptPlan_NamedZone;
+var
+  lTimer: TVirtualTimer;
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lRuns: TMaxCronPreviewRuns;
+begin
+  lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, ExceptPlanUtcUs(2, 28, 22));
+  lCron := nil;
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    lEvent := lCron.Add('Warsaw exclusion');
+    lEvent.TimeZoneId := 'Europe/Warsaw';
+    lEvent.EventPlan := '0 0 * * *';
+    lEvent.ExceptPlan := '0 0 1 * *';
+    lEvent.Run;
+    lRuns := lEvent.GetUpcomingRuns(1);
+    Assert.AreEqual(1, Integer(Length(lRuns)));
+    Assert.AreEqual(ExceptPlanUtcUs(3, 1, 23), lRuns[0].UtcUs);
+  finally
+    FinishVirtualScenario(lTimer, lCron, nil);
+  end;
+end;
+
+procedure TTestCalendarTimeZone.ExceptPlan_ExecutionLimitCountsEligibleRuns;
+var
+  lTimer: TVirtualTimer;
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lRuns: TMaxCronPreviewRuns;
+begin
+  lTimer := TVirtualTimer.Create(cVirtualStartMonoUs, ExceptPlanUtcUs(2, 28, 0));
+  lCron := nil;
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    SetMaxCronAdmissionHook(nil);
+    lEvent := lCron.Add('Two eligible runs');
+    lEvent.TimeZoneId := 'UTC';
+    lEvent.EventPlan := '0 9 * * * * 0 2';
+    lEvent.ExceptPlan := '0 9 1 * *';
+    lEvent.InvokeMode := imMainThread;
+    lEvent.MisfirePolicy := mpCatchUpAll;
+    lEvent.OnScheduleEvent := ObserveExceptPlan;
+    lEvent.Run;
+    lRuns := lEvent.GetUpcomingRuns(3);
+    Assert.AreEqual(2, Integer(Length(lRuns)));
+    Assert.AreEqual(ExceptPlanUtcUs(2, 28, 9), lRuns[0].UtcUs);
+    Assert.AreEqual(ExceptPlanUtcUs(3, 2, 9), lRuns[1].UtcUs);
+
+    lTimer.Advance(ExceptPlanUtcUs(2, 28, 9) - lTimer.UtcUs);
+    lCron.TickAtUtcUs(lTimer.UtcUs);
+    Assert.AreEqual(1, lEvent.Tag);
+    lTimer.Advance(ExceptPlanUtcUs(3, 1, 9) - lTimer.UtcUs);
+    lCron.TickAtUtcUs(lTimer.UtcUs);
+    Assert.AreEqual(1, lEvent.Tag, 'The excluded occurrence did not fire');
+    Assert.AreEqual<UInt64>(1, lEvent.NumOfExecutionsPerformed);
+    lTimer.Advance(ExceptPlanUtcUs(3, 2, 9) - lTimer.UtcUs);
+    lCron.TickAtUtcUs(lTimer.UtcUs);
+    Assert.AreEqual(2, lEvent.Tag, 'The exclusion did not spend the second execution');
+    lTimer.Advance(ExceptPlanUtcUs(3, 3, 9) - lTimer.UtcUs);
+    lCron.TickAtUtcUs(lTimer.UtcUs);
+    Assert.AreEqual(2, lEvent.Tag, 'The limit still applies');
+    Assert.AreEqual<UInt64>(2, lEvent.NumOfExecutionsPerformed);
+  finally
+    FinishVirtualScenario(lTimer, lCron, nil);
+  end;
+end;
+
 
 procedure TTestCalendarTimeZone.TransitionSelection_PreservesSchedulingMargin;
 var

@@ -809,7 +809,25 @@ rule array and a diagnostic, with the physical line number for text errors.
 
 ### Business calendar exclusions
 
-We can apply common exclusion filters per event:
+Set an event's `ExceptPlan` to skip occurrences matched by another cron plan.
+The exclusion uses the event's dialect, day matching mode, hash seed and local
+schedule time. For example, this event runs at 09:00 daily except on the first
+day of each month.
+
+```delphi
+NewSchedule.EventPlan := '0 9 * * *';
+NewSchedule.ExceptPlan := '0 9 1 * *';
+```
+
+`ExceptPlan` accepts pipe-separated plans. A blank string clears it. The plan
+and its exclusion share the 12-segment limit described below, and interval
+events reject nonblank exclusions with `cExceptPlanIntervalPlan`. A dialect
+change must accept both texts. Excluded occurrences are omitted from event
+previews and do not spend the execution limit. If the exclusion removes every
+remaining occurrence, the scheduler disables the event and `NextSchedule`
+returns zero.
+
+Other exclusion filters are also available per event:
 
 ```delphi
 NewSchedule.WeekdaysOnly := True;                              // skip Sat/Sun
@@ -821,7 +839,11 @@ NewSchedule.BlackoutEndTime := EncodeTime(17, 0, 0, 0);       // ..until 17:00
 
 A scheduled cron run is skipped if any exclusion applies. Holidays, listed
 dates, and weekdays use the actual date in the event's `TimeZoneId`, including
-when a DST gap moves the run past midnight. Both event preview methods apply
+when a DST gap moves the run past midnight. If an exclusion changes after a run
+is selected, the scheduler checks the occurrence again before it starts or
+replaces a pending run in coalescing mode. A newly excluded occurrence does
+not spend the execution limit.
+Both event preview methods apply
 the same exclusions. Interval schedules and explicit `RunNow` requests ignore
 `HolidayCalendar`.
 
@@ -1043,7 +1065,8 @@ Plan.Describe('xx');      // "Every 5 minutes": unknown tags fall back to Englis
 
 `TCronLanguage`, its `cl...` values, `CronLanguageTag` and
 `TryCronLanguageFromTag` are declared in `maxCron.Plan.Language` and re-exported
-by `maxCron.Plan`. Tags match without regard to ASCII case, and `_` counts as
+by `maxCron.Plan`. The `maxCron` unit also exports the type and all 16
+`cl...` values. Tags match without regard to ASCII case, and `_` counts as
 `-`. A region or script selects the base language (`de-AT` gives `de`).
 Exceptions: `zh` gives `zh-Hant` with a `Hant`, `TW`, `HK` or `MO` subtag and
 `zh-Hans` otherwise; every `pt` tag gives `pt-BR`; `es` gives `es-419` for region
@@ -1215,6 +1238,10 @@ During replacement restore, use the supplied `aEvent` to configure the event
 before it enters the registry. `Snapshot` and name lookups still see the
 existing schedules during binding. During merge restore, the binder receives
 an already registered event.
+
+Stores should persist `ExceptPlan` alongside `EventPlan` and use an empty
+string for older rows. Replacement restore validates the plan and exclusion
+before it calls any binder.
 
 Stores persist a calendar's ID in `HolidayCalendarId`. Older rows with an empty
 ID require no binding. Use a calendar with the same ID in the binder, such as
@@ -1634,7 +1661,7 @@ lEvent := lCron.Add('job', '* * * * *', lCallback);
 
 Rebuild consumers against the updated library. Custom `IMaxCronEvent`
 implementations need to add `Pause`, `Resume`, `RunNow`, `GetPaused`,
-`GetUpcomingRuns` and `GetRunsBetween`.
+`GetUpcomingRuns`, `GetRunsBetween`, `GetExceptPlan` and `SetExceptPlan`.
 `TMaxCronPersistedEvent` has a new record layout. Update custom stores to read
 and write the two pause fields, using a 64-bit integer for `PausedRemainingMs`
 and defaults for older rows.

@@ -30,6 +30,7 @@ var
   lValue: TDateTime;
 begin
   lState := Default(TMaxCronPersistedEvent);
+  Assert.AreEqual('', lState.ExceptPlan);
   lValue := lState.CompletedThrough;
   Assert.AreEqual<TDateTime>(0, lValue);
   Assert.IsFalse(lState.Paused);
@@ -152,6 +153,8 @@ type
     procedure SetScope(const aValue: TmaxCronEventScope); virtual; abstract;
     function GetCrashPolicy: TmaxCronCrashPolicy; virtual; abstract;
     procedure SetCrashPolicy(const aValue: TmaxCronCrashPolicy); virtual; abstract;
+    function GetExceptPlan: string; virtual; abstract;
+    procedure SetExceptPlan(const aValue: string); virtual; abstract;
     function GetHolidayCalendar: IMaxCronHolidayCalendar; virtual; abstract;
     procedure SetHolidayCalendar(const aValue: IMaxCronHolidayCalendar); virtual; abstract;
   end;
@@ -219,6 +222,9 @@ const
   cDomModifiers: array[TCronDomModifier] of TCronDomModifier = (cdmNone, cdmLastDay,
     cdmNearestWeekday, cdmLastWeekday, cdmLastDayNearestWeekday);
   cDowModifiers: array[TCronDowModifier] of TCronDowModifier = (cdwNone, cdwLastWeekday, cdwNthWeekday);
+  cLanguages: array[TCronLanguage] of TCronLanguage = (clEnglish, clGerman, clFrench, clSpanish,
+    clRussian, clTurkish, clItalian, clJapanese, clKorean, clChineseSimplified, clChineseTraditional,
+    clPortugueseBrazil, clSpanishLatinAmerica, clPolish, clIndonesian, clDutch);
 var
   lIntervalMode: TmaxCronIntervalMode;
   lIntervalPlan: TCronIntervalPlan;
@@ -227,6 +233,7 @@ var
   lPartKind: TPartKind;
   lDomModifier: TCronDomModifier;
   lDowModifier: TCronDowModifier;
+  lLanguage: TCronLanguage;
 begin
   lIntervalPlan := Default(TCronIntervalPlan);
   Assert.AreEqual<Cardinal>(0,lIntervalPlan.IntervalMs);
@@ -242,6 +249,8 @@ begin
     Assert.IsTrue(cDomModifiers[lDomModifier] = lDomModifier, 'TCronDomModifier export order');
   for lDowModifier := Low(TCronDowModifier) to High(TCronDowModifier) do
     Assert.IsTrue(cDowModifiers[lDowModifier] = lDowModifier, 'TCronDowModifier export order');
+  for lLanguage := Low(TCronLanguage) to High(TCronLanguage) do
+    Assert.IsTrue(cLanguages[lLanguage] = lLanguage, 'TCronLanguage export order');
 end;
 
 procedure TTestPublicApiCompat.TypeIdentityAndRtti;

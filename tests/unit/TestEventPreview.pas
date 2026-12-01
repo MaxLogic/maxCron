@@ -9,6 +9,12 @@ uses
   maxCron, maxCron.Internal.TimeZone, TestVirtualTimer;
 
 type
+  TCronInteractionEdit = (cieBlackoutStart, cieBlackoutEnd, cieExceptPlan, cieExcludedDates,
+    cieHoliday, cieWeekdays, ciePlan, cieDialect, cieZone, cieDstFall, cieValidFrom, cieValidTo,
+    cieUnrelated);
+
+  TCronPreviewEdit = reference to procedure(const aEvent: IMaxCronEvent);
+
   [TestFixture]
   TTestEventPreview = class
   private
@@ -44,6 +50,11 @@ type
     procedure Observe(aSender: IMaxCronEvent);
     procedure ObserveWithReservedFollower(aSender: IMaxCronEvent);
     procedure CheckReservedCase(const aPlan: string);
+    procedure CheckCronInteraction(const aEdit: TCronInteractionEdit; const aMode: TmaxCronOverlapMode;
+      const aManualFollower, aEditBeforeAdmission: Boolean);
+    procedure CheckCronEditBeforeStart(const aEdit: TCronPreviewEdit; const aPlan, aZone: string;
+      const aDueUs, aAllowedUs: Int64; const aAfterReservation: Boolean = False;
+      const aSetup: TCronPreviewEdit = nil);
     procedure TickAt(const aUtcUs: Int64);
     function AddEvent(const aPlan, aZone: string): IMaxCronEvent;
     procedure Compare(const aEvent: IMaxCronEvent; const aStartUs, aEndUs, aStepUs: Int64;
@@ -60,6 +71,19 @@ type
     [Test] procedure RestoredNeedsResolvePreview;
     [Test] procedure RunsBetweenBounds;
     [Test] procedure ConcurrentEditKeepsOnePlan;
+    [Test] procedure ExceptPlan_EditBeforeDispatchAdmission;
+    [Test] procedure ExcludedDates_EditBeforeDispatchAdmission;
+    [Test] procedure HolidayCalendar_EditBeforeDispatchAdmission;
+    [Test] procedure WeekdaysOnly_EditBeforeDispatchAdmission;
+    [Test] procedure BlackoutStart_EditBeforeExecutionStart;
+    [Test] procedure BlackoutEnd_EditBeforeExecutionStart;
+    [Test] procedure ExceptPlan_EditKeepsEligibleShiftedDue;
+    [Test] procedure ExceptPlan_ClockHookOutsideEventLock;
+    [Test] procedure EqualExceptPlanDoesNotReadClock;
+    [Test] procedure ExceptPlan_ResamplesClockAfterConcurrentEdit;
+    [Test] procedure Coalesce_ExcludedReplacementKeepsScheduledFollower;
+    [Test] procedure Coalesce_ExcludedReplacementKeepsManualFollower;
+    [Test] procedure GeneratedCronEligibilityInteractions;
     [Test] procedure FixedRateOverdueWindow;
     [Test] procedure RangeRoundsStartToNearestMillisecond;
     [Test] procedure RangeRoundsEndToNearestMillisecond;
@@ -131,6 +155,28 @@ const
   cEachSecond = '* * * * * * *';
 
 type
+  TInteractionCheck = reference to procedure(const aStep: string);
+
+  TInteractionRun = record
+    UtcUs: Int64;
+    Kind: TmaxCronRunKind;
+  end;
+
+  // This oracle sees only the fixture's instants, overlap policy and edit rule.
+  // Pending reservations remain owned until replacement or a start decision.
+  TInteractionOracle = record
+    Mode: TmaxCronOverlapMode;
+    Limit: Integer;
+    FirstUs, SecondUs: Int64;
+    EligibleInstants: set of 1..2;
+    Held, CronAdmissionClosed: Boolean;
+    Started, Pending: array[0..2] of TInteractionRun;
+    StartedCount, PendingCount: Integer;
+    function Eligible(const aRun: TInteractionRun): Boolean;
+    function Admit(const aRun: TInteractionRun): Boolean;
+    procedure Release;
+  end;
+
   TPreviewStore = class(TInterfacedObject, IMaxCronScheduleStore)
   private
     fEvents: TArray<TMaxCronPersistedEvent>;
@@ -612,6 +658,597 @@ begin
     AssertInstants(lJumped, [lBaseUs + 99 * cDayUs], 'far inclusive start and exclusive end');
     Assert.AreEqual<Integer>(100, Length(lWalked), 'walked control');
     AssertRun(lWalked[98], lJumped[0], 'jump agrees with walking');
+  finally
+    Finish(nil);
+  end;
+end;
+
+function InteractionRun(const aUtcUs: Int64; const aKind: TmaxCronRunKind): TInteractionRun;
+begin
+  Result.UtcUs := aUtcUs;
+  Result.Kind := aKind;
+end;
+
+function TInteractionOracle.Eligible(const aRun: TInteractionRun): Boolean;
+begin
+  if aRun.Kind = rkRunNow then Exit(True);
+  if aRun.UtcUs = FirstUs then Exit(1 in EligibleInstants);
+  Result := (aRun.UtcUs = SecondUs) and (2 in EligibleInstants);
+end;
+
+function TInteractionOracle.Admit(const aRun: TInteractionRun): Boolean;
+begin
+  if CronAdmissionClosed or (Held and (Mode = omSkipIfRunning)) then Exit(False);
+  if Held and (Mode = omSerializeCoalesce) and (PendingCount <> 0) then
+  begin
+    if aRun.Kind = rkRunNow then Exit(True);
+    if not Eligible(aRun) then Exit(False);
+    Pending[0] := aRun;
+    Exit(True);
+  end;
+  if StartedCount + PendingCount = Limit then Exit(False);
+  if Held and (Mode <> omAllowOverlap) then
+  begin
+    Pending[PendingCount] := aRun;
+    Inc(PendingCount);
+  end else if Eligible(aRun) then
+  begin
+    Started[StartedCount] := aRun;
+    Inc(StartedCount);
+  end;
+  Result := True;
+end;
+
+procedure TInteractionOracle.Release;
+var
+  i: Integer;
+begin
+  for i := 0 to PendingCount - 1 do
+    if Eligible(Pending[i]) then
+    begin
+      Started[StartedCount] := Pending[i];
+      Inc(StartedCount);
+    end;
+  PendingCount := 0;
+  Held := False;
+end;
+
+procedure ApplyInteractionEdit(const aEdit: TCronInteractionEdit; const aEvent: IMaxCronEvent;
+  var aOracle: TInteractionOracle);
+begin
+  // The UTC fixture is Sunday March 7 at 09:00 and 10:00. The fold fixture
+  // has two UTC mappings of 02:00 Warsaw. Expected membership comes from
+  // those literal times, dates and offsets, without calling a cron query.
+  case aEdit of
+    cieBlackoutStart: aEvent.BlackoutStartTime := EncodeTime(10, 0, 0, 0);
+    cieBlackoutEnd: aEvent.BlackoutEndTime := EncodeTime(11, 0, 0, 0);
+    cieExceptPlan: aEvent.ExceptPlan := '0 10 7 3 *';
+    cieExcludedDates: aEvent.ExcludedDatesCsv := '2027-03-07';
+    cieHoliday: aEvent.HolidayCalendar := TMaxCronHolidays.FromRules('closure', [
+      TMaxCronHolidayRule.OneOff(2027, 3, 7, 'Closed')]);
+    cieWeekdays: aEvent.WeekdaysOnly := True;
+    ciePlan: aEvent.EventPlan := '0 9 * * * * 0 3';
+    cieDialect: aEvent.Dialect := cdQuartzSecondsFirst;
+    cieZone: aEvent.TimeZoneId := 'UTC+01:00';
+    cieDstFall: aEvent.DstFallPolicy := dfpRunOnce;
+    cieValidFrom: aEvent.ValidFrom := Wall(aOracle.FirstUs + cHourUs div 2);
+    cieValidTo: aEvent.ValidTo := Wall(aOracle.FirstUs + cHourUs div 2);
+    cieUnrelated: aEvent.ExceptPlan := '0 10 8 3 *';
+  end;
+  case aEdit of
+    cieExcludedDates, cieHoliday, cieWeekdays, cieDialect: aOracle.EligibleInstants := [];
+    cieValidFrom: aOracle.EligibleInstants := [2];
+    cieUnrelated: aOracle.EligibleInstants := [1, 2];
+  else
+    aOracle.EligibleInstants := [1];
+  end;
+end;
+
+procedure TTestEventPreview.CheckCronInteraction(const aEdit: TCronInteractionEdit;
+  const aMode: TmaxCronOverlapMode; const aManualFollower, aEditBeforeAdmission: Boolean);
+var
+  lOracle: TInteractionOracle;
+  lActual: array[0..2] of TInteractionRun;
+  lCount, lSelection: Integer;
+  lEvent: IMaxCronEvent;
+  lPlan, lZone, lFailure: string;
+  lHeadUs, lManualUs: Int64;
+  lSawFirst, lSawSecond, lExpectedManual, lManualAccepted: Boolean;
+  lCheck: TInteractionCheck;
+begin
+  lOracle := Default(TInteractionOracle);
+  lOracle.Mode := aMode;
+  lOracle.Limit := 3;
+  lOracle.EligibleInstants := [1, 2];
+  lOracle.FirstUs := UtcUs(2027, 3, 7, 9, 0);
+  if aManualFollower then lPlan := '0 10 * * * * 0 3'
+  else lPlan := '0 9,10 * * * * 0 3';
+  lZone := 'UTC';
+  if aEdit = cieDstFall then
+  begin
+    lOracle.FirstUs := UtcUs(2027, 10, 31, 0, 0);
+    lZone := 'Europe/Warsaw';
+    lPlan := '0 2 * * * * 0 3';
+  end else if aEdit = cieDialect then
+  begin
+    // A compatible text with different semantics. Quartz has no limit field.
+    if aManualFollower then lPlan := '0 10 * * * *'
+    else lPlan := '0 9,10 * * * *';
+    lOracle.Limit := MaxInt;
+  end;
+  lOracle.SecondUs := lOracle.FirstUs + cHourUs;
+  lHeadUs := lOracle.FirstUs - cHourUs;
+  lManualUs := lHeadUs + cHourUs div 2;
+  Start(lHeadUs);
+  try
+    SetMaxCronAdmissionHook(nil);
+    lEvent := AddEvent(lPlan, lZone);
+    lEvent.OverlapMode := aMode;
+    lEvent.MisfirePolicy := mpCatchUpAll;
+    if aEdit = cieDstFall then
+    begin
+      if aManualFollower then lEvent.DstFallPolicy := dfpRunOncePreferSecondInstance
+      else lEvent.DstFallPolicy := dfpRunTwice;
+    end;
+    if aEdit = cieBlackoutStart then
+    begin
+      lEvent.BlackoutStartTime := EncodeTime(11, 0, 0, 0);
+      lEvent.BlackoutEndTime := EncodeTime(11, 0, 0, 0);
+    end else if aEdit = cieBlackoutEnd then
+    begin
+      lEvent.BlackoutStartTime := EncodeTime(10, 0, 0, 0);
+      lEvent.BlackoutEndTime := EncodeTime(10, 0, 0, 0);
+    end;
+    lCount := 0;
+    lSelection := 0;
+    lSawFirst := False;
+    lSawSecond := False;
+    lCheck :=
+      procedure(const aStep: string)
+      var
+        i: Integer;
+      begin
+        Assert.AreEqual(lOracle.StartedCount, lCount, aStep + ' callback count');
+        for i := 0 to lCount - 1 do
+        begin
+          Assert.AreEqual(lOracle.Started[i].UtcUs, lActual[i].UtcUs, aStep + ' callback instant');
+          Assert.AreEqual(Ord(lOracle.Started[i].Kind), Ord(lActual[i].Kind), aStep + ' callback kind');
+        end;
+        Assert.AreEqual<UInt64>(UInt64(lOracle.StartedCount + lOracle.PendingCount),
+          GetMaxCronExecutionChargesForTests(lEvent), aStep + ' charges including reservations');
+        Assert.AreEqual<UInt64>(UInt64(lOracle.StartedCount), lEvent.NumOfExecutionsPerformed,
+          aStep + ' started charges');
+      end;
+    lEvent.OnScheduleEvent := nil;
+    lEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lRun: TMaxCronRunInfo;
+      begin
+        Assert.IsTrue(TryGetCurrentCronRun(lRun), 'run has a public identity');
+        Assert.IsTrue(lCount <= High(lActual), 'callback bound');
+        lActual[lCount] := InteractionRun(lRun.ScheduledUtcUs, lRun.Kind);
+        Inc(lCount);
+        if lCount <> 1 then Exit;
+        lCheck('head started');
+        lOracle.Held := True;
+        SetMaxCronAdmissionHook(
+          procedure(const aSelectedEvent: IMaxCronEvent; const aPoint: Integer)
+          begin
+            if (aPoint <> cCronBeforeExecutionForTests) or (lSelection = 0) then Exit;
+            lCheck('selected before admission');
+            if lSelection = 1 then
+            begin
+              lSawFirst := True;
+              lOracle.Admit(InteractionRun(lOracle.FirstUs, rkScheduled));
+            end else begin
+              lSawSecond := True;
+              if aEditBeforeAdmission then
+              begin
+                ApplyInteractionEdit(aEdit, aSelectedEvent, lOracle);
+                lOracle.CronAdmissionClosed := aEdit = cieValidTo;
+                lCheck('edited with an unadmitted selection');
+              end;
+              lOracle.Admit(InteractionRun(lOracle.SecondUs, rkScheduled));
+            end;
+          end);
+        try
+          try
+            if aManualFollower then
+            begin
+              fTimer.Advance(lManualUs - fTimer.UtcUs);
+              lExpectedManual := lOracle.Admit(InteractionRun(lManualUs, rkRunNow));
+              lManualAccepted := aSender.RunNow;
+              Assert.AreEqual(lExpectedManual, lManualAccepted, 'manual request admission');
+            end else begin
+              lSelection := 1;
+              TickAt(lOracle.FirstUs);
+              Assert.IsTrue(lSawFirst, 'first due reached selection');
+            end;
+            lCheck('first admission');
+            lSelection := 2;
+            TickAt(lOracle.SecondUs);
+            Assert.IsTrue(lSawSecond, 'second due reached selection');
+            lCheck('second admission');
+            if not aEditBeforeAdmission then
+            begin
+              ApplyInteractionEdit(aEdit, aSender, lOracle);
+              lCheck('edited after admission');
+            end;
+            lOracle.Release;
+          except
+            on E: Exception do lFailure := E.ClassName + ' ' + E.Message;
+          end;
+        finally
+          SetMaxCronAdmissionHook(nil);
+        end;
+      end;
+    lEvent.Run;
+    if aManualFollower then
+      AssertInstants(lEvent.GetUpcomingRuns(1), [lOracle.SecondUs], 'only second due configured')
+    else
+      AssertInstants(lEvent.GetUpcomingRuns(2), [lOracle.FirstUs, lOracle.SecondUs], 'both dues configured');
+    Assert.IsTrue(lOracle.Admit(InteractionRun(lHeadUs, rkRunNow)));
+    Assert.IsTrue(lEvent.RunNow, 'start the head');
+    while CheckSynchronize(0) do
+    begin
+      // The serialized followers start after the head's callback returns.
+    end;
+    Assert.AreEqual('', lFailure, 'checks inside the held callback');
+    lCheck('release and drain');
+  finally
+    if lEvent <> nil then lEvent.OnScheduleProc := nil;
+    lCheck := nil;
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.Coalesce_ExcludedReplacementKeepsScheduledFollower;
+begin
+  CheckCronInteraction(cieExceptPlan, omSerializeCoalesce, False, True);
+end;
+
+procedure TTestEventPreview.Coalesce_ExcludedReplacementKeepsManualFollower;
+begin
+  CheckCronInteraction(cieExceptPlan, omSerializeCoalesce, True, True);
+end;
+
+procedure TTestEventPreview.GeneratedCronEligibilityInteractions;
+var
+  lEdit: TCronInteractionEdit;
+  lMode: TmaxCronOverlapMode;
+  lManual, lBefore: Boolean;
+  lCases, lFailures: Integer;
+  lFirstFailure, lCase: string;
+begin
+  lCases := 0;
+  lFailures := 0;
+  for lMode := Low(TmaxCronOverlapMode) to High(TmaxCronOverlapMode) do
+    for lEdit := Low(TCronInteractionEdit) to High(TCronInteractionEdit) do
+      for lManual := False to True do
+        for lBefore := False to True do
+        begin
+          Inc(lCases);
+          lCase := Format('mode=%d edit=%d manual=%d before=%d',
+            [Ord(lMode), Ord(lEdit), Ord(lManual), Ord(lBefore)]);
+          try
+            CheckCronInteraction(lEdit, lMode, lManual, lBefore);
+          except
+            on E: Exception do
+            begin
+              Inc(lFailures);
+              if lFirstFailure = '' then lFirstFailure := lCase + ' ' + E.Message;
+              System.WriteLn('CRON_INTERACTION_FAIL ', lCase, ' ', E.Message);
+            end;
+          end;
+        end;
+  System.WriteLn('CRON_INTERACTIONS cases=', lCases, ' failures=', lFailures);
+  Assert.AreEqual(0, lFailures, lFirstFailure);
+end;
+
+procedure TTestEventPreview.EqualExceptPlanDoesNotReadClock;
+var
+  lEvent: IMaxCronEvent;
+  lCalls: Integer;
+begin
+  Start(UtcUs(2027, 3, 7, 8, 0));
+  try
+    lEvent := AddEvent('0 9 * * *', 'UTC');
+    lEvent.ExceptPlan := '0 9 8 3 *';
+    lEvent.Run;
+    lCalls := 0;
+    SetMaxCronUtcClockHook(
+      function: Int64
+      begin
+        Inc(lCalls);
+        Result := fTimer.UtcUs;
+      end);
+    try
+      lEvent.ExceptPlan := '0 9 8 3 *';
+    finally
+      SetMaxCronUtcClockHook(nil);
+    end;
+    Assert.AreEqual(0, lCalls, 'equal assignment exits before sampling the clock');
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.ExceptPlan_ResamplesClockAfterConcurrentEdit;
+var
+  lEvent: IMaxCronEvent;
+  lEditor: TThread;
+  lEdit, lEdited: TEvent;
+  lCalls: Integer;
+  lEditCompleted: Boolean;
+begin
+  Start(UtcUs(2027, 3, 7, 8, 0));
+  try
+    lEvent := AddEvent('0 9 * * *', 'UTC');
+    lEvent.Run;
+    lEdit := TEvent.Create(nil, True, False, '');
+    lEdited := TEvent.Create(nil, True, False, '');
+    lEditor := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          if lEdit.WaitFor(cVirtualWatchdogMs) = wrSignaled then
+            lEvent.ExceptPlan := '0 9 8 3 *';
+        finally
+          lEdited.SetEvent;
+        end;
+      end);
+    lEditor.FreeOnTerminate := False;
+    try
+      lCalls := 0;
+      lEditCompleted := False;
+      lEditor.Start;
+      try
+        SetMaxCronUtcClockHook(
+          function: Int64
+          begin
+            Inc(lCalls);
+            if lCalls = 1 then
+            begin
+              lEdit.SetEvent;
+              lEditCompleted := lEdited.WaitFor(cVirtualWatchdogMs) = wrSignaled;
+            end;
+            Result := fTimer.UtcUs;
+          end);
+        lEvent.ExceptPlan := '0 9 7 3 *';
+      finally
+        SetMaxCronUtcClockHook(nil);
+        lEdit.SetEvent;
+        lEditor.WaitFor;
+      end;
+      Assert.IsTrue(lEditCompleted and (lEditor.FatalException = nil), 'the edit interleaved with sampling');
+      Assert.AreEqual(3, lCalls, 'first sample, concurrent edit sample, and fresh sample');
+      Assert.AreEqual('0 9 7 3 *', lEvent.ExceptPlan);
+      AssertInstants(lEvent.GetUpcomingRuns(1), [UtcUs(2027, 3, 8, 9, 0)], 'latest edit changed the due');
+    finally
+      lEditor.Free;
+      lEdited.Free;
+      lEdit.Free;
+    end;
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.CheckCronEditBeforeStart(const aEdit: TCronPreviewEdit;
+  const aPlan, aZone: string; const aDueUs, aAllowedUs: Int64; const aAfterReservation: Boolean; const aSetup: TCronPreviewEdit);
+var
+  lEvent: IMaxCronEvent;
+  lEditor: TThread;
+  lEdit, lEdited: TEvent;
+  lEditRequested: Boolean;
+  lRequestEdit: TThreadProcedure;
+begin
+  Start(aDueUs - cHourUs);
+  try
+    SetMaxCronAdmissionHook(nil);
+    lEvent := AddEvent(aPlan, aZone);
+    if Assigned(aSetup) then aSetup(lEvent);
+    lEvent.DstSpringPolicy := dspRunAtNextValidTime;
+    lEvent.MisfirePolicy := mpCatchUpAll;
+    lEvent.Run;
+    AssertInstants(lEvent.GetUpcomingRuns(1), [aDueUs], 'pre-edit occurrence');
+
+    lEdit := TEvent.Create(nil, True, False, '');
+    lEdited := TEvent.Create(nil, True, False, '');
+    lEditor := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          if lEdit.WaitFor(cVirtualWatchdogMs) <> wrSignaled then
+            raise Exception.Create('cron dispatch did not reach the edit boundary');
+          aEdit(lEvent);
+        finally
+          lEdited.SetEvent;
+        end;
+      end);
+    lEditor.FreeOnTerminate := False;
+    try
+      lEditRequested := False;
+      lRequestEdit :=
+        procedure
+        begin
+          if lEditRequested then Exit;
+          lEditRequested := True;
+          lEdit.SetEvent;
+          Assert.IsTrue(lEdited.WaitFor(cVirtualWatchdogMs) = wrSignaled, 'editor completed before start');
+        end;
+      lEditor.Start;
+      try
+        if aAfterReservation then
+          SetMaxCronBeforeDispatchHook(
+            procedure(const aMode: TmaxCronInvokeMode)
+            begin
+              lRequestEdit();
+            end)
+        else
+          SetMaxCronAdmissionHook(
+            procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+            begin
+              if aPoint = cCronBeforeExecutionForTests then lRequestEdit();
+            end);
+        TickAt(aDueUs);
+      finally
+        SetMaxCronBeforeDispatchHook(nil);
+        SetMaxCronAdmissionHook(nil);
+        lEdit.SetEvent;
+        lEditor.WaitFor;
+      end;
+      Assert.IsTrue(lEditRequested, 'the edit ran while the occurrence was selected');
+      Assert.IsTrue(lEditor.FatalException = nil, 'the edit succeeded');
+    finally
+      lRequestEdit := nil;
+      lEditor.Free;
+      lEdited.Free;
+      lEdit.Free;
+    end;
+
+    if aAllowedUs <> aDueUs then
+    begin
+      Assert.AreEqual(0, fCount, 'a due excluded before start must not fire');
+      Assert.AreEqual<UInt64>(0, GetMaxCronExecutionChargesForTests(lEvent), 'the reservation was refunded');
+      TickAt(aAllowedUs);
+    end;
+    Assert.AreEqual(1, fCount, 'the eligible due can spend the single slot');
+    Assert.AreEqual(aAllowedUs, fFired[0].UtcUs);
+    Assert.AreEqual<UInt64>(1, lEvent.NumOfExecutionsPerformed);
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.ExceptPlan_EditBeforeDispatchAdmission;
+begin
+  CheckCronEditBeforeStart(
+    procedure(const aEvent: IMaxCronEvent)
+    begin
+      aEvent.ExceptPlan := '0 9 1 * *';
+    end, '0 9 * * * * 0 1', 'UTC', UtcUs(2027, 3, 1, 9, 0), UtcUs(2027, 3, 2, 9, 0));
+end;
+
+procedure TTestEventPreview.ExcludedDates_EditBeforeDispatchAdmission;
+begin
+  CheckCronEditBeforeStart(
+    procedure(const aEvent: IMaxCronEvent)
+    begin
+      aEvent.ExcludedDatesCsv := '2027-03-01';
+    end, '0 9 * * * * 0 1', 'UTC', UtcUs(2027, 3, 1, 9, 0), UtcUs(2027, 3, 2, 9, 0));
+end;
+
+procedure TTestEventPreview.HolidayCalendar_EditBeforeDispatchAdmission;
+begin
+  CheckCronEditBeforeStart(
+    procedure(const aEvent: IMaxCronEvent)
+    begin
+      aEvent.HolidayCalendar := TMaxCronHolidays.FromRules('closure', [
+        TMaxCronHolidayRule.OneOff(2027, 3, 1, 'Closed')]);
+    end, '0 9 * * * * 0 1', 'UTC', UtcUs(2027, 3, 1, 9, 0), UtcUs(2027, 3, 2, 9, 0));
+end;
+
+procedure TTestEventPreview.WeekdaysOnly_EditBeforeDispatchAdmission;
+begin
+  CheckCronEditBeforeStart(
+    procedure(const aEvent: IMaxCronEvent)
+    begin
+      aEvent.WeekdaysOnly := True;
+    end, '0 9 * * * * 0 1', 'UTC', UtcUs(2027, 2, 28, 9, 0), UtcUs(2027, 3, 1, 9, 0));
+end;
+
+procedure TTestEventPreview.BlackoutStart_EditBeforeExecutionStart;
+begin
+  CheckCronEditBeforeStart(
+    procedure(const aEvent: IMaxCronEvent)
+    begin
+      aEvent.BlackoutStartTime := EncodeTime(9, 0, 0, 0);
+    end, '0 9,10 * * * * 0 1', 'UTC', UtcUs(2027, 3, 1, 9, 0), UtcUs(2027, 3, 1, 10, 0), True,
+    procedure(const aEvent: IMaxCronEvent)
+    begin
+      aEvent.BlackoutStartTime := EncodeTime(10, 0, 0, 0);
+      aEvent.BlackoutEndTime := EncodeTime(10, 0, 0, 0);
+    end);
+end;
+
+procedure TTestEventPreview.BlackoutEnd_EditBeforeExecutionStart;
+begin
+  CheckCronEditBeforeStart(
+    procedure(const aEvent: IMaxCronEvent)
+    begin
+      aEvent.BlackoutEndTime := EncodeTime(10, 0, 0, 0);
+    end, '0 9,10 * * * * 0 1', 'UTC', UtcUs(2027, 3, 1, 9, 0), UtcUs(2027, 3, 1, 10, 0), True,
+    procedure(const aEvent: IMaxCronEvent)
+    begin
+      aEvent.BlackoutStartTime := EncodeTime(9, 0, 0, 0);
+      aEvent.BlackoutEndTime := EncodeTime(9, 0, 0, 0);
+    end);
+end;
+
+procedure TTestEventPreview.ExceptPlan_EditKeepsEligibleShiftedDue;
+begin
+  CheckCronEditBeforeStart(
+    procedure(const aEvent: IMaxCronEvent)
+    begin
+      aEvent.ExceptPlan := '30 2 29 * *';
+    end, '30 2 * * * * 0 1', 'Europe/Warsaw', UtcUs(2027, 3, 28, 1, 0), UtcUs(2027, 3, 28, 1, 0), True);
+end;
+
+procedure TTestEventPreview.ExceptPlan_ClockHookOutsideEventLock;
+var
+  lEvent: IMaxCronEvent;
+  lRead, lReadDone: TEvent;
+  lReader: TThread;
+  lCalls: Integer;
+  lWait: TWaitResult;
+  lText: string;
+begin
+  Start(UtcUs(2027, 3, 1, 0, 0));
+  try
+    lEvent := AddEvent('0 9 * * *', 'UTC');
+    lEvent.Run;
+    lRead := TEvent.Create(nil, True, False, '');
+    lReadDone := TEvent.Create(nil, True, False, '');
+    lReader := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        if lRead.WaitFor(cVirtualWatchdogMs) = wrSignaled then
+        begin
+          lText := lEvent.ExceptPlan;
+          lReadDone.SetEvent;
+        end;
+      end);
+    lReader.FreeOnTerminate := False;
+    try
+      lReader.Start;
+      lCalls := 0;
+      lWait := wrError;
+      try
+        SetMaxCronUtcClockHook(
+          function: Int64
+          begin
+            Inc(lCalls);
+            lRead.SetEvent;
+            lWait := lReadDone.WaitFor(1500);
+            Result := fTimer.UtcUs;
+          end);
+        lEvent.ExceptPlan := '0 9 1 * *';
+      finally
+        SetMaxCronUtcClockHook(nil);
+        lRead.SetEvent;
+        lReader.WaitFor;
+      end;
+      Assert.AreEqual(1, lCalls);
+      Assert.IsTrue(lWait = wrSignaled, 'the clock hook must not hold the event lock');
+      Assert.AreEqual('', lText, 'the reader observed the plan before the edit');
+      AssertInstants(lEvent.GetUpcomingRuns(1), [UtcUs(2027, 3, 2, 9, 0)], 'the new plan was applied');
+    finally
+      lReader.Free;
+      lReadDone.Free;
+      lRead.Free;
+    end;
   finally
     Finish(nil);
   end;

@@ -573,6 +573,7 @@ begin
   aObject.PutInteger('Scope', Ord(aEvent.Scope));
   aObject.PutInteger('CrashPolicy', Ord(aEvent.CrashPolicy));
   aObject.PutText('HolidayCalendarId', aEvent.HolidayCalendarId);
+  aObject.PutText('ExceptPlan', aEvent.ExceptPlan);
 end;
 
 procedure ReadEvent(const aObject: TScheduleJsonObject; out aEvent: TMaxCronPersistedEvent);
@@ -609,6 +610,7 @@ begin
   aEvent.Scope := TmaxCronEventScope(aObject.ReadInteger('Scope', Ord(Low(TmaxCronEventScope)), Ord(High(TmaxCronEventScope))));
   aEvent.CrashPolicy := TmaxCronCrashPolicy(aObject.ReadInteger('CrashPolicy', Ord(Low(TmaxCronCrashPolicy)), Ord(High(TmaxCronCrashPolicy))));
   aEvent.HolidayCalendarId := aObject.ReadText('HolidayCalendarId');
+  aEvent.ExceptPlan := aObject.ReadText('ExceptPlan');
 end;
 
 function TryReadJsonHex(const aBytes: UTF8String; var aIndex: Integer; out aCodeUnit: Word): Boolean;

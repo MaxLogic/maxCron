@@ -112,6 +112,7 @@ begin
       lCron.ScheduleStore := CreateMaxCronJsonScheduleStore(lPath);
       lEvent := lCron.Add('Daily ' + #$96EA);
       lEvent.EventPlan := '0 7 * * *';
+      lEvent.ExceptPlan := '0 7 1 * * | 0 7 15 * *';
       lEvent.Tag := 123;
       lInterval := lCron.AddInterval('Interval', 1234567, ivFixedDelay);
       lInterval.Run;
@@ -148,6 +149,7 @@ begin
       Assert.AreEqual(1, lCronBinds);
       Assert.AreEqual(1, lIntervalBinds);
       Assert.AreEqual('0 7 * * *', lEvent.EventPlan);
+      Assert.AreEqual('0 7 1 * * | 0 7 15 * *', lEvent.ExceptPlan);
       Assert.AreEqual(123, lEvent.Tag);
       Assert.IsFalse(lEvent.Enabled);
       Assert.IsTrue(lInterval.Enabled, 'Restoring preserves enabled');
@@ -233,6 +235,7 @@ begin
   lExpected.Scope := esShared;
   lExpected.CrashPolicy := cpSkip;
   lExpected.HolidayCalendarId := 'holiday-' + #$96EA;
+  lExpected.ExceptPlan := '0 7 1 * * | 0 7 15 * *';
 
   lPath := SchedulePath;
   try
@@ -284,6 +287,7 @@ begin
     CheckField('Scope', lActual.Scope = lExpected.Scope);
     CheckField('CrashPolicy', lActual.CrashPolicy = lExpected.CrashPolicy);
     CheckField('HolidayCalendarId', lActual.HolidayCalendarId = lExpected.HolidayCalendarId);
+    CheckField('ExceptPlan', lActual.ExceptPlan = lExpected.ExceptPlan);
     {$IFNDEF FPC}
       Assert.AreEqual('', Trim(lFields.Text), 'Every persisted record field needs an assertion');
     finally
@@ -438,6 +442,7 @@ begin
         lCases[lIndex].TimeZoneId := 'zone ' + lValue;
         lCases[lIndex].ExcludedDatesCsv := 'dates ' + lValue;
         lCases[lIndex].HolidayCalendarId := 'holiday ' + lValue;
+        lCases[lIndex].ExceptPlan := 'except ' + lValue;
         Inc(lIndex);
       end;
     lStore.Save(lCases);
@@ -451,6 +456,7 @@ begin
       Assert.IsTrue(lCases[i].TimeZoneId = lRead[i].TimeZoneId, lCase + ' in TimeZoneId');
       Assert.IsTrue(lCases[i].ExcludedDatesCsv = lRead[i].ExcludedDatesCsv, lCase + ' in ExcludedDatesCsv');
       Assert.IsTrue(lCases[i].HolidayCalendarId = lRead[i].HolidayCalendarId, lCase + ' in HolidayCalendarId');
+      Assert.IsTrue(lCases[i].ExceptPlan = lRead[i].ExceptPlan, lCase + ' in ExceptPlan');
     end;
   finally
     {$IFDEF FPC}SysUtils{$ELSE}System.SysUtils{$ENDIF}.DeleteFile(lPath);
@@ -632,6 +638,7 @@ begin
     Assert.AreEqual(Ord(esInstance), Ord(lRows[0].Scope));
     Assert.AreEqual(Ord(cpRerun), Ord(lRows[0].CrashPolicy));
     Assert.AreEqual('', lRows[0].HolidayCalendarId);
+    Assert.AreEqual('', lRows[0].ExceptPlan, 'Older rows have no exclusion');
 
     WriteJson(lPath, '{"version":2,"events":[]}');
     lRaised := False;

@@ -5,7 +5,9 @@ All notable user-visible changes to this project will be documented in this file
 ## [Unreleased]
 
 ### Added
-- Cron events can skip holidays through `IMaxCronEvent.HolidayCalendar`. Event previews apply the same calendar. Schedule stores persist `HolidayCalendarId`, and the restore binder supplies the corresponding calendar.
+- `IMaxCronEvent.ExceptPlan` subtracts cron occurrences from scheduled runs and event previews without spending the execution limit. Custom event implementations need `GetExceptPlan` and `SetExceptPlan`. Schedule stores should persist `ExceptPlan` and use an empty string for older rows.
+- `maxCron` re-exports `TCronLanguage` and its 16 language constants.
+- Cron events can skip holidays through `IMaxCronEvent.HolidayCalendar`. Event previews apply the same calendar. Exclusion edits take effect before selected cron occurrences start or replace a coalesced follower. Schedule stores persist `HolidayCalendarId`, and the restore binder supplies the corresponding calendar.
 - `maxCron.Store.Json` saves and restores schedules in a versioned UTF-8 JSON file on Delphi and FPC. Saves flush a temporary sibling before atomic replacement. Linux follows kernel path resolution and flushes the parent directory after the rename. Malformed files, including BOMs and duplicate members, raise `EMaxCronJsonStoreError` before restore changes live events.
 - `IMaxCronEvent.GetUpcomingRuns` and `GetRunsBetween` preview cron and interval occurrences using the scheduler's time zone, exclusions, validity and remaining execution limit. Results include the scheduled UTC instant and local time.
 - `IMaxCronEvent.Pause`, `Resume` and `Paused` freeze interval countdowns and skip missed cron occurrences. `RunNow` requests an extra run under the event's overlap and execution limit policies. The new `TMaxCronPersistedEvent` layout adds `Paused` and 64-bit `PausedRemainingMs` for stores to persist. Older rows default to unpaused.
