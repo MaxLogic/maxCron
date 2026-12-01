@@ -108,6 +108,7 @@
         <DCCReference Include="..\maxCron.Plan.pas"/>
         <DCCReference Include="..\maxCron.Plan.Language.pas"/>
         <DCCReference Include="..\maxCron.Coordination.pas"/>
+        <DCCReference Include="..\maxCron.Holidays.pas"/>
         <DCCReference Include="..\maxCron.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

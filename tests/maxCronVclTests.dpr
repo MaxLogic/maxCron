@@ -18,6 +18,7 @@ uses
   maxCron.Plan in '..\maxCron.Plan.pas',
   maxCron.Plan.Language in '..\maxCron.Plan.Language.pas',
   maxCron.Coordination in '..\maxCron.Coordination.pas',
+  maxCron.Holidays in '..\maxCron.Holidays.pas',
   maxCron in '..\maxCron.pas',
   TestVclBackend in 'unit\TestVclBackend.pas',
   TestVclDeadline in 'unit\TestVclDeadline.pas'{$IFDEF MAXCRON_TESTS},

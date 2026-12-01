@@ -11,6 +11,7 @@ uses
   maxCron.Plan in '..\maxCron.Plan.pas',
   maxCron.Plan.Language in '..\maxCron.Plan.Language.pas',
   maxCron.Coordination in '..\maxCron.Coordination.pas',
+  maxCron.Holidays in '..\maxCron.Holidays.pas',
   maxCron in '..\maxCron.pas';
 
 {$R *.res}
