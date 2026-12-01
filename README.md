@@ -529,6 +529,51 @@ If an `omSkipIfRunning` callback is already in progress when you switch to a ser
 
 `ExecutionLimit` caps actual executions (after overlap rules); skipped/coalesced overlaps do not consume the limit.
 
+### Pause, resume and run now
+
+`Pause` keeps the event enabled and makes `NextSchedule` return 0. Callbacks
+already running or queued can finish. `Pause` returns `False` if the event is
+disabled or already paused. `Resume` returns `False` if the event is unpaused.
+A cron event skips all occurrences through the resume second, regardless of
+its misfire policy. An interval keeps its remaining countdown, subject to the
+validity window. For a fixed-delay callback still running when paused, the
+full interval starts from completion if already resumed, or from the eventual
+resume if the callback finishes first. Use `Stop`, `Enabled := False` or `Run`
+to clear the pause. Setting `Enabled := True` on an enabled paused event leaves
+it paused. Changing a paused interval's plan starts a fresh paused countdown.
+
+`RunNow` requests an extra execution on an enabled event, including while it
+is paused. The inclusive validity check compares the current system-local time
+at millisecond resolution. One microsecond after a millisecond-aligned
+`ValidTo` still compares equal to that bound. The usual invoke mode and global
+limits apply. An inline main-thread
+callback can finish before `RunNow` returns.
+
+- With `omAllowOverlap`, the extra run can start alongside another run.
+- With `omSkipIfRunning`, `RunNow` returns `False` while a run holds the slot.
+- With `omSerialize`, it returns `True` when accepted into the queue.
+- With `omSerializeCoalesce`, it returns `True` when merged into a pending run
+  with a live reservation. That pending run retains its identity. A scheduled
+  occurrence can replace a pending manual run.
+
+An admitted manual run uses one execution limit slot. If launch fails or
+the run is discarded before starting, the slot becomes available again.
+If `Run` or re-enabling resets the execution count before queued work
+starts, any surviving scheduled or manual callback needs a slot under the
+new count. Resetting an interval still discards its queued scheduled
+callbacks. A manual request at the limit returns `False` and leaves
+`Enabled` as it was.
+`RunNow` also returns `False` when there is no callback, the event is disabled,
+the scheduler has shut down, or a replacement restore binder is still
+configuring the event. An admitted request can finish after `Pause` or
+`Stop`. Deleting the event discards requests that are still queued.
+
+Regular dues continue on their original schedule, and `LastExecution`
+reports scheduled runs. During a manual callback, dead-letter handler, or
+retry, `TryGetCurrentCronRun` reports
+`rkRunNow` and the UTC instant sampled by `RunNow`. A request merged into a
+scheduled follower uses that follower's scheduled run context.
+
 ### Misfire handling
 
 When the scheduler is delayed or the machine sleeps, we can control how missed occurrences are handled:
@@ -591,7 +636,8 @@ NewSchedule.OnScheduleProc :=
 - `Attempt` starts at 1 and increases on each retry of that occurrence. The
   dead-letter handler sees the same scheduled instant and the total attempts made.
   `Kind` is `rkScheduled` for plan and interval occurrences, including retries
-  and runs replayed after restore. `rkRunNow` is reserved for explicitly requested extra runs.
+  and runs replayed after restore. For `rkRunNow`, the reported instant is
+  when the extra execution was requested.
 - Cron catch-up reports each original due time. `mpFireOnceNow` reports the
   oldest missed due time. The two sides of a repeated local hour have distinct
   UTC instants. Coalescing reports the due time of the occurrence that replaced
@@ -1093,6 +1139,21 @@ before it enters the registry. `Snapshot` and name lookups still see the
 existing schedules during binding. During merge restore, the binder receives
 an already registered event.
 
+#### Paused schedules and manual runs
+
+Stores should persist `Paused` and the signed 64-bit `PausedRemainingMs`.
+Read missing fields as `False` and 0. An interval stores the full remaining
+countdown rounded up to milliseconds. When `ValidFrom` is later, the
+remaining countdown can exceed one interval. Both restore modes keep the
+pause flag and countdown, including for a disabled event. For an enabled
+event, `Resume` starts the countdown or skips missed cron dues. On a disabled
+event, `Resume` clears the pause and the event stays disabled. Restore of a
+paused event skips unfinished scheduled work from before the save.
+
+A manual run that has started contributes to the saved execution count, even
+if it is still running. Manual runs leave the scheduled checkpoint alone and
+are never replayed on restore. A manual request that is still queued is omitted.
+
 #### Restart catch-up
 
 A binder exception aborts replacement restore and leaves the existing schedules unchanged.
@@ -1486,6 +1547,12 @@ lEvent := lCron.Add('job', '* * * * *', lCallback);
 ```
 
 ## Upgrading
+
+Rebuild consumers against the updated library. Custom `IMaxCronEvent`
+implementations need to add `Pause`, `Resume`, `RunNow` and `GetPaused`.
+`TMaxCronPersistedEvent` has a new record layout. Update custom stores to read
+and write the two pause fields, using a 64-bit integer for `PausedRemainingMs`
+and defaults for older rows.
 
 ### From 2.3.x
 

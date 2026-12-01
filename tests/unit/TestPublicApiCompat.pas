@@ -31,6 +31,9 @@ begin
   lState := Default(TMaxCronPersistedEvent);
   lValue := lState.CompletedThrough;
   Assert.AreEqual<TDateTime>(0, lValue);
+  Assert.IsFalse(lState.Paused);
+  lState.PausedRemainingMs := Int64(High(Cardinal)) + 1;
+  Assert.AreEqual<Int64>(Int64(High(Cardinal)) + 1, lState.PausedRemainingMs);
 end;
 
 procedure TTestPublicApiCompat.RunContextApi;
@@ -44,8 +47,7 @@ begin
 end;
 
 type
-  // A consumer implementing the pre-interval interface must continue to compile.
-  // Keep these declarations at the Phase 1 contract; interval metadata has its own interface.
+  // Compile a consumer implementing IMaxCronEvent without the interval metadata interface.
   TLegacyCronEventContract = class abstract(TInterfacedObject, IMaxCronEvent)
   public
     function Run: IMaxCronEvent; virtual; abstract;
@@ -109,6 +111,10 @@ type
     procedure SetValidFrom(const aValue: TDateTime); virtual; abstract;
     function GetValidTo: TDateTime; virtual; abstract;
     procedure SetValidTo(const aValue: TDateTime); virtual; abstract;
+    function Pause: Boolean; virtual; abstract;
+    function Resume: Boolean; virtual; abstract;
+    function RunNow: Boolean; virtual; abstract;
+    function GetPaused: Boolean; virtual; abstract;
   end;
 
 
