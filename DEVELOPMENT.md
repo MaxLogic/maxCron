@@ -714,7 +714,9 @@ checks that the armed wait was cancelled and drives a later pass to check that n
 callback can run.
 The opt-in Delphi runner exercises the portable timer and async callback dispatch
 on the real host clock. Run it on a quiet Windows host when measuring real-time
-accuracy. Unit, stress and FPC gates use their own runners.
+accuracy. It also checks the original limit of under 2 seconds per interval
+create/run/free cycle. The default stress test checks termination on every
+cycle with a 30-second watchdog. Unit, stress and FPC gates use their own runners.
 
 From the repository root, build and run with Delphi 12 in PowerShell. Set
 `MAXCRON_BUILD_ROOT` to an external directory for the compiler outputs.

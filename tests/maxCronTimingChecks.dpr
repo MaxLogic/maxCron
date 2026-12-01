@@ -18,9 +18,12 @@ uses
   maxCron.Plan in '..\maxCron.Plan.pas',
   maxCron.Plan.Language in '..\maxCron.Plan.Language.pas',
   TestDeadlineTimer in 'unit\TestDeadlineTimer.pas',
+  TestDeadlineTimerStress in 'unit\TestDeadlineTimerStress.pas',
   TestEnvironment in 'unit\TestEnvironment.pas',
+  TestIntervalTiming in 'unit\TestIntervalTiming.pas',
+  TestRestartCatchUp in 'unit\TestRestartCatchUp.pas',
   TestVirtualTimer in 'unit\TestVirtualTimer.pas',
-  TestIntervalTiming in 'unit\TestIntervalTiming.pas';
+  TestZoneFakes in 'unit\TestZoneFakes.pas';
 
 const
   cModes: array[0..2] of string = ('high', 'period', 'default');
@@ -31,6 +34,7 @@ var
 begin
   ReportMemoryLeaksOnShutdown := True;
   TDUnitX.RegisterTestFixture(TTestDeadlineTimer);
+  TDUnitX.RegisterTestFixture(TTestDeadlineTimerStress);
   TDUnitX.RegisterTestFixture(TTestIntervalTiming);
   for lMode in cModes do
   begin
@@ -39,12 +43,13 @@ begin
   end;
   TDUnitX.Options.Run.Add('TestIntervalTiming.TTestIntervalTiming.TenSecondPooledThread');
   TDUnitX.Options.Run.Add('TestIntervalTiming.TTestIntervalTiming.FixedDelaySpacingAndOverlap');
+  TDUnitX.Options.Run.Add('TestDeadlineTimerStress.TTestDeadlineTimerStress.IntervalLifetimeRealTime');
   TDUnitX.Filter := TDUnitXFilterBuilder.BuildFilter(TDUnitX.Options);
   lRunner := TDUnitX.CreateRunner;
   lRunner.UseRTTI := False;
   lRunner.AddLogger(TDUnitXConsoleLogger.Create(True));
   lResults := lRunner.Execute;
-  if not lResults.AllPassed or (lResults.PassCount <> 2 * Length(cModes) + 2) or
+  if not lResults.AllPassed or (lResults.PassCount <> 2 * Length(cModes) + 3) or
     (lResults.IgnoredCount <> 0) or (lResults.MemoryLeakCount <> 0) then
     ExitCode := 1;
 end.
