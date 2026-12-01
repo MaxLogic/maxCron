@@ -58,6 +58,7 @@ type
 
 function TestChildPath(const aDirectory, aName: string): string;
 function TestChildClockMs: UInt64;
+procedure RemoveTestChildDirectory(const aPath: string);
 function TestChildProcessExists(aProcessId: Cardinal): Boolean;
 procedure PublishChildAck(const aDirectory: string; aSequence: Integer; const aPayload: string);
 function ReadChildCommand(const aDirectory: string; aSequence: Integer; out aCommand: string): Boolean;
@@ -84,6 +85,7 @@ const
   cExitGraceMs = 1000;
   {$IFDEF MSWINDOWS}
   cChildKilledExit = 137;
+  cDirectoryReleaseGraceMs = 250;
   cBasicAccounting = 1;
   cExtendedLimits = 9;
   {$ENDIF}
@@ -162,6 +164,30 @@ function TestChildClockMs: UInt64;
 begin
   Result := {$IFDEF FPC}GetTickCount64{$ELSE}UInt64(gClock.ElapsedMilliseconds){$ENDIF};
 end;
+
+procedure RemoveTestChildDirectory(const aPath: string);
+{$IFDEF MSWINDOWS}
+var
+  lDeadline: UInt64;
+  lError: DWORD;
+begin
+  lDeadline := TestChildClockMs + cDirectoryReleaseGraceMs;
+  repeat
+    if RemoveDirectoryW(PWideChar(aPath)) then
+      Exit;
+    lError := GetLastError;
+    // Antivirus or indexing can briefly hold the directory after child exit.
+    if (lError <> ERROR_SHARING_VIOLATION) or (TestChildClockMs >= lDeadline) then
+      RaiseLastOSError(lError);
+    Sleep(cChildPollMs);
+  until False;
+end;
+{$ELSE}
+begin
+  if not RemoveDir(aPath) then
+    RaiseLastOSError;
+end;
+{$ENDIF}
 
 procedure WriteChildText(const aPath, aText: string; aAppend: Boolean);
 var

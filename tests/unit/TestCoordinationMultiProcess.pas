@@ -18,12 +18,16 @@ type
     fHolder, fSibling, fSleeperExit: TTestChildProcess;
     fSleeper: TTestChildCommands;
     fCheckSleeperReleased: Boolean;
+    {$IFDEF MSWINDOWS}
+    fSleeperSpawnRequested: Boolean;
+    {$ENDIF}
     procedure SetUp;
     procedure TearDown;
     procedure RunCase(const aTest: TCoordinationCase);
     procedure StartPair(const aLockFolder: string; aReapDescendants: Boolean = False);
     procedure StartLockInheritanceCase;
     procedure StartSleeper;
+    function SendSleeperSpawn(const aCommand: string): Integer;
     procedure ObserveSleeperExit;
     function SleeperLifeLockHeld: Boolean;
     procedure CheckChildTeardown(aCase: TChildTeardownCase);
@@ -106,8 +110,7 @@ begin
       FindClose(lEntry);
     end;
   end;
-  if not RemoveDir(aPath) then
-    RaiseLastOSError;
+  RemoveTestChildDirectory(aPath);
 end;
 
 procedure AlterCompletedDigit(const aPath: string);
@@ -161,6 +164,9 @@ begin
   MakeFolder(lRoot);
   fRoot := lRoot;
   fCheckSleeperReleased := False;
+  {$IFDEF MSWINDOWS}
+  fSleeperSpawnRequested := False;
+  {$ENDIF}
   fSleeperDirectory := TestChildPath(fRoot, 'sleeper');
   fLocks := TestChildPath(fRoot, 'locks');
   MakeFolder(TestChildPath(fRoot, 'holder'));
@@ -188,9 +194,19 @@ begin
         end;
       end;
     finally
-      FreeAndNil(fSleeperExit);
       FreeAndNil(fSleeper);
-      FreeAndNil(fHolder);
+      try
+        FreeAndNil(fHolder);
+        {$IFDEF MSWINDOWS}
+        // Job accounting can reach zero before the sleeper releases its cwd.
+        if fSleeperExit <> nil then
+          fSleeperExit.WaitForExit
+        else if fSleeperSpawnRequested then
+          raise Exception.Create('Cannot clean up sleeper directory without observing child exit');
+        {$ENDIF}
+      finally
+        FreeAndNil(fSleeperExit);
+      end;
     end;
   finally
     FreeAndNil(fSibling);
@@ -199,8 +215,7 @@ begin
   if lBlockedCommand <> '' then
   begin
     lExitWasBlocked := FileExists(ChangeFileExt(fBlockedExit, '.tmp'));
-    if not RemoveDir(fBlockedExit) then
-      RaiseLastOSError;
+    RemoveTestChildDirectory(fBlockedExit);
     fBlockedExit := '';
   end;
   lSleeperSurvived := fCheckSleeperReleased and SleeperLifeLockHeld;
@@ -211,8 +226,7 @@ begin
   lBlocked := TestChildPath(fRoot, 'folder-is-file');
   if FileExists(lBlocked) and not {$IFDEF FPC}SysUtils{$ELSE}System.SysUtils{$ENDIF}.DeleteFile(lBlocked) then
     RaiseLastOSError;
-  if not RemoveDir(fRoot) then
-    RaiseLastOSError;
+  RemoveTestChildDirectory(fRoot);
   fRoot := '';
   Assert.IsTrue(lExitWasBlocked or (lBlockedCommand = ''), 'Fixture did not attempt to publish the blocked exit');
   Assert.IsFalse(lSleeperSurvived, 'Sleeper lifetime lock survived fixture teardown');
@@ -291,6 +305,16 @@ begin
   fSleeper := TTestChildCommands.Create(fSleeperDirectory);
 end;
 
+function TTestCoordinationMultiProcess.SendSleeperSpawn(const aCommand: string): Integer;
+begin
+  Result := fHolder.Send(aCommand);
+  {$IFDEF MSWINDOWS}
+  fSleeperSpawnRequested := True;
+  // This is a separate command, even when the spawn acknowledgment is withheld.
+  ObserveSleeperExit;
+  {$ENDIF}
+end;
+
 procedure TTestCoordinationMultiProcess.ObserveSleeperExit;
 var
   lIdentity: UInt64;
@@ -316,13 +340,15 @@ var
   lSpawn: string;
 begin
   StartSleeper;
-  lSpawn := fHolder.Request('spawn-sleeper');
+  lSpawn := fHolder.AwaitAck(SendSleeperSpawn('spawn-sleeper'));
   Assert.AreEqual(cSpawnedPrivate, Copy(lSpawn, 1, Length(cSpawnedPrivate)),
     'Sleeper signaled the inheritable event owned by the launcher');
   Assert.AreEqual('alive', fSleeper.Request('ping'));
   Assert.IsTrue(SleeperLifeLockHeld, 'Sleeper must hold its lifetime lock');
   fCheckSleeperReleased := True;
+  {$IFNDEF MSWINDOWS}
   ObserveSleeperExit;
+  {$ENDIF}
   fHolder.Terminate;
   Assert.AreEqual(137, fHolder.WaitForExit);
   Assert.AreEqual('free', fSibling.Request(cAwaitFree));
@@ -384,14 +410,14 @@ begin
       lHolderPid := fHolder.ProcessId;
       lSiblingPid := fSibling.ProcessId;
       case aCase of
-        tcMissingSpawnAck: lSpawnSequence := fHolder.Send('spawn-sleeper-without-ack');
+        tcMissingSpawnAck: lSpawnSequence := SendSleeperSpawn('spawn-sleeper-without-ack');
         tcWrongPid:
           begin
             lReportedPid := UIntToStr(lControl.ProcessId);
-            lSpawnSequence := fHolder.Send('spawn-sleeper-reporting-pid ' + lReportedPid);
+            lSpawnSequence := SendSleeperSpawn('spawn-sleeper-reporting-pid ' + lReportedPid);
           end;
       else
-        lSpawnSequence := fHolder.Send('spawn-sleeper');
+        lSpawnSequence := SendSleeperSpawn('spawn-sleeper');
       end;
       Assert.AreEqual('ready', fSleeper.AwaitAck(0));
       Assert.AreEqual('alive', fSleeper.Request('ping'));
@@ -410,7 +436,9 @@ begin
       case aCase of
         tcNormalExit:
           begin
+            {$IFNDEF MSWINDOWS}
             ObserveSleeperExit;
+            {$ENDIF}
             Assert.AreEqual('exiting', fSleeper.Request('exit'));
             FreeAndNil(fSleeper);
             Assert.AreEqual('exiting', fHolder.Request('exit'));
