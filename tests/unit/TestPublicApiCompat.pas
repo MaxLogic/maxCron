@@ -152,6 +152,8 @@ type
     procedure SetScope(const aValue: TmaxCronEventScope); virtual; abstract;
     function GetCrashPolicy: TmaxCronCrashPolicy; virtual; abstract;
     procedure SetCrashPolicy(const aValue: TmaxCronCrashPolicy); virtual; abstract;
+    function GetHolidayCalendar: IMaxCronHolidayCalendar; virtual; abstract;
+    procedure SetHolidayCalendar(const aValue: IMaxCronHolidayCalendar); virtual; abstract;
   end;
 
 

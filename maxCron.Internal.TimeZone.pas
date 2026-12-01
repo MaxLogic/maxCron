@@ -48,6 +48,17 @@ type
   // Least allowed whole-second occurrence at or after aFromLocalMs.
   TCronFirstOccurrenceFunc = function(const aFromLocalMs: Int64; out aLocalMs: Int64):
     TCronInstantSearchResult of object;
+  // Gap-only lookup. Every nominal occurrence in the range resolves to InstantUtcMs.
+  TCronFirstGapOccurrenceFunc = function(const aRange: TCronLocalRange; out aLocalMs: Int64):
+    TCronInstantSearchResult of object;
+  TCronFirstRangeOccurrenceFunc = function(const aFromLocalMs, aBeforeLocalMs: Int64; out aLocalMs: Int64):
+    TCronInstantSearchResult of object;
+  PCronResolvedDateSearch = ^TCronResolvedDateSearch;
+  TCronResolvedDateSearch = record
+    FirstInRange: TCronFirstRangeOccurrenceFunc;
+    FirstInGap: TCronFirstGapOccurrenceFunc;
+    FirstPlanMatch: TCronFirstOccurrenceFunc;
+  end;
   TCronFixedZoneSource = class(TInterfacedObject, ICronZoneRuleSource)
   private
     fOffsetMs: Int64;
@@ -107,7 +118,12 @@ function CronZonePeriodRanges(const aZone: ICronZoneRules; const aPeriod: TCronZ
   TArray<TCronLocalRange>;
 function CronZoneFindNextInstant(const aZone: ICronZoneRules; const aAfterUtcMs: Int64;
   const aRunInGap: Boolean; const aFall: TCronFallChoice; const aFirstOccurrence: TCronFirstOccurrenceFunc;
-  out aUtcMs: Int64; out aCalls: Integer): TCronInstantSearchResult;
+  out aUtcMs: Int64; out aCalls: Integer;
+  const aResolvedDates: PCronResolvedDateSearch = nil): TCronInstantSearchResult; overload;
+function CronZoneFindNextInstant(const aZone: ICronZoneRules; const aAfterUtcMs: Int64;
+  const aRunInGap: Boolean; const aFall: TCronFallChoice; const aFirstOccurrence: TCronFirstOccurrenceFunc;
+  out aUtcMs, aProvenUtcMs: Int64; out aCalls: Integer;
+  const aResolvedDates: PCronResolvedDateSearch = nil): TCronInstantSearchResult; overload;
 function CronZoneMinOffsetMs(const aZone: ICronZoneRules; const aFromUtcMs, aToUtcMs: Int64): Int64;
 function CronZoneMaxOffsetMs(const aZone: ICronZoneRules; const aFromUtcMs, aToUtcMs: Int64): Int64;
 function TryResolveCronZone(const aName, aDataRoot: string; out aZone: ICronZoneRules;
@@ -1591,15 +1607,44 @@ end;
 
 function CronZoneFindNextInstant(const aZone: ICronZoneRules; const aAfterUtcMs: Int64;
   const aRunInGap: Boolean; const aFall: TCronFallChoice; const aFirstOccurrence: TCronFirstOccurrenceFunc;
-  out aUtcMs: Int64; out aCalls: Integer): TCronInstantSearchResult;
+  out aUtcMs: Int64; out aCalls: Integer;
+  const aResolvedDates: PCronResolvedDateSearch): TCronInstantSearchResult;
+var
+  lProvenUtcMs: Int64;
+begin
+  Result := CronZoneFindNextInstant(aZone, aAfterUtcMs, aRunInGap, aFall, aFirstOccurrence,
+    aUtcMs, lProvenUtcMs, aCalls, aResolvedDates);
+end;
+
+function CronZoneFindNextInstant(const aZone: ICronZoneRules; const aAfterUtcMs: Int64;
+  const aRunInGap: Boolean; const aFall: TCronFallChoice; const aFirstOccurrence: TCronFirstOccurrenceFunc;
+  out aUtcMs, aProvenUtcMs: Int64; out aCalls: Integer;
+  const aResolvedDates: PCronResolvedDateSearch): TCronInstantSearchResult;
 var
   p: TCronZonePeriod;
   r: TCronLocalRange;
-  lStart, lLo, lOccurrence, lMemoFrom, lMemoOccurrence: Int64;
-  lMemoValid: Boolean;
+  lStart, lLo, lOccurrence, lMemoFrom, lMemoOccurrence, lPlanFrom: Int64;
+  lMemoValid, lUseRangeBounds: Boolean;
+  lRangeResult: TCronInstantSearchResult;
+
+  procedure ProveBefore(const aUtcBoundaryMs: Int64);
+  begin
+    aProvenUtcMs := Max(aProvenUtcMs, CronFloorDiv(aUtcBoundaryMs - 1, cCronMsPerSecond) * cCronMsPerSecond);
+  end;
+
+  procedure ProveRangePrefix;
+  begin
+    // Gap candidates all map to one instant, so partial local progress
+    // inside a gap cannot rule out that instant.
+    if (r.Kind <> clrGap) and (lOccurrence >= lLo) and (lOccurrence <= r.EndLocalMs) then
+      ProveBefore(lOccurrence - p.OffsetMs);
+  end;
+
 begin
   aUtcMs := 0;
+  aProvenUtcMs := aAfterUtcMs;
   aCalls := 0;
+  lUseRangeBounds := aResolvedDates <> nil;
   lStart := aAfterUtcMs + 1000;
   p := aZone.GetPeriod(lStart);
   lMemoValid := False;
@@ -1607,11 +1652,35 @@ begin
   lMemoOccurrence := 0;
   while True do
   begin
-    if lMemoValid and (p.StartUtcMs >= lMemoFrom + cCronZoneMaxAbsOffsetMs) then
+    if lUseRangeBounds then
+    begin
+      // The bound stops after the first excluded run. A gap at that run's
+      // end can still have an eligible resolved date. The earliest UTC
+      // mapping of any eligible key is the bound minus the max offset.
+      lPlanFrom := Max(lStart, p.StartUtcMs) - cCronZoneMaxAbsOffsetMs;
+      if not lMemoValid or (lPlanFrom < lMemoFrom) or (lPlanFrom > lMemoOccurrence) then
+      begin
+        Inc(aCalls);
+        case aResolvedDates^.FirstPlanMatch(lPlanFrom, lMemoOccurrence) of
+          cisLimit: Exit(cisLimit);
+          cisNotFound: Exit(cisNotFound);
+        end;
+        lMemoFrom := lPlanFrom;
+        lMemoValid := True;
+      end;
+      if p.EndUtcMs <= lMemoOccurrence - cCronZoneMaxAbsOffsetMs then
+      begin
+        p := aZone.GetPeriod(lMemoOccurrence - cCronZoneMaxAbsOffsetMs);
+        ProveBefore(p.StartUtcMs);
+      end;
+    end else if lMemoValid and (p.StartUtcMs >= lMemoFrom + cCronZoneMaxAbsOffsetMs) then
     begin
       if lMemoOccurrence = High(Int64) then Exit(cisNotFound);
       if p.EndUtcMs <= lMemoOccurrence - cCronZoneMaxAbsOffsetMs then
+      begin
         p := aZone.GetPeriod(lMemoOccurrence - cCronZoneMaxAbsOffsetMs);
+        ProveBefore(p.StartUtcMs);
+      end;
     end;
     for r in CronZonePeriodRanges(aZone, p) do
     begin
@@ -1627,14 +1696,37 @@ begin
         if r.InstantUtcMs < lStart then Continue;
       end else if lLo < lStart + p.OffsetMs then lLo := lStart + p.OffsetMs;
       if lLo >= r.EndLocalMs then Continue;
-      if lMemoValid and (lLo >= lMemoFrom) and
+      if lUseRangeBounds then
+      begin
+        // An ordinary lookup must stop at this range's end. Later nominal
+        // exclusions must not consume the budget ahead of an earlier gap.
+        Inc(aCalls);
+        lOccurrence := lLo;
+        if r.Kind = clrGap then
+          lRangeResult := aResolvedDates^.FirstInGap(r, lOccurrence)
+        else
+          lRangeResult := aResolvedDates^.FirstInRange(lLo, r.EndLocalMs, lOccurrence);
+        case lRangeResult of
+          cisLimit:
+            begin
+              ProveRangePrefix;
+              Exit(cisLimit);
+            end;
+          cisNotFound: Continue;
+        end;
+      end else if lMemoValid and (lLo >= lMemoFrom) and
         ((lMemoOccurrence = High(Int64)) or (lLo <= lMemoOccurrence)) then
         lOccurrence := lMemoOccurrence
       else
       begin
         Inc(aCalls);
+        lOccurrence := lLo;
         case aFirstOccurrence(lLo, lOccurrence) of
-          cisLimit: Exit(cisLimit);
+          cisLimit:
+            begin
+              ProveRangePrefix;
+              Exit(cisLimit);
+            end;
           cisNotFound: lOccurrence := High(Int64);
         end;
         lMemoFrom := lLo;
@@ -1649,6 +1741,7 @@ begin
       end;
     end;
     if p.EndUtcMs >= cCronZoneUnboundedEnd then Exit(cisNotFound);
+    ProveBefore(p.EndUtcMs);
     p := aZone.GetPeriod(p.EndUtcMs);
   end;
 end;

@@ -552,6 +552,7 @@ begin
     Assert.AreEqual<Int64>(cWall div 1000+500,lNext);
     lEvent.TimeZoneId := 'UTC+05:30'; lEvent.DstSpringPolicy := dspRunAtNextValidTime;
     lEvent.DstFallPolicy := dfpRunTwice; lEvent.WeekdaysOnly := True;
+    lEvent.HolidayCalendar := TMaxCronHolidays.Profile('PL');
     lEvent.ExcludedDatesCsv := '2026-11-17'; lEvent.BlackoutStartTime := 0.25;
     lEvent.BlackoutEndTime := 0.75; lEvent.DayMatchMode := dmOr; lEvent.Dialect := cdStandard;
     Assert.AreEqual<Int64>(lNext,CronDateTimeToMs(lEvent.NextSchedule),'cron properties restarted phase');

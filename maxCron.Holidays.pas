@@ -50,10 +50,12 @@ type
     Name: string;     // names of coinciding holidays, '; '-joined in rule order, each name once
   end;
 
-  /// Implementations must be thread-safe, must not block or raise, and must not
-  /// call into a scheduler: IsHoliday runs under the event lock on the timing thread.
+  /// Implementations shared across threads must be thread-safe. Assigning a
+  /// calendar to an event reads Id and GetHolidays once on the assigning thread.
+  /// Assign the calendar again to refresh the event's snapshot.
   IMaxCronHolidayCalendar = interface
     ['{E5E3B44B-4929-4D7D-82A0-0F6E44D5AB50}']
+    /// Non-blank ID used by an event's schedule store.
     function GetId: string;
     /// Date part only. False outside 1900-01-01..3000-12-31 and for aDate < 0.
     function IsHoliday(const aDate: TDateTime): Boolean;

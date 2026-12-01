@@ -599,7 +599,14 @@ Policies:
 
 If we assign `mpDefault` to `CronScheduler.DefaultMisfirePolicy`, maxCron normalizes it to `mpCatchUpAll`.
 
-When exclusions (weekdays/holidays/blackout) create long filtered ranges, maxCron advances the search cursor in larger steps and keeps the event enabled until a true terminal condition is reached.
+When exclusions hide a long stretch of the schedule, maxCron skips consecutive
+excluded dates together. If a search reaches its step limit, `NextSchedule`
+shows a retry one second later and the scheduler resumes from the part of
+the search it has checked. If the host time zone changes, the scheduler
+restarts the pending search from its retry base using the new host rules.
+The event is disabled if the search finds no
+eligible occurrence through year 3000 or its `ValidTo`, whichever comes first.
+Re-enable the event or change its exclusions to search again.
 
 ### Retry/backoff and dead-letter hooks
 
@@ -805,11 +812,22 @@ We can apply common exclusion filters per event:
 ```delphi
 NewSchedule.WeekdaysOnly := True;                              // skip Sat/Sun
 NewSchedule.ExcludedDatesCsv := '2031-01-02,2031-01-03';      // YYYY-MM-DD list
+NewSchedule.HolidayCalendar := TMaxCronHolidays.Profile('PL');
 NewSchedule.BlackoutStartTime := EncodeTime(9, 0, 0, 0);      // skip 09:00..
 NewSchedule.BlackoutEndTime := EncodeTime(17, 0, 0, 0);       // ..until 17:00
 ```
 
-These exclusions are applied after cron matching and before callback dispatch.
+A scheduled cron run is skipped if any exclusion applies. Holidays, listed
+dates, and weekdays use the actual date in the event's `TimeZoneId`, including
+when a DST gap moves the run past midnight. Both event preview methods apply
+the same exclusions. Interval schedules and explicit `RunNow` requests ignore
+`HolidayCalendar`.
+
+Build a calendar once and share it across events. Each assignment reads the
+calendar's ID and dates once and updates the event's schedule. Assign the
+calendar again to refresh the snapshot, including when you reuse the same
+object. Assign `nil` to clear it. A blank calendar ID or a calendar read error
+leaves the previous assignment in place.
 
 Blackout windows include the start time and exclude the end time: `[09:00, 17:00)` skips 09:00 and permits 17:00. Windows can cross midnight, such as `[22:00, 06:00)`. Equal start and end times disable the window. Times are interpreted at the nearest millisecond, ties to even.
 
@@ -1173,6 +1191,8 @@ CronScheduler.RestoreScheduleState(True,
   procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
   begin
     aEvent.OnScheduleProc := MyScheduleProc;
+    if aState.HolidayCalendarId <> '' then
+      aEvent.HolidayCalendar := MyCalendars[aState.HolidayCalendarId];
   end);
 ```
 
@@ -1180,6 +1200,13 @@ During replacement restore, use the supplied `aEvent` to configure the event
 before it enters the registry. `Snapshot` and name lookups still see the
 existing schedules during binding. During merge restore, the binder receives
 an already registered event.
+
+Stores persist a calendar's ID in `HolidayCalendarId`. Older rows with an empty
+ID require no binding. Use a calendar with the same ID in the binder, such as
+a shared profile or a calendar from the application's registry. A missing or
+different ID raises `EMaxCronHolidayError`. Replacement restore leaves the live
+schedules intact. Merge restore stops the affected event. If the rebound
+calendar adds a holiday, restore skips a saved cron occurrence on that date.
 
 #### Paused schedules and manual runs
 

@@ -5,6 +5,7 @@ All notable user-visible changes to this project will be documented in this file
 ## [Unreleased]
 
 ### Added
+- Cron events can skip holidays through `IMaxCronEvent.HolidayCalendar`. Event previews apply the same calendar. Schedule stores persist `HolidayCalendarId`, and the restore binder supplies the corresponding calendar.
 - `IMaxCronEvent.GetUpcomingRuns` and `GetRunsBetween` preview cron and interval occurrences using the scheduler's time zone, exclusions, validity and remaining execution limit. Results include the scheduled UTC instant and local time.
 - `IMaxCronEvent.Pause`, `Resume` and `Paused` freeze interval countdowns and skip missed cron occurrences. `RunNow` requests an extra run under the event's overlap and execution limit policies. The new `TMaxCronPersistedEvent` layout adds `Paused` and 64-bit `PausedRemainingMs` for stores to persist. Older rows default to unpaused.
 - Schedule callbacks and dead-letter handlers can read their occurrence's scheduled UTC instant and attempt number through `TryGetCurrentCronRun`.
@@ -23,6 +24,8 @@ All notable user-visible changes to this project will be documented in this file
 - Benchmark modes for interval accuracy and CPU (`--mode=interval --interval-ms=N`), real-time idle process CPU with configurable far-future event counts and engines, and per-second firing latency with immutable per-occurrence due times and raw due/callback timestamps. Interval runs measure lateness from each callback's scheduled due time and count misses and duplicates by due slot; the 10 ms and 100 ms Linux runs met the 1.5 ms median bound with no missed or doubled slots. An empty duration run writes its CSV row and exits with code 1. The benchmarks also run as Delphi Linux64 binaries; `DEVELOPMENT.md` records the Win64 and WSL2 results.
 
 ### Changed
+- Cron searches skip consecutive excluded dates together and resume from the last checked point after reaching the search limit. Events are disabled when no eligible occurrence remains through year 3000 or `ValidTo`. Re-enabling the event or changing its exclusions searches again. A host time-zone change restarts a pending cron search using the new host rules.
+- `WeekdaysOnly` and `ExcludedDatesCsv` use the resolved event-local date when a DST gap moves a cron occurrence across midnight.
 - Replacement restore validates and binds named rows before removing live schedules, so a binder exception leaves them unchanged. Saving omits unnamed events and returns the number of named events written. Both restore modes skip legacy unnamed rows.
 - Replacement binders configure the supplied event before registration. Merge binders receive an already registered event.
 - Disabled schedules retain their saved execution history. Legacy restore uses the saved execution order to distinguish successive dues across a clock rollback.

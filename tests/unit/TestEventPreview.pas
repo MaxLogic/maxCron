@@ -4,6 +4,7 @@ unit TestEventPreview;
 interface
 
 uses
+  {$IFDEF FPC}Classes, SyncObjs,{$ELSE}System.Classes, System.SyncObjs,{$ENDIF}
   DUnitX.TestFramework,
   maxCron, maxCron.Internal.TimeZone, TestVirtualTimer;
 
@@ -17,6 +18,27 @@ type
     fCount: Integer;
     fZone: ICronZoneRules;
     fReserved, fReservedWindow: TMaxCronPreviewRuns;
+    fHolidayProbeThread: TThread;
+    fHolidayProbeCalls: Integer;
+    fHolidayProbeDone: TEvent;
+    fHolidayProbeEvent: IMaxCronEvent;
+    procedure ProbeCalendarLocks;
+    procedure JoinHolidayProbe;
+    procedure CheckHolidaySequence(const aCalendar: IMaxCronHolidayCalendar;
+      const aStartUs, aFirstUs, aSkippedUs, aLastUs: Int64);
+    procedure CheckReboundHoliday(const aLegacy: Boolean);
+    procedure CheckYearlyIcs(const aYear: Word);
+    function AddCrossMidnightGap(const aGapUtcUs: Int64; const aNamed: Boolean = False): IMaxCronEvent;
+    procedure CheckResolvedGapHoliday(const aNamed: Boolean);
+    procedure FinishGapCase;
+    procedure CheckGapRestore(const aLegacy: Boolean; const aNamed: Boolean = False);
+    procedure StartBudgetCase(const aStartUs: Int64);
+    procedure FinishBudgetCase;
+    procedure CheckContinuation(const aPreview: Boolean);
+    procedure CheckContinuationHostChange(const aZone: string; const aOldOffsetHours: Integer;
+      const aPulse, aAtDue: Boolean);
+    function AssertBudgetDue(const aEvent: IMaxCronEvent; const aBaseUs, aDueUs: Int64;
+      const aStepLimit: Integer): Integer;
     procedure Start(const aUtcUs: Int64);
     procedure Finish(const aError: TObject);
     procedure Observe(aSender: IMaxCronEvent);
@@ -45,12 +67,61 @@ type
     [Test] procedure GeneratedCron;
     [Test] procedure GeneratedIntervals;
     [Test] procedure GeneratedOverdue;
+    [Test] procedure HolidayPolishEasterMonday;
+    [Test] procedure HolidayPolishIndependenceDay;
+    [Test] procedure HolidayUnitedStatesProfile;
+    [Test] procedure HolidayYearlyIcsFirstYear;
+    [Test] procedure HolidayYearlyIcsSecondYear;
+    [Test] procedure HolidayInvalidIcsKeepsCalendar;
+    [Test] procedure HolidayCombinedExclusions;
+    [Test] procedure HolidayRangeAcrossHolidays;
+    [Test] procedure HolidayUsesEventLocalDate;
+    [Test] procedure HolidayReplacementAndClear;
+    [Test] procedure HolidaySnapshotAndLockSafety;
+    [Test] procedure HolidaySnapshotReadFailureIsAtomic;
+    [Test] procedure HolidayOldReferenceReleasedOutsideLock;
+    [Test] procedure HolidayPersistenceIdRoundTrip;
+    [Test] procedure HolidayRestoreRevalidatesCheckpoint;
+    [Test] procedure HolidayRestoreRevalidatesLegacyDue;
+    [Test] procedure HolidayRestoreRejectsMissingOrWrongId;
+    [Test] procedure HolidayLegacyWithoutId;
+    [Test] procedure HolidayRunNowAndInterval;
+    [Test] procedure HolidaySharedDoesNotClaimSkippedDue;
+    [Test] procedure HolidayGapUsesResolvedDate;
+    [Test] procedure HolidayGapIgnoresNominalDate;
+    [Test] procedure HolidayGapFindsExcludedNominalOneShot;
+    [Test] procedure HolidayGapResolvesExcludedDates;
+    [Test] procedure HolidayGapResolvesWeekdays;
+    [Test] procedure HolidayGapRestoreFromCheckpoint;
+    [Test] procedure HolidayGapRestoreFromLegacyDue;
+    [Test] procedure HolidayEmptyIdIsRejected;
+    [Test] procedure HolidayRestoreChecksWarsawDate;
+    [Test] procedure HolidaySundayGapWithWeekdaysOnly;
+    [Test] procedure HolidayNuukPreviewAndDispatch;
+    [Test] procedure HolidayNuukCheckpointRestore;
+    [Test] procedure HolidayNuukLegacyRestore;
+    [Test] procedure HolidayEmptyWeekdayPlanKeepsSearchLimit;
+    [Test] procedure HolidayDstDifferential;
+    [Test] procedure SearchBudget_R3Warsaw3900;
+    [Test] procedure SearchBudget_HolidayRange4200;
+    [Test] procedure SearchBudget_StepsIndependentOfRunLength;
+    [Test] procedure SearchBudget_AlternatingSourcesAndWeekends;
+    [Test] procedure SearchBudget_OneDayHole;
+    [Test] procedure SearchBudget_RescuedGapAtRunEnd;
+    [Test] procedure Continuation_EmptyScheduleReachesNotFound;
+    [Test] procedure Continuation_ResumesAtCursor;
+    [Test] procedure Continuation_CursorClearedByRestore;
+    [Test] procedure Continuation_HostSwitchRestartsPreviewAndDispatch;
+    [Test] procedure Continuation_HostRulesDifferential;
+    [Test] procedure Preview_DuringContinuation;
+    [Test] procedure HolidayLongRunDifferential;
   end;
 
 implementation
 
 uses
-  {$IFDEF FPC}Classes, SyncObjs, SysUtils;{$ELSE}System.Classes, System.SyncObjs, System.SysUtils;{$ENDIF}
+  {$IFDEF FPC}Generics.Collections, SysUtils,{$ELSE}System.Generics.Collections, System.SysUtils,{$ENDIF}
+  maxCron.Holidays, TestRunCoordinatorFakes, TestZoneFakes;
 
 const
   cSecondUs = Int64(1000000);
@@ -67,6 +138,76 @@ type
     procedure Save(const aEvents: TArray<TMaxCronPersistedEvent>);
     function TryLoad(out aEvents: TArray<TMaxCronPersistedEvent>): Boolean;
   end;
+
+  TProbeHolidayCalendar = class(TInterfacedObject, IMaxCronHolidayCalendar)
+  private
+    fOnRead: TThreadMethod;
+  public
+    Day: TDateTime;
+    Days: TArray<TDateTime>;
+    Key: string;
+    ReadCount, IsHolidayCount: Integer;
+    FailRead, TooManyDays: Boolean;
+    OnDestroy: TThreadMethod;
+    constructor Create(const aOnRead: TThreadMethod);
+    destructor Destroy; override;
+    function GetId: string;
+    function IsHoliday(const aDate: TDateTime): Boolean;
+    function GetHolidays(const aFirstDate, aLastDate: TDateTime): TArray<TMaxCronHoliday>;
+  end;
+
+constructor TProbeHolidayCalendar.Create(const aOnRead: TThreadMethod);
+begin
+  inherited Create;
+  fOnRead := aOnRead;
+  Key := 'office';
+end;
+
+destructor TProbeHolidayCalendar.Destroy;
+begin
+  if Assigned(OnDestroy) then OnDestroy;
+  inherited;
+end;
+
+function TProbeHolidayCalendar.GetId: string;
+begin
+  if Assigned(fOnRead) then fOnRead;
+  Result := Key;
+end;
+
+function TProbeHolidayCalendar.IsHoliday(const aDate: TDateTime): Boolean;
+begin
+  Inc(IsHolidayCount);
+  if Assigned(fOnRead) then fOnRead;
+  Result := Trunc(aDate) = Trunc(Day);
+end;
+
+function TProbeHolidayCalendar.GetHolidays(const aFirstDate, aLastDate: TDateTime): TArray<TMaxCronHoliday>;
+var
+  i: Integer;
+begin
+  Inc(ReadCount);
+  if Assigned(fOnRead) then fOnRead;
+  Assert.AreEqual<TDateTime>(EncodeDate(1900, 1, 1), aFirstDate, 'snapshot start');
+  Assert.AreEqual<TDateTime>(EncodeDate(3000, 12, 31), aLastDate, 'snapshot end');
+  if FailRead then raise EMaxCronHolidayError.Create('calendar read failed');
+  Result := nil;
+  if TooManyDays then
+  begin
+    SetLength(Result, cMaxCronHolidayMaxDays + 1);
+    Exit;
+  end;
+  if Length(Days) <> 0 then
+  begin
+    SetLength(Result, Length(Days));
+    for i := 0 to High(Days) do Result[i].Date := Days[i];
+    Exit;
+  end;
+  SetLength(Result, 3);
+  Result[0].Date := Day + 7;
+  Result[1].Date := Day;
+  Result[2].Date := Day;
+end;
 
 procedure TPreviewStore.Save(const aEvents: TArray<TMaxCronPersistedEvent>);
 begin
@@ -865,5 +1006,2090 @@ begin
   CheckReservedCase(cEachSecond + ' 2');
   CheckReservedCase('@every 1s limit 2');
 end;
+
+procedure TTestEventPreview.CheckHolidaySequence(const aCalendar: IMaxCronHolidayCalendar;
+  const aStartUs, aFirstUs, aSkippedUs, aLastUs: Int64);
+var
+  lEvent: IMaxCronEvent;
+begin
+  Start(aStartUs);
+  try
+    SetMaxCronAdmissionHook(nil);
+    lEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lEvent.MisfirePolicy := mpCatchUpAll;
+    lEvent.HolidayCalendar := aCalendar;
+    lEvent.Run;
+    AssertInstants(lEvent.GetUpcomingRuns(2), [aFirstUs, aLastUs], 'upcoming calendar runs');
+    AssertInstants(lEvent.GetRunsBetween(CronInstantUsToDateTime(aStartUs),
+      CronInstantUsToDateTime(aLastUs + cSecondUs)), [aFirstUs, aLastUs], 'calendar range');
+    TickAt(aFirstUs);
+    Assert.AreEqual<TDateTime>(Wall(aLastUs), lEvent.NextSchedule, 'next due passes over the holiday');
+    TickAt(aSkippedUs);
+    Assert.AreEqual(1, fCount, 'holiday did not dispatch');
+    TickAt(aLastUs);
+    Assert.AreEqual(2, fCount);
+    Assert.AreEqual<Int64>(aFirstUs, fFired[0].UtcUs);
+    Assert.AreEqual<Int64>(aLastUs, fFired[1].UtcUs);
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayPolishEasterMonday;
+begin
+  CheckHolidaySequence(TMaxCronHolidays.Profile('PL'), UtcUs(2027, 3, 26, 0, 0), UtcUs(2027, 3, 26, 9, 0),
+    UtcUs(2027, 3, 29, 9, 0), UtcUs(2027, 3, 30, 9, 0));
+end;
+
+procedure TTestEventPreview.HolidayPolishIndependenceDay;
+begin
+  CheckHolidaySequence(TMaxCronHolidays.Profile('PL'), UtcUs(2027, 11, 10, 0, 0), UtcUs(2027, 11, 10, 9, 0),
+    UtcUs(2027, 11, 11, 9, 0), UtcUs(2027, 11, 12, 9, 0));
+end;
+
+procedure TTestEventPreview.HolidayUnitedStatesProfile;
+begin
+  CheckHolidaySequence(TMaxCronHolidays.Profile('US-FED'), UtcUs(2027, 11, 24, 0, 0),
+    UtcUs(2027, 11, 24, 9, 0), UtcUs(2027, 11, 25, 9, 0), UtcUs(2027, 11, 26, 9, 0));
+end;
+
+procedure TTestEventPreview.CheckYearlyIcs(const aYear: Word);
+var
+  lCalendar: IMaxCronHolidayCalendar;
+begin
+  lCalendar := TMaxCronHolidays.FromIcs('annual', 'BEGIN:VCALENDAR'#10'BEGIN:VEVENT'#10 +
+    'DTSTART;VALUE=DATE:20270615'#10'RRULE:FREQ=YEARLY'#10'END:VEVENT'#10'END:VCALENDAR');
+  CheckHolidaySequence(lCalendar, UtcUs(aYear, 6, 14, 0, 0), UtcUs(aYear, 6, 14, 9, 0),
+    UtcUs(aYear, 6, 15, 9, 0), UtcUs(aYear, 6, 16, 9, 0));
+end;
+
+procedure TTestEventPreview.HolidayYearlyIcsFirstYear;
+begin
+  CheckYearlyIcs(2027);
+end;
+
+procedure TTestEventPreview.HolidayYearlyIcsSecondYear;
+begin
+  CheckYearlyIcs(2028);
+end;
+
+procedure TTestEventPreview.HolidayInvalidIcsKeepsCalendar;
+var
+  lEvent: IMaxCronEvent;
+  lCalendar: IMaxCronHolidayCalendar;
+  lNext: TDateTime;
+begin
+  Start(UtcUs(2027, 3, 29, 0, 0));
+  try
+    lEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lCalendar := TMaxCronHolidays.Profile('PL');
+    lEvent.HolidayCalendar := lCalendar;
+    lEvent.Run;
+    lNext := Wall(UtcUs(2027, 3, 30, 9, 0));
+    Assert.AreEqual<TDateTime>(lNext, lEvent.NextSchedule);
+    try
+      lEvent.HolidayCalendar := TMaxCronHolidays.FromIcs('bad', 'BEGIN:VCALENDAR'#10'BEGIN:VEVENT'#10 +
+        'DTSTART:20270329T120000Z'#10'END:VEVENT'#10'END:VCALENDAR');
+      Assert.Fail('a timed event must be rejected');
+    except
+      on E: EMaxCronHolidayError do
+      begin
+        Assert.IsTrue(Pos('timed event', E.Message) > 0, E.Message);
+      end;
+    end;
+    Assert.IsTrue(lEvent.HolidayCalendar = lCalendar);
+    Assert.AreEqual<TDateTime>(lNext, lEvent.NextSchedule);
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayCombinedExclusions;
+var
+  lEvent: IMaxCronEvent;
+begin
+  Start(UtcUs(2027, 3, 27, 0, 0));
+  try
+    lEvent := AddEvent('0 9,12 * * *', 'UTC');
+    lEvent.WeekdaysOnly := True;
+    lEvent.ExcludedDatesCsv := '2027-03-30';
+    lEvent.HolidayCalendar := TMaxCronHolidays.Profile('PL');
+    lEvent.BlackoutStartTime := EncodeTime(8, 0, 0, 0);
+    lEvent.BlackoutEndTime := EncodeTime(10, 0, 0, 0);
+    lEvent.Run;
+    AssertInstants(lEvent.GetUpcomingRuns(2), [UtcUs(2027, 3, 31, 12, 0),
+      UtcUs(2027, 4, 1, 12, 0)], 'weekend, holiday, explicit date and blackout');
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayRangeAcrossHolidays;
+var
+  lEvent: IMaxCronEvent;
+  lStartUs, lEndUs: Int64;
+begin
+  lStartUs := UtcUs(2027, 3, 26, 0, 0);
+  lEndUs := UtcUs(2027, 3, 31, 0, 0);
+  Start(lStartUs);
+  try
+    lEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lEvent.HolidayCalendar := TMaxCronHolidays.Profile('PL');
+    lEvent.Run;
+    AssertInstants(lEvent.GetRunsBetween(CronInstantUsToDateTime(lStartUs),
+      CronInstantUsToDateTime(lEndUs)), [UtcUs(2027, 3, 26, 9, 0),
+      UtcUs(2027, 3, 30, 9, 0)], 'range skipped Easter Monday');
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayUsesEventLocalDate;
+var
+  lEvent: IMaxCronEvent;
+begin
+  Start(UtcUs(2027, 3, 28, 10, 0));
+  try
+    lEvent := AddEvent('0 1 * * *', 'UTC');
+    lEvent.TimeZoneId := 'UTC+14:00';
+    lEvent.HolidayCalendar := TMaxCronHolidays.Profile('PL');
+    lEvent.Run;
+    AssertInstants(lEvent.GetUpcomingRuns(1), [UtcUs(2027, 3, 29, 11, 0)],
+      'the skipped March 29 local due fell on March 28 UTC');
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayReplacementAndClear;
+var
+  lEvent: IMaxCronEvent;
+begin
+  Start(UtcUs(2027, 3, 29, 0, 0));
+  try
+    lEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lEvent.Run;
+    Assert.AreEqual<TDateTime>(Wall(UtcUs(2027, 3, 29, 9, 0)), lEvent.NextSchedule);
+    lEvent.HolidayCalendar := TMaxCronHolidays.Profile('PL');
+    Assert.AreEqual<TDateTime>(Wall(UtcUs(2027, 3, 30, 9, 0)), lEvent.NextSchedule);
+    lEvent.HolidayCalendar := TMaxCronHolidays.FromRules('two-days', [
+      TMaxCronHolidayRule.OneOff(2027, 3, 29, 'Closed').WithDays(2)]);
+    Assert.AreEqual<TDateTime>(Wall(UtcUs(2027, 3, 31, 9, 0)), lEvent.NextSchedule);
+    lEvent.HolidayCalendar := nil;
+    Assert.IsTrue(lEvent.HolidayCalendar = nil);
+    Assert.AreEqual<TDateTime>(Wall(UtcUs(2027, 3, 29, 9, 0)), lEvent.NextSchedule);
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.JoinHolidayProbe;
+begin
+  if fHolidayProbeThread = nil then Exit;
+  fHolidayProbeThread.WaitFor;
+  try
+    Assert.IsTrue(fHolidayProbeThread.FatalException = nil, 'lock probe thread failed');
+  finally
+    FreeAndNil(fHolidayProbeThread);
+    FreeAndNil(fHolidayProbeDone);
+  end;
+end;
+
+procedure TTestEventPreview.ProbeCalendarLocks;
+begin
+  Inc(fHolidayProbeCalls);
+  fHolidayProbeDone := TEvent.Create(nil, True, False, '');
+  fHolidayProbeThread := TThread.CreateAnonymousThread(
+    procedure
+    var
+      lEvents: TArray<IMaxCronEvent>;
+    begin
+      lEvents := fCron.Snapshot;
+      Assert.AreEqual<Integer>(1, Length(lEvents), 'lock probe obtained the scheduler registry');
+      Assert.IsTrue(fHolidayProbeEvent.Enabled, 'lock probe obtained the event');
+      fHolidayProbeDone.SetEvent;
+    end);
+  fHolidayProbeThread.FreeOnTerminate := False;
+  fHolidayProbeThread.Start;
+  // On failure the test joins this worker after unwinding the scheduler call.
+  Assert.IsTrue(fHolidayProbeDone.WaitFor(5000) = wrSignaled,
+    'calendar was consulted while a scheduler lock was held');
+  JoinHolidayProbe;
+end;
+
+procedure TTestEventPreview.HolidaySnapshotAndLockSafety;
+var
+  lCalendar: IMaxCronHolidayCalendar;
+  lProbe: TProbeHolidayCalendar;
+begin
+  Start(UtcUs(2027, 3, 29, 0, 0));
+  try
+    SetMaxCronAdmissionHook(nil);
+    fHolidayProbeEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    fHolidayProbeEvent.Run;
+    lProbe := TProbeHolidayCalendar.Create(ProbeCalendarLocks);
+    lCalendar := lProbe;
+    lProbe.Day := EncodeDate(2027, 3, 29);
+    fHolidayProbeEvent.HolidayCalendar := lCalendar;
+    lProbe.Day := EncodeDate(2027, 3, 30);
+    AssertInstants(fHolidayProbeEvent.GetUpcomingRuns(2), [UtcUs(2027, 3, 30, 9, 0),
+      UtcUs(2027, 3, 31, 9, 0)], 'membership did not change without assignment');
+    Assert.AreEqual(1, lProbe.ReadCount);
+    fHolidayProbeEvent.HolidayCalendar := lCalendar;
+    AssertInstants(fHolidayProbeEvent.GetUpcomingRuns(2), [UtcUs(2027, 3, 29, 9, 0),
+      UtcUs(2027, 3, 31, 9, 0)], 'same object refreshed the snapshot');
+    TickAt(UtcUs(2027, 3, 29, 9, 0));
+    Assert.AreEqual<TDateTime>(Wall(UtcUs(2027, 3, 31, 9, 0)), fHolidayProbeEvent.NextSchedule);
+    Assert.AreEqual(2, lProbe.ReadCount, 'calendar read only on assignment');
+    Assert.AreEqual(0, lProbe.IsHolidayCount, 'live calendar did not participate in search');
+  finally
+    try
+      JoinHolidayProbe;
+    finally
+      fHolidayProbeEvent := nil;
+      Finish(nil);
+    end;
+  end;
+end;
+
+procedure TTestEventPreview.HolidaySnapshotReadFailureIsAtomic;
+var
+  lEvent: IMaxCronEvent;
+  lOriginal, lCalendar: IMaxCronHolidayCalendar;
+  lProbe: TProbeHolidayCalendar;
+begin
+  Start(UtcUs(2027, 3, 29, 0, 0));
+  try
+    lEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lOriginal := TMaxCronHolidays.Profile('PL');
+    lEvent.HolidayCalendar := lOriginal;
+    lEvent.Run;
+    lProbe := TProbeHolidayCalendar.Create(nil);
+    lCalendar := lProbe;
+    lProbe.FailRead := True;
+    try
+      lEvent.HolidayCalendar := lCalendar;
+      Assert.Fail('the calendar exception must escape the setter');
+    except
+      on E: EMaxCronHolidayError do
+      begin
+        Assert.AreEqual('calendar read failed', E.Message);
+      end;
+    end;
+    Assert.IsTrue(lEvent.HolidayCalendar = lOriginal);
+    lProbe.FailRead := False;
+    lProbe.TooManyDays := True;
+    try
+      lEvent.HolidayCalendar := lCalendar;
+      Assert.Fail('the holiday day cap must be enforced');
+    except
+      on E: EMaxCronHolidayError do
+      begin
+        Assert.IsTrue(Pos(IntToStr(cMaxCronHolidayMaxDays), E.Message) > 0, E.Message);
+      end;
+    end;
+    Assert.IsTrue(lEvent.HolidayCalendar = lOriginal);
+    Assert.AreEqual<TDateTime>(Wall(UtcUs(2027, 3, 30, 9, 0)), lEvent.NextSchedule);
+    AssertInstants(lEvent.GetUpcomingRuns(2), [UtcUs(2027, 3, 30, 9, 0),
+      UtcUs(2027, 3, 31, 9, 0)], 'original schedule after failed assignment');
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayOldReferenceReleasedOutsideLock;
+var
+  lProbe: TProbeHolidayCalendar;
+begin
+  Start(UtcUs(2027, 3, 29, 0, 0));
+  try
+    fHolidayProbeEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    fHolidayProbeEvent.Run;
+    lProbe := TProbeHolidayCalendar.Create(nil);
+    fHolidayProbeEvent.HolidayCalendar := lProbe;
+    lProbe.OnDestroy := ProbeCalendarLocks;
+    fHolidayProbeCalls := 0;
+    fHolidayProbeEvent.HolidayCalendar := nil;
+    Assert.AreEqual(1, fHolidayProbeCalls, 'clearing released the old calendar');
+    Assert.IsTrue(fHolidayProbeEvent.HolidayCalendar = nil);
+  finally
+    try
+      JoinHolidayProbe;
+    finally
+      fHolidayProbeEvent := nil;
+      Finish(nil);
+    end;
+  end;
+end;
+
+procedure TTestEventPreview.HolidayPersistenceIdRoundTrip;
+var
+  lEvent: IMaxCronEvent;
+  lStates: TArray<TMaxCronPersistedEvent>;
+  lCalendar: IMaxCronHolidayCalendar;
+  lBinderCalls: Integer;
+begin
+  Start(UtcUs(2027, 3, 26, 8, 0));
+  try
+    fCron.ScheduleStore := TPreviewStore.Create;
+    lEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lCalendar := TMaxCronHolidays.Profile('PL');
+    lEvent.HolidayCalendar := lCalendar;
+    lEvent.Run;
+    Assert.AreEqual(1, fCron.SaveScheduleState);
+    Assert.IsTrue(fCron.ScheduleStore.TryLoad(lStates));
+    Assert.AreEqual('PL', lStates[0].HolidayCalendarId, 'store gets the calendar ID');
+    lBinderCalls := 0;
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+      begin
+        Assert.AreEqual('PL', aState.HolidayCalendarId);
+        Assert.IsTrue(fCron.Snapshot[0] = lEvent, 'binder sees the old registry');
+        aEvent.HolidayCalendar := lCalendar;
+        Inc(lBinderCalls);
+      end));
+    Assert.AreEqual(1, lBinderCalls);
+    Assert.IsFalse(lEvent.Enabled);
+    lEvent := fCron.Snapshot[0];
+    Assert.IsTrue(lEvent.HolidayCalendar = lCalendar);
+    AssertInstants(lEvent.GetUpcomingRuns(2), [UtcUs(2027, 3, 26, 9, 0),
+      UtcUs(2027, 3, 30, 9, 0)], 'rebound calendar');
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.CheckReboundHoliday(const aLegacy: Boolean);
+var
+  lEvent: IMaxCronEvent;
+  lStates: TArray<TMaxCronPersistedEvent>;
+  lStore: IMaxCronScheduleStore;
+  lDueUs, lNextUs: Int64;
+begin
+  Start(UtcUs(2027, 4, 6, 0, 0));
+  try
+    SetMaxCronAdmissionHook(nil);
+    lStore := TPreviewStore.Create;
+    fCron.ScheduleStore := lStore;
+    lEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lEvent.HolidayCalendar := TMaxCronHolidays.FromRules('office', []);
+    lEvent.Run;
+    lDueUs := UtcUs(2027, 4, 6, 9, 0);
+    lNextUs := UtcUs(2027, 4, 7, 9, 0);
+    Assert.AreEqual<TDateTime>(Wall(lDueUs), lEvent.NextSchedule);
+    Assert.AreEqual(1, fCron.SaveScheduleState);
+    Assert.IsTrue(lStore.TryLoad(lStates));
+    Assert.AreEqual<TDateTime>(Wall(lDueUs), lStates[0].NextSchedule);
+    if aLegacy then
+    begin
+      lStates[0].CompletedThrough := 0;
+      lStore.Save(lStates);
+    end else
+      Assert.IsTrue(lStates[0].CompletedThrough > 0, 'test requires a checkpointed row');
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+      begin
+        aEvent.HolidayCalendar := TMaxCronHolidays.FromRules('office', [
+          TMaxCronHolidayRule.OneOff(2027, 4, 6, 'New closure')]);
+        aEvent.OnScheduleEvent := Observe;
+      end));
+    lEvent := fCron.Snapshot[0];
+    Assert.AreEqual<TDateTime>(Wall(lNextUs), lEvent.NextSchedule, 'new calendar excludes the saved due');
+    TickAt(lDueUs);
+    Assert.AreEqual(0, fCount, 'restore must not replay the excluded due');
+    TickAt(lNextUs);
+    Assert.AreEqual(1, fCount);
+    Assert.AreEqual<Int64>(lNextUs, fFired[0].UtcUs);
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayRestoreRevalidatesCheckpoint;
+begin
+  CheckReboundHoliday(False);
+end;
+
+procedure TTestEventPreview.HolidayRestoreRevalidatesLegacyDue;
+begin
+  CheckReboundHoliday(True);
+end;
+
+procedure TTestEventPreview.HolidayRestoreRejectsMissingOrWrongId;
+var
+  lEvent: IMaxCronEvent;
+  lState: TMaxCronPersistedEvent;
+  lMode: Integer;
+  lBinder: TmaxCronRestoreBinder;
+  lStore: IMaxCronScheduleStore;
+begin
+  Start(UtcUs(2027, 3, 29, 0, 0));
+  try
+    lStore := TPreviewStore.Create;
+    fCron.ScheduleStore := lStore;
+    lEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lEvent.Run;
+    lState := Default(TMaxCronPersistedEvent);
+    lState.Name := 'restored';
+    lState.EventPlan := '0 9 * * 1-5';
+    lState.Enabled := True;
+    lState.TimeZoneId := 'UTC';
+    lState.HolidayCalendarId := 'office';
+    lStore.Save([lState]);
+    for lMode := 0 to 2 do
+    begin
+      lBinder := nil;
+      if lMode = 1 then
+        lBinder := procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+          begin
+            aEvent.HolidayCalendar := TMaxCronHolidays.Profile('PL');
+          end;
+      try
+        fCron.RestoreScheduleState(lMode <> 2, lBinder);
+        Assert.Fail('restore must decline an unbound calendar ID');
+      except
+        on E: EMaxCronHolidayError do
+        begin
+          Assert.IsTrue(Pos('restored', E.Message) > 0, E.Message);
+          Assert.IsTrue(Pos('office', E.Message) > 0, E.Message);
+        end;
+      end;
+      Assert.IsTrue(lEvent.Enabled);
+      Assert.IsTrue(fCron.Snapshot[0] = lEvent);
+      if lMode <> 2 then
+        Assert.AreEqual<Integer>(1, Length(fCron.Snapshot), 'replacement published no new rows')
+      else begin
+        Assert.AreEqual<Integer>(2, Length(fCron.Snapshot), 'merge registered its row');
+        Assert.IsFalse(fCron.Snapshot[1].Enabled, 'failed merge row stopped');
+      end;
+    end;
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayLegacyWithoutId;
+var
+  lEvent: IMaxCronEvent;
+  lState: TMaxCronPersistedEvent;
+  lStore: IMaxCronScheduleStore;
+begin
+  Start(UtcUs(2027, 3, 29, 0, 0));
+  try
+    lStore := TPreviewStore.Create;
+    fCron.ScheduleStore := lStore;
+    lState := Default(TMaxCronPersistedEvent);
+    lState.Name := 'legacy';
+    lState.EventPlan := '0 9 * * 1-5';
+    lState.Enabled := True;
+    lState.TimeZoneId := 'UTC';
+    lStore.Save([lState]);
+    Assert.AreEqual(1, fCron.RestoreScheduleState);
+    lEvent := fCron.Snapshot[0];
+    Assert.IsTrue(lEvent.HolidayCalendar = nil);
+    AssertInstants(lEvent.GetUpcomingRuns(1), [UtcUs(2027, 3, 29, 9, 0)], 'legacy row');
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayRunNowAndInterval;
+var
+  lCronEvent, lInterval: IMaxCronEvent;
+  lCalendar: IMaxCronHolidayCalendar;
+  lStartUs: Int64;
+begin
+  lStartUs := UtcUs(2027, 3, 29, 8, 0);
+  Start(lStartUs);
+  try
+    SetMaxCronAdmissionHook(nil);
+    lCalendar := TMaxCronHolidays.Profile('PL');
+    lCronEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lCronEvent.HolidayCalendar := lCalendar;
+    lCronEvent.Run;
+    Assert.IsTrue(lCronEvent.RunNow, 'manual request on a holiday');
+    Assert.AreEqual(1, fCount);
+    Assert.AreEqual<Int64>(lStartUs, fFired[0].UtcUs);
+    lInterval := fCron.AddInterval('interval', 2000, ivFixedRate);
+    lInterval.InvokeMode := imMainThread;
+    lInterval.OnScheduleEvent := Observe;
+    lInterval.Run;
+    TickAt(lStartUs + cSecondUs);
+    lInterval.HolidayCalendar := lCalendar;
+    AssertInstants(lInterval.GetUpcomingRuns(1), [lStartUs + 2 * cSecondUs], 'interval phase');
+    TickAt(lStartUs + 2 * cSecondUs);
+    Assert.AreEqual(2, fCount);
+    Assert.AreEqual<Int64>(lStartUs + 2 * cSecondUs, fFired[1].UtcUs);
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidaySharedDoesNotClaimSkippedDue;
+var
+  lEvent: IMaxCronEvent;
+  lCoordinator: ITestRunCoordinator;
+  lLock: IMaxCronRunLock;
+  lState: TmaxCronRunState;
+  lSkippedUs, lNextUs: Int64;
+begin
+  Start(UtcUs(2027, 3, 29, 0, 0));
+  try
+    SetMaxCronAdmissionHook(nil);
+    lCoordinator := NewTestRunCoordinator;
+    fCron.RunCoordinator := lCoordinator;
+    lEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lEvent.Scope := esShared;
+    lEvent.HolidayCalendar := TMaxCronHolidays.Profile('PL');
+    lEvent.Run;
+    lSkippedUs := UtcUs(2027, 3, 29, 9, 0);
+    lNextUs := UtcUs(2027, 3, 30, 9, 0);
+    TickAt(lSkippedUs);
+    lLock := lCoordinator.TryLock(lEvent.Name);
+    Assert.IsTrue(lLock.ReadState(lState) = srMissing, 'no claim for the excluded due');
+    Assert.AreEqual(0, fCount);
+    lLock := nil;
+    TickAt(lNextUs);
+    Assert.AreEqual(1, fCount);
+    lLock := lCoordinator.TryLock(lEvent.Name);
+    Assert.IsTrue(lLock.ReadState(lState) = srValid);
+    Assert.AreEqual<Int64>(lNextUs, lState.StartedUtcUs);
+    Assert.AreEqual<Int64>(lNextUs, lState.CompletedUtcUs);
+  finally
+    Finish(nil);
+  end;
+end;
+
+function TTestEventPreview.AddCrossMidnightGap(const aGapUtcUs: Int64; const aNamed: Boolean): IMaxCronEvent;
+var
+  lChange: TZoneChange;
+begin
+  SetMaxCronAdmissionHook(nil);
+  if aNamed then
+    Result := AddEvent('1 23 * * *', 'America/Nuuk')
+  else begin
+    // Reproduce Nuuk's March 2024 shift from 23:00 to midnight.
+    lChange.UtcMs := aGapUtcUs div cCronUsPerMs;
+    lChange.OffsetMs := -cHourUs div cCronUsPerMs;
+    RegisterCronZoneForTests('Test/NuukCrossMidnight',
+      TFakeZoneSource.Create(-2 * cHourUs div cCronUsPerMs, [lChange]));
+    Result := AddEvent('1 23 * * *', 'Test/NuukCrossMidnight');
+  end;
+  Result.DstSpringPolicy := dspRunAtNextValidTime;
+  Result.MisfirePolicy := mpCatchUpAll;
+end;
+
+procedure TTestEventPreview.FinishGapCase;
+begin
+  try
+    Finish(nil);
+  finally
+    ClearCronZonesForTests;
+  end;
+end;
+
+procedure TTestEventPreview.CheckResolvedGapHoliday(const aNamed: Boolean);
+var
+  lEvent: IMaxCronEvent;
+  lStartUs, lGapUs, lNextUs: Int64;
+  lRuns: TMaxCronPreviewRuns;
+begin
+  lGapUs := UtcUs(2024, 3, 31, 1, 0);
+  lStartUs := lGapUs - cHourUs;
+  lNextUs := UtcUs(2024, 4, 2, 0, 1);
+  Start(lStartUs);
+  try
+    lEvent := AddCrossMidnightGap(lGapUs, aNamed);
+    lEvent.Run;
+    lRuns := lEvent.GetUpcomingRuns(1);
+    AssertInstants(lRuns, [lGapUs], 'positive control shifts the gap occurrence');
+    Assert.AreEqual<TDateTime>(EncodeDate(2024, 3, 31), lRuns[0].LocalTime);
+    lEvent.HolidayCalendar := TMaxCronHolidays.FromRules('nuuk', [
+      TMaxCronHolidayRule.OneOff(2024, 3, 31, 'Resolved day')]);
+    lRuns := lEvent.GetRunsBetween(CronInstantUsToDateTime(lStartUs), CronInstantUsToDateTime(lNextUs + cSecondUs));
+    TickAt(lGapUs);
+    Assert.AreEqual(0, fCount, 'gap occurrence on the resolved holiday must not fire');
+    AssertInstants(lRuns, [lNextUs], 'range preview uses the resolved holiday');
+    AssertInstants(lEvent.GetUpcomingRuns(1), [lNextUs], 'upcoming preview uses the resolved holiday');
+    TickAt(lNextUs);
+    Assert.AreEqual(1, fCount);
+    Assert.AreEqual<Int64>(lNextUs, fFired[0].UtcUs);
+  finally
+    FinishGapCase;
+  end;
+end;
+
+procedure TTestEventPreview.HolidayGapUsesResolvedDate;
+begin
+  CheckResolvedGapHoliday(False);
+end;
+
+procedure TTestEventPreview.HolidayNuukPreviewAndDispatch;
+begin
+  CheckResolvedGapHoliday(True);
+end;
+
+procedure TTestEventPreview.HolidayGapIgnoresNominalDate;
+var
+  lEvent: IMaxCronEvent;
+  lGapUs: Int64;
+begin
+  lGapUs := UtcUs(2024, 3, 31, 1, 0);
+  Start(lGapUs - cHourUs);
+  try
+    lEvent := AddCrossMidnightGap(lGapUs);
+    lEvent.HolidayCalendar := TMaxCronHolidays.FromRules('nuuk', [
+      TMaxCronHolidayRule.OneOff(2024, 3, 30, 'Nominal day')]);
+    lEvent.Run;
+    AssertInstants(lEvent.GetUpcomingRuns(1), [lGapUs], 'nominal holiday with eligible resolved date');
+    TickAt(lGapUs);
+    Assert.AreEqual(1, fCount);
+    Assert.AreEqual<Int64>(lGapUs, fFired[0].UtcUs);
+  finally
+    FinishGapCase;
+  end;
+end;
+
+procedure TTestEventPreview.HolidayGapFindsExcludedNominalOneShot;
+var
+  lEvent: IMaxCronEvent;
+  lGapUs: Int64;
+begin
+  lGapUs := UtcUs(2024, 3, 31, 1, 0);
+  Start(lGapUs - 3 * cDayUs);
+  try
+    lEvent := AddCrossMidnightGap(lGapUs);
+    lEvent.EventPlan := '1 23 30 3 * 2024';
+    lEvent.HolidayCalendar := TMaxCronHolidays.FromRules('nuuk', [
+      TMaxCronHolidayRule.OneOff(2024, 3, 30, 'Nominal day')]);
+    lEvent.Run;
+    AssertInstants(lEvent.GetUpcomingRuns(1), [lGapUs], 'regular search exhaustion cannot hide a shifted one-shot');
+    TickAt(lGapUs);
+    Assert.AreEqual(1, fCount);
+    Assert.AreEqual<Int64>(lGapUs, fFired[0].UtcUs);
+    Assert.IsFalse(lEvent.Enabled, 'one-shot expired');
+  finally
+    FinishGapCase;
+  end;
+end;
+
+procedure TTestEventPreview.HolidayGapResolvesExcludedDates;
+var
+  lEvent: IMaxCronEvent;
+  lGapUs: Int64;
+begin
+  lGapUs := UtcUs(2024, 3, 31, 1, 0);
+  Start(lGapUs - cHourUs);
+  try
+    lEvent := AddCrossMidnightGap(lGapUs);
+    lEvent.ExcludedDatesCsv := '2024-03-31';
+    lEvent.Run;
+    AssertInstants(lEvent.GetUpcomingRuns(1), [UtcUs(2024, 4, 2, 0, 1)], 'resolved excluded date');
+  finally
+    FinishGapCase;
+  end;
+end;
+
+procedure TTestEventPreview.HolidayGapResolvesWeekdays;
+var
+  lEvent: IMaxCronEvent;
+  lGapUs: Int64;
+begin
+  lGapUs := UtcUs(2024, 4, 6, 1, 0);
+  Start(lGapUs - cHourUs);
+  try
+    lEvent := AddCrossMidnightGap(lGapUs);
+    lEvent.WeekdaysOnly := True;
+    lEvent.Run;
+    AssertInstants(lEvent.GetUpcomingRuns(1), [UtcUs(2024, 4, 9, 0, 1)], 'Friday shifts into Saturday');
+  finally
+    FinishGapCase;
+  end;
+end;
+
+procedure TTestEventPreview.CheckGapRestore(const aLegacy, aNamed: Boolean);
+var
+  lEvent: IMaxCronEvent;
+  lStore: IMaxCronScheduleStore;
+  lRows: TArray<TMaxCronPersistedEvent>;
+  lGapUs, lNextUs: Int64;
+begin
+  lGapUs := UtcUs(2024, 3, 31, 1, 0);
+  lNextUs := UtcUs(2024, 4, 2, 0, 1);
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(CreateCronZone('UTC',
+    TCronFixedZoneSource.Create(0))));
+  try
+    Start(lGapUs - cHourUs);
+    try
+      lStore := TPreviewStore.Create;
+      fCron.ScheduleStore := lStore;
+      lEvent := AddCrossMidnightGap(lGapUs, aNamed);
+      lEvent.HolidayCalendar := TMaxCronHolidays.FromRules('nuuk', []);
+      lEvent.Run;
+      Assert.AreEqual(1, fCron.SaveScheduleState);
+      Assert.IsTrue(lStore.TryLoad(lRows));
+      Assert.AreEqual<TDateTime>(Wall(lGapUs), lRows[0].NextSchedule, 'saved shifted due');
+      if aLegacy then
+      begin
+        lRows[0].CompletedThrough := 0;
+        lStore.Save(lRows);
+      end else
+        Assert.IsTrue(lRows[0].CompletedThrough > 0, 'test requires a checkpointed row');
+      Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+        begin
+          aEvent.HolidayCalendar := TMaxCronHolidays.FromRules('nuuk', [
+            TMaxCronHolidayRule.OneOff(2024, 3, 31, 'New closure')]);
+          aEvent.OnScheduleEvent := Observe;
+        end));
+      lEvent := fCron.Snapshot[0];
+      AssertInstants(lEvent.GetUpcomingRuns(1), [lNextUs], 'restore skips the shifted holiday');
+      TickAt(lGapUs);
+      Assert.AreEqual(0, fCount);
+      TickAt(lNextUs);
+      Assert.AreEqual(1, fCount);
+      Assert.AreEqual<Int64>(lNextUs, fFired[0].UtcUs);
+    finally
+      FinishGapCase;
+    end;
+  finally
+    SetCronSystemTimeZoneForTests(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayGapRestoreFromCheckpoint;
+begin
+  CheckGapRestore(False);
+end;
+
+procedure TTestEventPreview.HolidayGapRestoreFromLegacyDue;
+begin
+  CheckGapRestore(True);
+end;
+
+procedure TTestEventPreview.HolidayNuukCheckpointRestore;
+begin
+  CheckGapRestore(False, True);
+end;
+
+procedure TTestEventPreview.HolidayNuukLegacyRestore;
+begin
+  CheckGapRestore(True, True);
+end;
+
+procedure TTestEventPreview.HolidayEmptyIdIsRejected;
+const
+  cInvalidKeys: array[0..1] of string = ('', ' '#9' ');
+var
+  lEvent: IMaxCronEvent;
+  lOriginal, lInvalid: IMaxCronHolidayCalendar;
+  lProbe: TProbeHolidayCalendar;
+  lKey: string;
+begin
+  Start(UtcUs(2027, 3, 29, 0, 0));
+  try
+    lEvent := AddEvent('0 9 * * 1-5', 'UTC');
+    lOriginal := TMaxCronHolidays.Profile('PL');
+    lEvent.HolidayCalendar := lOriginal;
+    lEvent.Run;
+    lProbe := TProbeHolidayCalendar.Create(nil);
+    lInvalid := lProbe;
+    lProbe.Day := EncodeDate(2027, 3, 30);
+    for lKey in cInvalidKeys do
+    begin
+      lProbe.Key := lKey;
+      try
+        lEvent.HolidayCalendar := lInvalid;
+        Assert.Fail('blank ID must be rejected');
+      except
+        on E: EMaxCronHolidayError do
+        begin
+          Assert.IsTrue(Pos('ID', E.Message) <> 0, E.Message);
+        end;
+      end;
+      Assert.AreEqual(0, lProbe.ReadCount, 'invalid ID rejected before reading dates');
+      Assert.IsTrue(lEvent.HolidayCalendar = lOriginal);
+      Assert.AreEqual<TDateTime>(Wall(UtcUs(2027, 3, 30, 9, 0)), lEvent.NextSchedule);
+    end;
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayRestoreChecksWarsawDate;
+var
+  lEvent: IMaxCronEvent;
+  lStore: IMaxCronScheduleStore;
+  lRows: TArray<TMaxCronPersistedEvent>;
+  lStartUs, lSavedUs, lNextUs: Int64;
+begin
+  lStartUs := UtcUs(2027, 3, 27, 21, 0);
+  lSavedUs := UtcUs(2027, 3, 27, 23, 30);
+  lNextUs := UtcUs(2027, 3, 28, 22, 30);
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(CreateCronZone('UTC',
+    TCronFixedZoneSource.Create(0))));
+  try
+    Start(lStartUs);
+    try
+      SetMaxCronAdmissionHook(nil);
+      lStore := TPreviewStore.Create;
+      fCron.ScheduleStore := lStore;
+      lEvent := AddEvent('30 0 * * *', 'Europe/Warsaw');
+      lEvent.HolidayCalendar := TMaxCronHolidays.FromRules('office', []);
+      lEvent.MisfirePolicy := mpCatchUpAll;
+      lEvent.Run;
+      Assert.AreEqual(1, fCron.SaveScheduleState);
+      Assert.IsTrue(lStore.TryLoad(lRows));
+      Assert.AreEqual<TDateTime>(Wall(lSavedUs), lRows[0].NextSchedule, 'saved due falls on March 27 UTC');
+      lRows[0].CompletedThrough := 0;
+      lStore.Save(lRows);
+      Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+        begin
+          aEvent.HolidayCalendar := TMaxCronHolidays.FromRules('office', [
+            TMaxCronHolidayRule.OneOff(2027, 3, 28, 'Warsaw DST day')]);
+          aEvent.OnScheduleEvent := Observe;
+        end));
+      lEvent := fCron.Snapshot[0];
+      AssertInstants(lEvent.GetRunsBetween(CronInstantUsToDateTime(lStartUs), CronInstantUsToDateTime(lNextUs + cSecondUs)),
+        [lNextUs], 'restore checks March 28 in Warsaw instead of March 27 UTC');
+      TickAt(lSavedUs);
+      Assert.AreEqual(0, fCount);
+      TickAt(lNextUs);
+      Assert.AreEqual(1, fCount);
+      Assert.AreEqual<Int64>(lNextUs, fFired[0].UtcUs);
+    finally
+      Finish(nil);
+    end;
+  finally
+    SetCronSystemTimeZoneForTests(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidaySundayGapWithWeekdaysOnly;
+var
+  lEvent: IMaxCronEvent;
+  lGapUs: Int64;
+begin
+  lGapUs := UtcUs(2024, 4, 1, 1, 0);
+  Start(lGapUs - cHourUs);
+  try
+    lEvent := AddCrossMidnightGap(lGapUs);
+    lEvent.EventPlan := '1 23 * * 0';
+    lEvent.Run;
+    AssertInstants(lEvent.GetUpcomingRuns(1), [lGapUs], 'positive control shifts Sunday into Monday');
+    lEvent.WeekdaysOnly := True;
+    AssertInstants(lEvent.GetRunsBetween(CronInstantUsToDateTime(lGapUs - cHourUs),
+      CronInstantUsToDateTime(lGapUs + cSecondUs)), [lGapUs], 'Monday passes WeekdaysOnly');
+    AssertInstants(lEvent.GetUpcomingRuns(1), [lGapUs], 'next occurrence is the shifted Sunday plan');
+    TickAt(lGapUs);
+    Assert.AreEqual(1, fCount);
+    Assert.AreEqual<Int64>(lGapUs, fFired[0].UtcUs);
+  finally
+    FinishGapCase;
+  end;
+end;
+
+procedure TTestEventPreview.HolidayEmptyWeekdayPlanKeepsSearchLimit;
+var
+  lEvent: IMaxCronEvent;
+  lBaseMs, lNextMs, lProvenMs: Int64;
+  lSteps: Integer;
+begin
+  Start(UtcUs(2024, 4, 1, 1, 0));
+  try
+    lEvent := AddEvent('1 23 * * 0', 'UTC');
+    lEvent.DstSpringPolicy := dspRunAtNextValidTime;
+    lEvent.WeekdaysOnly := True;
+    lBaseMs := fTimer.UtcUs div cCronUsPerMs;
+    Assert.AreEqual(Ord(TFindNextScheduleResult.fnsSearchLimitReached),
+      FindMaxCronNamedSearchForTests(lEvent, lBaseMs, lNextMs, lProvenMs, lSteps));
+    Assert.IsTrue(lProvenMs > lBaseMs, 'empty schedule proves progress within its budget');
+  finally
+    Finish(nil);
+  end;
+end;
+
+type
+  THolidayDstTransition = record
+    UtcUs, BeforeOffsetUs, AfterOffsetUs: Int64;
+  end;
+
+  THolidayDstPlanKind = (hpkDaily, hpkWeekly, hpkDated, hpkTwoHours);
+
+  THolidayDstPlan = record
+    Text: string;
+    Kind: THolidayDstPlanKind;
+    AnchorDay: Int64;
+    AnchorMinute, SecondMinute, Weekday: Integer;
+  end;
+
+  THolidayDstFilters = record
+    Weekdays: Boolean;
+    Listed, Holidays: Integer;
+    NominalDay, ResolvedDay: Int64;
+  end;
+
+function HolidayDstDayOfWeek(const aDay: Int64): Integer;
+begin
+  Result := DayOfWeek(CronInstantUsToDateTime(aDay * cDayUs)) - 1;
+end;
+
+function HolidayDstPlan(const aAnchor: Int64; const aKind: THolidayDstPlanKind): THolidayDstPlan;
+var
+  lHour, lMinute: Integer;
+  lYear, lMonth, lDay: Word;
+begin
+  Result.Kind := aKind;
+  Result.AnchorDay := aAnchor div cDayUs;
+  Result.AnchorMinute := (aAnchor mod cDayUs) div cMinuteUs;
+  Result.SecondMinute := (Result.AnchorMinute + 60) mod (24 * 60);
+  Result.Weekday := HolidayDstDayOfWeek(Result.AnchorDay);
+  lHour := Result.AnchorMinute div 60;
+  lMinute := Result.AnchorMinute mod 60;
+  case aKind of
+    hpkDaily: Result.Text := Format('%d %d * * *', [lMinute, lHour]);
+    hpkWeekly: Result.Text := Format('%d %d * * %d', [lMinute, lHour, Result.Weekday]);
+    hpkDated:
+      begin
+        DecodeDate(CronInstantUsToDateTime(aAnchor), lYear, lMonth, lDay);
+        Result.Text := Format('%d %d %d %d * %d', [lMinute, lHour, lDay, lMonth, lYear]);
+      end;
+    hpkTwoHours:
+      Result.Text := Format('%d %d,%d * * *', [lMinute, lHour, Result.SecondMinute div 60]);
+  end;
+end;
+
+function HolidayDstReference(const aChange: THolidayDstTransition; const aPlan: THolidayDstPlan;
+  const aFilters: THolidayDstFilters; const aSpring: TmaxCronDstSpringPolicy;
+  const aFall: TmaxCronDstFallPolicy; const aStart, aEnd: Int64; const aLimit: Integer): TArray<Int64>;
+var
+  lLocal, lDay, lUtcBefore, lUtcAfter, lFirstLocal, lLastLocal: Int64;
+  lMinute, i, lCount: Integer;
+  lBeforeValid, lAfterValid, lPlanMatch: Boolean;
+  lInstants: TList<Int64>;
+
+  procedure Emit(const aUtc, aActualLocal: Int64);
+  var
+    lActualDay: Int64;
+    lDow: Integer;
+  begin
+    if (aUtc <= aStart) or (aUtc >= aEnd) then Exit;
+    lActualDay := aActualLocal div cDayUs;
+    lDow := HolidayDstDayOfWeek(lActualDay);
+    if aFilters.Weekdays and ((lDow = 0) or (lDow = 6)) then Exit;
+    if (((aFilters.Listed or aFilters.Holidays) and 1) <> 0) and (lActualDay = aFilters.NominalDay) then Exit;
+    if (((aFilters.Listed or aFilters.Holidays) and 2) <> 0) and (lActualDay = aFilters.ResolvedDay) then Exit;
+    lInstants.Add(aUtc);
+  end;
+
+begin
+  lFirstLocal := aStart + aChange.BeforeOffsetUs;
+  lLastLocal := aEnd + aChange.BeforeOffsetUs;
+  if aChange.AfterOffsetUs < aChange.BeforeOffsetUs then
+    lFirstLocal := aStart + aChange.AfterOffsetUs
+  else
+    lLastLocal := aEnd + aChange.AfterOffsetUs;
+  lLocal := (lFirstLocal div cMinuteUs) * cMinuteUs;
+  lInstants := TList<Int64>.Create;
+  try
+    while lLocal <= lLastLocal do
+    begin
+      lDay := lLocal div cDayUs;
+      lMinute := (lLocal mod cDayUs) div cMinuteUs;
+      lPlanMatch := lMinute = aPlan.AnchorMinute;
+      case aPlan.Kind of
+        hpkWeekly: lPlanMatch := lPlanMatch and (HolidayDstDayOfWeek(lDay) = aPlan.Weekday);
+        hpkDated: lPlanMatch := lPlanMatch and (lDay = aPlan.AnchorDay);
+        hpkTwoHours: lPlanMatch := lPlanMatch or (lMinute = aPlan.SecondMinute);
+      end;
+      if lPlanMatch then
+      begin
+        // Invert the two observed period offsets independently of MapLocal
+        // and the production range walker. Membership in each half decides
+        // whether that nominal minute has zero, one, or two real instances.
+        lUtcBefore := lLocal - aChange.BeforeOffsetUs;
+        lUtcAfter := lLocal - aChange.AfterOffsetUs;
+        lBeforeValid := lUtcBefore < aChange.UtcUs;
+        lAfterValid := lUtcAfter >= aChange.UtcUs;
+        if lBeforeValid or lAfterValid then
+        begin
+          if lBeforeValid and (not lAfterValid or (aFall <> dfpRunOncePreferSecondInstance)) then
+            Emit(lUtcBefore, lLocal);
+          if lAfterValid and (not lBeforeValid or (aFall in [dfpRunTwice, dfpRunOncePreferSecondInstance])) then
+            Emit(lUtcAfter, lLocal);
+        end else if aSpring = dspRunAtNextValidTime then
+          Emit(aChange.UtcUs, aChange.UtcUs + aChange.AfterOffsetUs);
+      end;
+      Inc(lLocal, cMinuteUs);
+    end;
+    lInstants.Sort;
+    Result := nil;
+    SetLength(Result, aLimit);
+    lCount := 0;
+    for i := 0 to lInstants.Count - 1 do
+      if (i = 0) or (lInstants[i] <> lInstants[i - 1]) then
+      begin
+        Result[lCount] := lInstants[i];
+        Inc(lCount);
+        if lCount = aLimit then Break;
+      end;
+    SetLength(Result, lCount);
+  finally
+    lInstants.Free;
+  end;
+end;
+
+function MatchesHolidayDstRuns(const aRuns: TMaxCronPreviewRuns; const aExpected: TArray<Int64>;
+  const aEnd: Int64): Boolean;
+var
+  i: Integer;
+begin
+  i := 0;
+  while (i < Length(aRuns)) and (aRuns[i].UtcUs < aEnd) do
+  begin
+    if (i >= Length(aExpected)) or (aRuns[i].UtcUs <> aExpected[i]) then Exit(False);
+    Inc(i);
+  end;
+  Result := i = Length(aExpected);
+end;
+
+function MatchesHolidayDstSearch(const aEvent: IMaxCronEvent; const aExpected: TArray<Int64>;
+  const aStart, aEnd: Int64; const aLimit: Integer): Boolean;
+var
+  i: Integer;
+  lBaseMs, lDueMs: Int64;
+begin
+  lBaseMs := aStart div cCronUsPerMs;
+  for i := 0 to aLimit - 1 do
+  begin
+    if FindMaxCronNamedInstantForTests(aEvent, lBaseMs, lDueMs) <> Ord(TFindNextScheduleResult.fnsFound) then
+      Exit(i = Length(aExpected));
+    if lDueMs >= aEnd div cCronUsPerMs then Exit(i = Length(aExpected));
+    if (i >= Length(aExpected)) or (lDueMs * cCronUsPerMs <> aExpected[i]) then Exit(False);
+    lBaseMs := lDueMs;
+  end;
+  Result := Length(aExpected) = aLimit;
+end;
+
+function HolidayDstDateText(const aDay: Int64): string;
+var
+  lYear, lMonth, lDay: Word;
+begin
+  DecodeDate(CronInstantUsToDateTime(aDay * cDayUs), lYear, lMonth, lDay);
+  Result := Format('%.4d-%.2d-%.2d', [lYear, lMonth, lDay]);
+end;
+
+function HolidayDstRule(const aDay: Int64): TMaxCronHolidayRule;
+var
+  lYear, lMonth, lDay: Word;
+begin
+  DecodeDate(CronInstantUsToDateTime(aDay * cDayUs), lYear, lMonth, lDay);
+  Result := TMaxCronHolidayRule.OneOff(lYear, lMonth, lDay, 'DST case');
+end;
+
+procedure TTestEventPreview.HolidayDstDifferential;
+const
+  cZones: array[0..4] of string =
+    ('America/Nuuk', 'Europe/Warsaw', 'Australia/Sydney', 'Australia/Lord_Howe', 'Test/SundayGap');
+  cLimit = 8;
+var
+  lZoneName: string;
+  lRules: ICronZoneRules;
+  lCanonical, lError: string;
+  lBefore, lAfter: TCronZonePeriod;
+  lChange: THolidayDstTransition;
+  lSynthetic: array[0..1] of TZoneChange;
+  lCases, lFailures, lInstants, lGapCount, lOverlapCount, lZoneCases: Integer;
+  lYearStart, lYearEnd: Int64;
+
+  procedure CheckTransition;
+  var
+    lEvent: IMaxCronEvent;
+    lStart, lEnd, lAnchor: Int64;
+    lPlanKind: THolidayDstPlanKind;
+    lPlan: THolidayDstPlan;
+    lFilters: THolidayDstFilters;
+    lSpring: TmaxCronDstSpringPolicy;
+    lFall: TmaxCronDstFallPolicy;
+    lWeekdays, lListed, lHolidays: Integer;
+    lCsv: array[0..3] of string;
+    lCalendars: array[0..3] of IMaxCronHolidayCalendar;
+    lExpected: TArray<Int64>;
+    lUpcoming, lRange: TMaxCronPreviewRuns;
+    lUpcomingOk, lRangeOk, lSharedOk: Boolean;
+  begin
+    lStart := lChange.UtcUs - 12 * cHourUs;
+    lEnd := lChange.UtcUs + 8 * cDayUs;
+    Assert.IsTrue((lBefore.StartUtcMs < lStart div cCronUsPerMs) and
+      (lAfter.EndUtcMs >= lEnd div cCronUsPerMs), 'reference window contains one transition');
+    lAnchor := lChange.UtcUs + lChange.BeforeOffsetUs + cMinuteUs;
+    if lChange.AfterOffsetUs < lChange.BeforeOffsetUs then
+      lAnchor := lChange.UtcUs + lChange.AfterOffsetUs + cMinuteUs;
+    lFilters.NominalDay := lAnchor div cDayUs;
+    lFilters.ResolvedDay := (lChange.UtcUs + lChange.AfterOffsetUs) div cDayUs;
+    lCsv[0] := '';
+    lCsv[1] := HolidayDstDateText(lFilters.NominalDay);
+    lCsv[2] := HolidayDstDateText(lFilters.ResolvedDay);
+    lCsv[3] := lCsv[1] + ',' + lCsv[2];
+    lCalendars[1] := TMaxCronHolidays.FromRules('nominal', [HolidayDstRule(lFilters.NominalDay)]);
+    lCalendars[2] := TMaxCronHolidays.FromRules('resolved', [HolidayDstRule(lFilters.ResolvedDay)]);
+    lCalendars[3] := TMaxCronHolidays.FromRules('both',
+      [HolidayDstRule(lFilters.NominalDay), HolidayDstRule(lFilters.ResolvedDay)]);
+    Start(lStart);
+    try
+      lEvent := AddEvent('', lZoneName);
+      lEvent.MisfirePolicy := mpCatchUpAll;
+      for lPlanKind := Low(THolidayDstPlanKind) to High(THolidayDstPlanKind) do
+      begin
+        lPlan := HolidayDstPlan(lAnchor, lPlanKind);
+        lEvent.Stop;
+        lEvent.EventPlan := lPlan.Text;
+        for lSpring := Low(TmaxCronDstSpringPolicy) to High(TmaxCronDstSpringPolicy) do
+          for lFall := Low(TmaxCronDstFallPolicy) to High(TmaxCronDstFallPolicy) do
+            for lWeekdays := 0 to 1 do
+              for lListed := 0 to High(lCsv) do
+                for lHolidays := 0 to High(lCalendars) do
+                begin
+                  lFilters.Weekdays := lWeekdays <> 0;
+                  lFilters.Listed := lListed;
+                  lFilters.Holidays := lHolidays;
+                  lExpected := HolidayDstReference(lChange, lPlan, lFilters, lSpring, lFall,
+                    lStart, lEnd, cLimit);
+                  lEvent.Stop;
+                  lEvent.WeekdaysOnly := lFilters.Weekdays;
+                  lEvent.ExcludedDatesCsv := lCsv[lListed];
+                  lEvent.HolidayCalendar := lCalendars[lHolidays];
+                  lEvent.DstSpringPolicy := lSpring;
+                  lEvent.DstFallPolicy := lFall;
+                  lEvent.Run;
+                  lUpcoming := lEvent.GetUpcomingRuns(cLimit);
+                  lRange := lEvent.GetRunsBetween(CronInstantUsToDateTime(lStart),
+                    CronInstantUsToDateTime(lEnd), cLimit);
+                  lUpcomingOk := MatchesHolidayDstRuns(lUpcoming, lExpected, lEnd);
+                  lRangeOk := (Length(lRange) = Length(lExpected)) and
+                    MatchesHolidayDstRuns(lRange, lExpected, lEnd);
+                  lSharedOk := MatchesHolidayDstSearch(lEvent, lExpected, lStart, lEnd, cLimit);
+                  Inc(lCases);
+                  Inc(lInstants, Length(lExpected));
+                  if not (lUpcomingOk and lRangeOk and lSharedOk) then
+                  begin
+                    Inc(lFailures);
+                    if lFailures <= 12 then
+                      System.Writeln('HOLIDAY_DST_MISMATCH zone=', lZoneName, ' transition=', lChange.UtcUs,
+                        ' plan=', lPlan.Text, ' spring=', Ord(lSpring), ' fall=', Ord(lFall),
+                        ' weekdays=', lWeekdays, ' listed=', lListed, ' holidays=', lHolidays,
+                        ' expected=', Length(lExpected), ' upcoming=', lUpcomingOk,
+                        ' range=', lRangeOk, ' search=', lSharedOk);
+                  end;
+                end;
+      end;
+    finally
+      Finish(nil);
+    end;
+  end;
+
+begin
+  lCases := 0;
+  lFailures := 0;
+  lInstants := 0;
+  lGapCount := 0;
+  lOverlapCount := 0;
+  lYearStart := UtcUs(2024, 1, 1, 0, 0) div cCronUsPerMs;
+  lYearEnd := UtcUs(2025, 1, 1, 0, 0) div cCronUsPerMs;
+  lSynthetic[0].UtcMs := UtcUs(2024, 4, 1, 1, 0) div cCronUsPerMs;
+  lSynthetic[0].OffsetMs := -cHourUs div cCronUsPerMs;
+  lSynthetic[1].UtcMs := UtcUs(2024, 10, 28, 1, 0) div cCronUsPerMs;
+  lSynthetic[1].OffsetMs := -2 * cHourUs div cCronUsPerMs;
+  RegisterCronZoneForTests('Test/SundayGap',
+    TFakeZoneSource.Create(-2 * cHourUs div cCronUsPerMs, lSynthetic));
+  try
+    for lZoneName in cZones do
+    begin
+      Assert.IsTrue(TryResolveCronZone(lZoneName, CronZoneDataRoot, lRules, lCanonical, lError), lError);
+      lZoneCases := lCases;
+      lBefore := lRules.GetPeriod(lYearStart);
+      while lBefore.EndUtcMs < lYearEnd do
+      begin
+        lAfter := lRules.GetPeriod(lBefore.EndUtcMs);
+        Assert.IsTrue(lAfter.EndUtcMs > lBefore.EndUtcMs, 'timezone transition progresses');
+        lChange.UtcUs := lBefore.EndUtcMs * cCronUsPerMs;
+        lChange.BeforeOffsetUs := lBefore.OffsetMs * cCronUsPerMs;
+        lChange.AfterOffsetUs := lAfter.OffsetMs * cCronUsPerMs;
+        if lChange.AfterOffsetUs <> lChange.BeforeOffsetUs then
+        begin
+          if lChange.AfterOffsetUs > lChange.BeforeOffsetUs then Inc(lGapCount)
+          else Inc(lOverlapCount);
+          CheckTransition;
+        end;
+        lBefore := lAfter;
+      end;
+      System.Writeln('HOLIDAY_DST_ZONE ', lZoneName, ' cases=', lCases - lZoneCases);
+      Assert.IsTrue(lCases > lZoneCases, 'zone supplied a transition');
+    end;
+  finally
+    ClearCronZonesForTests;
+  end;
+  System.Writeln('HOLIDAY_DST_CORPUS cases=', lCases, ' gaps=', lGapCount, ' overlaps=', lOverlapCount,
+    ' reference_instants=', lInstants, ' mismatches=', lFailures);
+  Assert.AreEqual(Length(cZones), lGapCount, 'one spring gap per named or synthetic zone');
+  Assert.AreEqual(Length(cZones), lOverlapCount, 'one fall overlap per named or synthetic zone');
+  Assert.AreEqual(0, lFailures, 'generated cases disagree with the minute-walking oracle');
+end;
+
+function BudgetDay(const aYear, aMonth, aDay: Word): Int64;
+begin
+  Result := UtcUs(aYear, aMonth, aDay, 0, 0) div cDayUs;
+end;
+
+function BudgetCsv(const aFirstDay: Int64; const aCount: Integer; const aStride: Integer = 1): string;
+var
+  lBuilder: TStringBuilder;
+  i: Integer;
+begin
+  lBuilder := TStringBuilder.Create(aCount * 11);
+  try
+    for i := 0 to aCount - 1 do
+    begin
+      if i <> 0 then lBuilder.Append(',');
+      lBuilder.Append(HolidayDstDateText(aFirstDay + Int64(i) * aStride));
+    end;
+    Result := lBuilder.ToString;
+  finally
+    lBuilder.Free;
+  end;
+end;
+
+procedure AddBudgetRun(var aRules: TArray<TMaxCronHolidayRule>; const aFirstDay: Int64;
+  const aDays: Integer);
+var
+  lDay: Int64;
+  lLeft, lSpan, i: Integer;
+begin
+  lDay := aFirstDay;
+  lLeft := aDays;
+  while lLeft > 0 do
+  begin
+    lSpan := lLeft;
+    if lSpan > 366 then lSpan := 366;
+    i := Length(aRules);
+    SetLength(aRules, i + 1);
+    aRules[i] := HolidayDstRule(lDay).WithDays(lSpan);
+    Inc(lDay, lSpan);
+    Dec(lLeft, lSpan);
+  end;
+end;
+
+function BudgetCalendar(const aFirstDay: Int64; const aDays: Integer): IMaxCronHolidayCalendar;
+var
+  lRules: TArray<TMaxCronHolidayRule>;
+begin
+  AddBudgetRun(lRules, aFirstDay, aDays);
+  Result := TMaxCronHolidays.FromRules('budget', lRules);
+end;
+
+function BudgetNoonUtc(const aZone: ICronZoneRules; const aDay: Int64): Int64;
+var
+  lMapping: TCronLocalMapping;
+begin
+  lMapping := aZone.MapLocal(aDay * cCronMsPerDay + 12 * cHourUs div cCronUsPerMs);
+  Assert.IsTrue(lMapping.Kind = clkUnique, 'noon anchor has one UTC instant');
+  Result := lMapping.FirstUtcMs * cCronUsPerMs;
+end;
+
+procedure TTestEventPreview.StartBudgetCase(const aStartUs: Int64);
+begin
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(CreateCronZone('UTC',
+    TCronFixedZoneSource.Create(0))));
+  Start(aStartUs);
+  SetMaxCronAdmissionHook(nil);
+end;
+
+procedure TTestEventPreview.FinishBudgetCase;
+begin
+  try
+    FinishGapCase;
+  finally
+    SetCronSystemTimeZoneForTests(nil);
+  end;
+end;
+
+function TTestEventPreview.AssertBudgetDue(const aEvent: IMaxCronEvent; const aBaseUs, aDueUs: Int64;
+  const aStepLimit: Integer): Integer;
+var
+  lDueMs, lProvenMs: Int64;
+begin
+  Assert.AreEqual(Ord(fnsFound), FindMaxCronNamedSearchForTests(aEvent, aBaseUs div cCronUsPerMs,
+    lDueMs, lProvenMs, Result), 'bounded shared search found an eligible due');
+  Assert.AreEqual<Int64>(aDueUs, lDueMs * cCronUsPerMs);
+  Assert.IsTrue(Result <= aStepLimit, Format('used %d steps, cap %d', [Result, aStepLimit]));
+  aEvent.Run;
+  Assert.AreEqual<TDateTime>(Wall(aDueUs), aEvent.NextSchedule);
+  AssertInstants(aEvent.GetUpcomingRuns(1), [aDueUs], 'upcoming after the excluded run');
+  AssertInstants(aEvent.GetRunsBetween(CronInstantUsToDateTime(aBaseUs),
+    CronInstantUsToDateTime(aDueUs + cSecondUs)), [aDueUs], 'range after the excluded run');
+end;
+
+procedure TTestEventPreview.SearchBudget_R3Warsaw3900;
+var
+  lEvent: IMaxCronEvent;
+  lStartUs: Int64;
+begin
+  lStartUs := UtcUs(2024, 1, 1, 0, 0);
+  StartBudgetCase(lStartUs);
+  try
+    lEvent := AddEvent('0 12 * * *', 'Europe/Warsaw');
+    lEvent.DstSpringPolicy := dspRunAtNextValidTime;
+    lEvent.ExcludedDatesCsv := BudgetCsv(lStartUs div cDayUs, 3900);
+    AssertBudgetDue(lEvent, lStartUs, UtcUs(2034, 9, 5, 10, 0), 16);
+  finally
+    FinishBudgetCase;
+  end;
+end;
+
+procedure TTestEventPreview.SearchBudget_HolidayRange4200;
+var
+  lEvent: IMaxCronEvent;
+  lStartUs: Int64;
+begin
+  lStartUs := UtcUs(2024, 1, 1, 0, 0);
+  StartBudgetCase(lStartUs);
+  try
+    lEvent := AddEvent('0 12 * * *', 'UTC');
+    lEvent.HolidayCalendar := BudgetCalendar(lStartUs div cDayUs, 4200);
+    AssertBudgetDue(lEvent, lStartUs, lStartUs + 4200 * cDayUs + 12 * cHourUs, 16);
+  finally
+    FinishBudgetCase;
+  end;
+end;
+
+procedure TTestEventPreview.SearchBudget_StepsIndependentOfRunLength;
+const
+  cZones: array[0..1] of string = ('UTC', 'Europe/Warsaw');
+  cLengths: array[0..2] of Integer = (100, 4096, 10000);
+var
+  lZoneName: string;
+  lLength, lMinSteps, lMaxSteps, lSteps: Integer;
+  lStartUs, lFirstDay: Int64;
+  lEvent: IMaxCronEvent;
+begin
+  lStartUs := UtcUs(2024, 1, 1, 0, 0);
+  lFirstDay := lStartUs div cDayUs;
+  for lZoneName in cZones do
+  begin
+    StartBudgetCase(lStartUs);
+    try
+      lEvent := AddEvent('0 12 * * *', lZoneName);
+      lEvent.DstSpringPolicy := dspRunAtNextValidTime;
+      lMinSteps := MaxInt;
+      lMaxSteps := 0;
+      for lLength in cLengths do
+      begin
+        lEvent.Stop;
+        lEvent.HolidayCalendar := BudgetCalendar(lFirstDay, lLength);
+        lSteps := AssertBudgetDue(lEvent, lStartUs, BudgetNoonUtc(fZone, lFirstDay + lLength), 16);
+        if lSteps < lMinSteps then lMinSteps := lSteps;
+        if lSteps > lMaxSteps then lMaxSteps := lSteps;
+      end;
+      Assert.IsTrue(lMaxSteps - lMinSteps <= 4, 'work stays bounded when the run grows');
+    finally
+      FinishBudgetCase;
+    end;
+  end;
+end;
+
+procedure TTestEventPreview.SearchBudget_AlternatingSourcesAndWeekends;
+const
+  cWeeks = 600;
+var
+  lEvent: IMaxCronEvent;
+  lStartUs, lFirstDay: Int64;
+  lBuilder: TStringBuilder;
+  lRules: TArray<TMaxCronHolidayRule>;
+  i, j: Integer;
+begin
+  lStartUs := UtcUs(2024, 1, 1, 0, 0);
+  lFirstDay := lStartUs div cDayUs;
+  StartBudgetCase(lStartUs);
+  try
+    lEvent := AddEvent('0 12 * * *', 'UTC');
+    lEvent.WeekdaysOnly := True;
+    lBuilder := TStringBuilder.Create;
+    try
+      for i := 0 to cWeeks - 1 do
+        if Odd(i) then
+          AddBudgetRun(lRules, lFirstDay + i * 7, 5)
+        else
+          for j := 0 to 4 do
+          begin
+            if lBuilder.Length <> 0 then lBuilder.Append(',');
+            lBuilder.Append(HolidayDstDateText(lFirstDay + i * 7 + j));
+          end;
+      lEvent.ExcludedDatesCsv := lBuilder.ToString;
+    finally
+      lBuilder.Free;
+    end;
+    lEvent.HolidayCalendar := TMaxCronHolidays.FromRules('alternate', lRules);
+    AssertBudgetDue(lEvent, lStartUs, lStartUs + cWeeks * 7 * cDayUs + 12 * cHourUs, 16);
+  finally
+    FinishBudgetCase;
+  end;
+end;
+
+procedure TTestEventPreview.SearchBudget_OneDayHole;
+var
+  lEvent: IMaxCronEvent;
+  lCalendar: IMaxCronHolidayCalendar;
+  lProbe: TProbeHolidayCalendar;
+  lStartUs, lHoleUs: Int64;
+  lDay: TDateTime;
+begin
+  lStartUs := UtcUs(2024, 1, 1, 0, 0);
+  lHoleUs := UtcUs(2024, 1, 3, 12, 0);
+  StartBudgetCase(lStartUs);
+  try
+    lEvent := AddEvent('0 12 * * *', 'UTC');
+    lEvent.ExcludedDatesCsv := '2024-01-06,2024-01-02,2024-01-01,2024-01-02,2024-01-04,2024-01-04';
+    AssertBudgetDue(lEvent, lStartUs, lHoleUs, 16);
+
+    lEvent.Stop;
+    lEvent.ExcludedDatesCsv := '';
+    lProbe := TProbeHolidayCalendar.Create(nil);
+    lCalendar := lProbe;
+    lDay := EncodeDate(2024, 1, 1);
+    lProbe.Days := [lDay + 5, lDay + 3, lDay + 3, lDay + 1, lDay, lDay + 1];
+    lEvent.HolidayCalendar := lCalendar;
+    AssertBudgetDue(lEvent, lStartUs, lHoleUs, 16);
+  finally
+    FinishBudgetCase;
+  end;
+end;
+
+procedure TTestEventPreview.SearchBudget_RescuedGapAtRunEnd;
+var
+  lEvent: IMaxCronEvent;
+  lGapUs, lStartUs, lSunday: Int64;
+begin
+  lGapUs := UtcUs(2024, 4, 1, 1, 0);
+  lSunday := BudgetDay(2024, 3, 31);
+  lStartUs := (lSunday - 3999) * cDayUs + 2 * cHourUs;
+  StartBudgetCase(lStartUs);
+  try
+    lEvent := AddCrossMidnightGap(lGapUs);
+    lEvent.EventPlan := '1 23 * * 0';
+    lEvent.WeekdaysOnly := True;
+    lEvent.ExcludedDatesCsv := BudgetCsv(lSunday - 3999, 4000);
+    AssertBudgetDue(lEvent, lStartUs, lGapUs, 16);
+  finally
+    FinishBudgetCase;
+  end;
+end;
+
+procedure TTestEventPreview.Continuation_EmptyScheduleReachesNotFound;
+var
+  lEvent: IMaxCronEvent;
+  lBaseMs, lDueMs, lProvenMs, lStartUs: Int64;
+  lStatus, lSteps, i: Integer;
+begin
+  lStartUs := UtcUs(2024, 1, 1, 0, 0);
+  StartBudgetCase(lStartUs);
+  try
+    lEvent := AddEvent('1 23 * * 0', 'UTC');
+    lEvent.WeekdaysOnly := True;
+    lBaseMs := lStartUs div cCronUsPerMs;
+    for i := 1 to 20 do
+    begin
+      lStatus := FindMaxCronNamedSearchForTests(lEvent, lBaseMs, lDueMs, lProvenMs, lSteps);
+      if lStatus <> Ord(fnsSearchLimitReached) then Break;
+      Assert.IsTrue(lProvenMs > lBaseMs, 'each bounded search proves a later point');
+      Assert.IsTrue(lSteps <= 8192, 'walk plus speculative budgets stay bounded');
+      lBaseMs := lProvenMs;
+    end;
+    Assert.AreEqual(Ord(fnsNotFound), lStatus, 'finite plan range exhausted');
+    lEvent.Run;
+    Assert.IsTrue(lEvent.Enabled, 'search limit is not exhaustion');
+    for i := 1 to 20 do
+    begin
+      TickAt(lStartUs + i * cSecondUs);
+      if not lEvent.Enabled then Break;
+    end;
+    Assert.IsFalse(lEvent.Enabled, 'event disabled only after its search finishes');
+    Assert.AreEqual<TDateTime>(0, lEvent.NextSchedule, 'exhausted event has no retry marker');
+    Assert.AreEqual(0, fCount);
+    lEvent.WeekdaysOnly := False;
+    Assert.IsTrue(lEvent.Enabled, 'changing exclusions reopens an exhausted event');
+    AssertInstants(lEvent.GetUpcomingRuns(1), [UtcUs(2024, 1, 7, 23, 1)], 'new search after changing exclusions');
+    lEvent.Stop;
+    lEvent.WeekdaysOnly := True;
+    Assert.IsFalse(lEvent.Enabled, 'changing exclusions preserves an explicit stop');
+    lEvent.ValidTo := Wall(UtcUs(2025, 1, 1, 0, 0));
+    Assert.AreEqual(Ord(fnsNotFound), FindMaxCronNamedSearchForTests(lEvent,
+      lStartUs div cCronUsPerMs, lDueMs, lProvenMs, lSteps), 'no eligible run before ValidTo');
+  finally
+    FinishBudgetCase;
+  end;
+end;
+
+procedure TTestEventPreview.CheckContinuation(const aPreview: Boolean);
+const
+  cZones: array[0..1] of string = ('UTC', 'Europe/Warsaw');
+  cWeeks = 4100;
+var
+  lZoneName: string;
+  lEvent: IMaxCronEvent;
+  lFirstDay, lStartUs, lDueUs, lDueMs, lProvenMs, lResumeMs: Int64;
+  lSteps: Integer;
+begin
+  lFirstDay := BudgetDay(2024, 1, 3);
+  lStartUs := lFirstDay * cDayUs;
+  for lZoneName in cZones do
+  begin
+    StartBudgetCase(lStartUs);
+    try
+      lEvent := AddEvent('0 12 * * 3', lZoneName);
+      lEvent.DstSpringPolicy := dspRunAtNextValidTime;
+      lEvent.ExcludedDatesCsv := BudgetCsv(lFirstDay, cWeeks, 7);
+      lDueUs := BudgetNoonUtc(fZone, lFirstDay + cWeeks * 7);
+      Assert.AreEqual(Ord(fnsSearchLimitReached),
+        FindMaxCronNamedSearchForTests(lEvent, lStartUs div cCronUsPerMs, lDueMs, lProvenMs, lSteps));
+      Assert.IsTrue((lProvenMs > lStartUs div cCronUsPerMs) and (lProvenMs < lDueUs div cCronUsPerMs),
+        'proven point precedes the eligible Wednesday');
+      lResumeMs := lProvenMs;
+      Assert.AreEqual(Ord(fnsFound), FindMaxCronNamedSearchForTests(lEvent, lResumeMs, lDueMs, lProvenMs, lSteps));
+      Assert.AreEqual<Int64>(lDueUs, lDueMs * cCronUsPerMs);
+      lEvent.Run;
+      Assert.AreEqual<TDateTime>(Wall(lStartUs + cSecondUs), lEvent.NextSchedule, 'first retry one second later');
+      if aPreview then
+      begin
+        AssertInstants(lEvent.GetUpcomingRuns(1), [lDueUs], 'resolving preview starts at the proven cursor');
+        AssertInstants(lEvent.GetRunsBetween(CronInstantUsToDateTime(lStartUs),
+          CronInstantUsToDateTime(lDueUs + cSecondUs)), [lDueUs], 'resolving range starts at the proven cursor');
+        Assert.AreEqual<TDateTime>(Wall(lStartUs + cSecondUs), lEvent.NextSchedule, 'preview does not move the retry');
+      end;
+      TickAt(lStartUs + cSecondUs);
+      Assert.AreEqual<TDateTime>(Wall(lDueUs), lEvent.NextSchedule, 'scheduler resumes from its stored cursor');
+      TickAt(lDueUs);
+      Assert.AreEqual(1, fCount);
+      Assert.AreEqual<Int64>(lDueUs, fFired[0].UtcUs);
+    finally
+      FinishBudgetCase;
+    end;
+  end;
+end;
+
+procedure TTestEventPreview.Continuation_ResumesAtCursor;
+begin
+  CheckContinuation(False);
+end;
+
+procedure TTestEventPreview.Preview_DuringContinuation;
+begin
+  CheckContinuation(True);
+end;
+
+procedure TTestEventPreview.CheckContinuationHostChange(const aZone: string;
+  const aOldOffsetHours: Integer; const aPulse, aAtDue: Boolean);
+const
+  cWeeks = 4100;
+  cHostId = 'Test/ContinuationHost';
+var
+  lEvent: IMaxCronEvent;
+  lHostSource: ICronZoneRuleSource;
+  lChanges: array[0..1] of TZoneChange;
+  lDueUs, lStartUs, lDay, lOldOffsetMs, lDueMs, lProvenMs: Int64;
+  lRetryWall: TDateTime;
+  lSteps: Integer;
+begin
+  lDay := BudgetDay(2024, 1, 3);
+  lStartUs := (lDay - 2) * cDayUs;
+  lOldOffsetMs := Int64(aOldOffsetHours) * cHourUs div cCronUsPerMs;
+  StartBudgetCase(lStartUs);
+  try
+    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(CreateCronZone(cHostId,
+      TCronFixedZoneSource.Create(lOldOffsetMs))));
+    lEvent := AddEvent('0 12 * * 3', aZone);
+    lDueUs := BudgetNoonUtc(fZone, lDay);
+    lEvent.ValidFrom := CronInstantUsToDateTime(lDueUs);
+    lEvent.ExcludedDatesCsv := BudgetCsv(lDay + 7, cWeeks, 7);
+    Assert.AreEqual(Ord(fnsSearchLimitReached), FindMaxCronNamedSearchForTests(lEvent,
+      lStartUs div cCronUsPerMs, lDueMs, lProvenMs, lSteps));
+    Assert.IsTrue(lProvenMs > lDueUs div cCronUsPerMs, 'old host ruled out the first due');
+    lEvent.Run;
+    lRetryWall := Wall(lStartUs + cSecondUs);
+    Assert.AreEqual<TDateTime>(lRetryWall, lEvent.NextSchedule, 'resolving in the old host');
+
+    if aPulse then
+    begin
+      lChanges[0].UtcMs := lDueUs div cCronUsPerMs;
+      lChanges[0].OffsetMs := 0;
+      lChanges[1].UtcMs := lChanges[0].UtcMs + cCronMsPerSecond;
+      lChanges[1].OffsetMs := lOldOffsetMs;
+      lHostSource := TFakeZoneSource.Create(lOldOffsetMs, lChanges);
+    end else
+      lHostSource := TCronFixedZoneSource.Create(0);
+    // The host can replace its rules while keeping the same ID.
+    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(CreateCronZone(cHostId, lHostSource)));
+    Assert.AreEqual(Ord(fnsFound), FindMaxCronNamedSearchForTests(lEvent,
+      lStartUs div cCronUsPerMs, lDueMs, lProvenMs, lSteps));
+    Assert.AreEqual<Int64>(lDueUs, lDueMs * cCronUsPerMs, 'fresh search in the new host');
+
+    AssertInstants(lEvent.GetUpcomingRuns(1), [lDueUs], 'upcoming preview after host change');
+    AssertInstants(lEvent.GetRunsBetween(CronInstantUsToDateTime(lStartUs),
+      CronInstantUsToDateTime(lDueUs + cSecondUs)), [lDueUs], 'range preview after host change');
+    Assert.AreEqual<TDateTime>(lRetryWall, lEvent.NextSchedule, 'preview leaves the old retry marker');
+    if not aAtDue then
+    begin
+      TickAt(lStartUs + cSecondUs);
+      Assert.AreEqual<TDateTime>(Wall(lDueUs), lEvent.NextSchedule, 'retry restarts from the saved base');
+    end;
+    TickAt(lDueUs);
+    Assert.AreEqual(1, fCount, 'first eligible occurrence dispatched');
+    Assert.AreEqual<Int64>(lDueUs, fFired[0].UtcUs);
+  finally
+    FinishBudgetCase;
+  end;
+end;
+
+procedure TTestEventPreview.Continuation_HostSwitchRestartsPreviewAndDispatch;
+begin
+  CheckContinuationHostChange('UTC', -1, False, False);
+end;
+
+procedure TTestEventPreview.Continuation_HostRulesDifferential;
+const
+  cZones: array[0..1] of string = ('UTC', 'Europe/Warsaw');
+var
+  lZone, lFirstFailure: string;
+  lHours, lCount, lFailures: Integer;
+  lPulse, lAtDue: Boolean;
+begin
+  lCount := 0;
+  lFailures := 0;
+  for lZone in cZones do
+    for lHours := -2 to -1 do
+      for lPulse := False to True do
+        for lAtDue := False to True do
+        begin
+          Inc(lCount);
+          try
+            CheckContinuationHostChange(lZone, lHours, lPulse, lAtDue);
+          except
+            on E: Exception do
+            begin
+              Inc(lFailures);
+              if lFirstFailure = '' then
+                lFirstFailure := Format('%s, offset %d, pulse %s, direct tick %s. %s',
+                  [lZone, lHours, BoolToStr(lPulse, True), BoolToStr(lAtDue, True), E.Message]);
+            end;
+          end;
+        end;
+  System.Writeln('CONTINUATION_HOST_CORPUS cases=', lCount, ' mismatches=', lFailures);
+  Assert.AreEqual(0, lFailures, lFirstFailure);
+end;
+
+procedure TTestEventPreview.Continuation_CursorClearedByRestore;
+var
+  lEvent: IMaxCronEvent;
+  lRow: TMaxCronPersistedEvent;
+  lStore: IMaxCronScheduleStore;
+  lStartUs, lLateUs, lEarlyDueUs: Int64;
+begin
+  lStartUs := UtcUs(2024, 1, 1, 0, 0);
+  lLateUs := UtcUs(2024, 1, 10, 0, 0);
+  lEarlyDueUs := UtcUs(2024, 1, 3, 12, 0);
+  StartBudgetCase(lStartUs);
+  try
+    lStore := TPreviewStore.Create;
+    fCron.ScheduleStore := lStore;
+    lRow := Default(TMaxCronPersistedEvent);
+    lRow.Name := 'continuation-restore';
+    lRow.Enabled := True;
+    lRow.TimeZoneId := 'UTC';
+    lRow.EventPlan := '0 12 * * 3';
+    lRow.ExcludedDatesCsv := BudgetCsv(lLateUs div cDayUs, 4100, 7);
+    lRow.NextSchedule := Wall(lStartUs + cSecondUs);
+    lRow.NextScheduleNeedsResolve := True;
+    lStore.Save([lRow]);
+    Assert.AreEqual(1, fCron.RestoreScheduleState(False,
+      procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+      begin
+        // Merge registers a new event before the binder. A later virtual clock
+        // here gives that same event a real stale cursor without changing its plan.
+        fTimer.JumpWall(lLateUs - lStartUs);
+        try
+          aEvent.Run;
+          Assert.AreEqual<TDateTime>(Wall(lLateUs + cSecondUs), aEvent.NextSchedule, 'binder left a retry');
+        finally
+          fTimer.JumpWall(lStartUs - lLateUs);
+        end;
+        aEvent.OnScheduleEvent := Observe;
+      end));
+    lEvent := fCron.Snapshot[0];
+    fZone := CronSystemZoneRules;
+    TickAt(lStartUs + cSecondUs);
+    Assert.AreEqual<TDateTime>(Wall(lEarlyDueUs), lEvent.NextSchedule, 'restore discarded the binder cursor');
+    TickAt(lEarlyDueUs);
+    Assert.AreEqual(1, fCount);
+    Assert.AreEqual<Int64>(lEarlyDueUs, fFired[0].UtcUs);
+  finally
+    FinishBudgetCase;
+  end;
+end;
+
+type
+  THolidayRunDates = record
+    First: Int64;
+    Listed, Holidays: TArray<Boolean>;
+    Weekdays: Boolean;
+  end;
+
+function HolidayRunReference(const aZone: ICronZoneRules; const aPlan: THolidayDstPlan;
+  const aDates: THolidayRunDates; const aSpring: TmaxCronDstSpringPolicy;
+  const aFall: TmaxCronDstFallPolicy; const aStart, aEnd: Int64; const aLimit: Integer): TArray<Int64>;
+var
+  lPeriods: TList<TCronZonePeriod>;
+  lPeriod: TCronZonePeriod;
+  lInstants: TList<Int64>;
+  lDay, lLastDay, lFromMs, lToMs: Int64;
+  i, lCount: Integer;
+
+  procedure Emit(const aUtcUs, aLocalUs: Int64);
+  var
+    lActualDay, lIndex: Int64;
+    lWeekday: Integer;
+  begin
+    if (aUtcUs <= aStart) or (aUtcUs >= aEnd) then Exit;
+    lActualDay := aLocalUs div cDayUs;
+    lWeekday := HolidayDstDayOfWeek(lActualDay);
+    if aDates.Weekdays and ((lWeekday = 0) or (lWeekday = 6)) then Exit;
+    lIndex := lActualDay - aDates.First;
+    if (lIndex >= 0) and (lIndex < Length(aDates.Listed)) and
+      (aDates.Listed[lIndex] or aDates.Holidays[lIndex]) then Exit;
+    lInstants.Add(aUtcUs);
+  end;
+
+  procedure ResolveMinute(const aLocalUs: Int64);
+  var
+    lLocalMs, lCandidateMs, lFirstMs, lLastMs, lBoundaryMs, lOffsetMs: Int64;
+    lZonePeriod: TCronZonePeriod;
+    j: Integer;
+  begin
+    lLocalMs := aLocalUs div cCronUsPerMs;
+    lFirstMs := High(Int64);
+    lLastMs := Low(Int64);
+    for lZonePeriod in lPeriods do
+    begin
+      lCandidateMs := lLocalMs - lZonePeriod.OffsetMs;
+      if (lCandidateMs < lZonePeriod.StartUtcMs) or (lCandidateMs >= lZonePeriod.EndUtcMs) then Continue;
+      if lCandidateMs < lFirstMs then lFirstMs := lCandidateMs;
+      if lCandidateMs > lLastMs then lLastMs := lCandidateMs;
+    end;
+    if lFirstMs <> High(Int64) then
+    begin
+      if (lFirstMs = lLastMs) or (aFall <> dfpRunOncePreferSecondInstance) then
+        Emit(lFirstMs * cCronUsPerMs, aLocalUs);
+      if (lFirstMs <> lLastMs) and (aFall in [dfpRunTwice, dfpRunOncePreferSecondInstance]) then
+        Emit(lLastMs * cCronUsPerMs, aLocalUs);
+    end else if aSpring = dspRunAtNextValidTime then
+      for j := lPeriods.Count - 1 downto 1 do
+      begin
+        lBoundaryMs := lPeriods[j].StartUtcMs;
+        lOffsetMs := lPeriods[j].OffsetMs;
+        if (lLocalMs - lPeriods[j - 1].OffsetMs >= lBoundaryMs) and
+          (lLocalMs - lOffsetMs < lBoundaryMs) then
+        begin
+          Emit(lBoundaryMs * cCronUsPerMs, (lBoundaryMs + lOffsetMs) * cCronUsPerMs);
+          Break;
+        end;
+      end;
+  end;
+
+begin
+  lFromMs := aStart div cCronUsPerMs - 2 * cCronZoneMaxAbsOffsetMs;
+  lToMs := aEnd div cCronUsPerMs + 2 * cCronZoneMaxAbsOffsetMs;
+  lPeriods := TList<TCronZonePeriod>.Create;
+  try
+    lInstants := TList<Int64>.Create;
+    try
+      lPeriod := aZone.GetPeriod(lFromMs);
+      lPeriods.Add(lPeriod);
+      while lPeriod.EndUtcMs < lToMs do
+      begin
+        lPeriod := aZone.GetPeriod(lPeriod.EndUtcMs);
+        lPeriods.Add(lPeriod);
+      end;
+      lDay := lFromMs div cCronMsPerDay;
+      lLastDay := lToMs div cCronMsPerDay;
+      while lDay <= lLastDay do
+      begin
+        if (aPlan.Kind <> hpkWeekly) or (HolidayDstDayOfWeek(lDay) = aPlan.Weekday) then
+        begin
+          ResolveMinute(lDay * cDayUs + aPlan.AnchorMinute * cMinuteUs);
+          if aPlan.Kind = hpkTwoHours then
+            ResolveMinute(lDay * cDayUs + aPlan.SecondMinute * cMinuteUs);
+        end;
+        Inc(lDay);
+      end;
+      lInstants.Sort;
+      Result := nil;
+      SetLength(Result, aLimit);
+      lCount := 0;
+      for i := 0 to lInstants.Count - 1 do
+        if (i = 0) or (lInstants[i] <> lInstants[i - 1]) then
+        begin
+          Result[lCount] := lInstants[i];
+          Inc(lCount);
+          if lCount = aLimit then Break;
+        end;
+      SetLength(Result, lCount);
+    finally
+      lInstants.Free;
+    end;
+  finally
+    lPeriods.Free;
+  end;
+end;
+
+procedure BuildHolidayRunInputs(var aDates: THolidayRunDates; const aLength, aSource: Integer;
+  const aHole: Boolean; out aCsv: string; out aCalendar: IMaxCronHolidayCalendar);
+var
+  i, lRunStart: Integer;
+  lBuilder: TStringBuilder;
+  lRules: TArray<TMaxCronHolidayRule>;
+begin
+  SetLength(aDates.Listed, aLength);
+  SetLength(aDates.Holidays, aLength);
+  for i := 0 to aLength - 1 do
+  begin
+    aDates.Listed[i] := (aSource = 0) or ((aSource = 2) and (i < aLength div 2 + 3)) or
+      ((aSource = 3) and not Odd(i));
+    aDates.Holidays[i] := (aSource = 1) or ((aSource = 2) and (i >= aLength div 2)) or
+      ((aSource = 3) and Odd(i));
+  end;
+  if aHole then
+  begin
+    aDates.Listed[aLength div 2] := False;
+    aDates.Holidays[aLength div 2] := False;
+  end;
+  lBuilder := TStringBuilder.Create(aLength * 11);
+  try
+    for i := aLength - 1 downto 0 do
+      if aDates.Listed[i] then
+      begin
+        if lBuilder.Length <> 0 then lBuilder.Append(',');
+        lBuilder.Append(HolidayDstDateText(aDates.First + i));
+      end;
+    aCsv := lBuilder.ToString;
+  finally
+    lBuilder.Free;
+  end;
+  lRunStart := -1;
+  for i := 0 to aLength do
+    if (i < aLength) and aDates.Holidays[i] then
+    begin
+      if lRunStart < 0 then lRunStart := i;
+    end else if lRunStart >= 0 then
+    begin
+      AddBudgetRun(lRules, aDates.First + lRunStart, i - lRunStart);
+      lRunStart := -1;
+    end;
+  aCalendar := nil;
+  if Length(lRules) <> 0 then aCalendar := TMaxCronHolidays.FromRules('long-run', lRules);
+end;
+
+procedure TTestEventPreview.HolidayLongRunDifferential;
+const
+  cZones: array[0..4] of string =
+    ('UTC', 'Europe/Warsaw', 'America/Nuuk', 'Australia/Lord_Howe', 'Test/SundayGap');
+  cLengths: array[0..7] of Integer = (1, 3900, 4094, 4095, 4096, 4097, 4200, 10000);
+  cLimit = 8;
+var
+  lZoneName, lCanonical, lError: string;
+  lRules: ICronZoneRules;
+  lTransitions: array[0..1] of TZoneChange;
+  lBefore, lAfter: TCronZonePeriod;
+  lGap, lFold, lStartMs, lEndMs, lEndDay, lFriday, lOther: Int64;
+  lZoneIndex, i, lSource, lCases, lFailures, lInstants, lFound, lLimits, lTerminal, lMaxSteps: Integer;
+  lPlanKind: THolidayDstPlanKind;
+  lFoldCase: Boolean;
+  lBoundedCases, lBoundedTerminal: Integer;
+
+  procedure CheckCase(const aLength: Integer);
+  var
+    lEvent: IMaxCronEvent;
+    lDates: THolidayRunDates;
+    lPlan: THolidayDstPlan;
+    lSpring: TmaxCronDstSpringPolicy;
+    lFall, lLastFall: TmaxCronDstFallPolicy;
+    lCalendar: IMaxCronHolidayCalendar;
+    lCsv: string;
+    lExpected: TArray<Int64>;
+    lUpcoming, lRange: TMaxCronPreviewRuns;
+    lBaseUs, lEndUs, lAnchor, lDueMs, lProvenMs: Int64;
+    lSteps, lStatus: Integer;
+    lOk, lHookOk: Boolean;
+  begin
+    lDates.First := lEndDay - aLength;
+    lDates.Weekdays := Odd(i + lZoneIndex);
+    BuildHolidayRunInputs(lDates, aLength, lSource, i in [3, 7], lCsv, lCalendar);
+    lBaseUs := lDates.First * cDayUs - cSecondUs -
+      lRules.GetPeriod(lDates.First * cCronMsPerDay).OffsetMs * cCronUsPerMs;
+    lEndUs := (lEndDay + 21) * cDayUs;
+    lAnchor := lGap;
+    if lFoldCase then
+    begin
+      lAnchor := lFold;
+      if (lZoneName = 'Test/SundayGap') and (i = 6) then Inc(lAnchor, 30 * cMinuteUs);
+    end;
+    case lPlanKind of
+      hpkDated: lPlan := HolidayDstPlan(lEndDay * cDayUs + 12 * cHourUs, hpkDaily);
+      hpkWeekly: lPlan := HolidayDstPlan(lEndDay * cDayUs + (lAnchor mod cDayUs), hpkWeekly);
+    else
+      lPlan := HolidayDstPlan(lAnchor, lPlanKind);
+    end;
+
+    StartBudgetCase(lBaseUs);
+    try
+      lEvent := AddEvent(lPlan.Text, lZoneName);
+      lEvent.MisfirePolicy := mpCatchUpAll;
+      lEvent.WeekdaysOnly := lDates.Weekdays;
+      lEvent.ExcludedDatesCsv := lCsv;
+      lEvent.HolidayCalendar := lCalendar;
+      lLastFall := dfpRunOnce;
+      if lFoldCase then lLastFall := High(TmaxCronDstFallPolicy);
+      for lSpring := Low(TmaxCronDstSpringPolicy) to High(TmaxCronDstSpringPolicy) do
+        for lFall := Low(TmaxCronDstFallPolicy) to lLastFall do
+        begin
+          lEvent.Stop;
+          lEvent.DstSpringPolicy := lSpring;
+          lEvent.DstFallPolicy := lFall;
+          lExpected := HolidayRunReference(lRules, lPlan, lDates, lSpring, lFall, lBaseUs, lEndUs, cLimit);
+          lStatus := FindMaxCronNamedSearchForTests(lEvent, lBaseUs div cCronUsPerMs, lDueMs, lProvenMs, lSteps);
+          case lStatus of
+            Ord(fnsFound): Inc(lFound);
+            Ord(fnsNotFound): Inc(lTerminal);
+            Ord(fnsSearchLimitReached): Inc(lLimits);
+          end;
+          if lSteps > lMaxSteps then lMaxSteps := lSteps;
+          if Length(lExpected) <> 0 then
+            lHookOk := (lStatus = Ord(fnsFound)) and (lDueMs * cCronUsPerMs = lExpected[0]) and (lSteps <= 64)
+          else
+            case lStatus of
+              Ord(fnsFound): lHookOk := lDueMs * cCronUsPerMs >= lEndUs;
+              Ord(fnsSearchLimitReached): lHookOk := lProvenMs > lBaseUs div cCronUsPerMs;
+              Ord(fnsNotFound): lHookOk := True;
+            else
+              lHookOk := False;
+            end;
+          lEvent.Run;
+          lUpcoming := lEvent.GetUpcomingRuns(cLimit);
+          lRange := lEvent.GetRunsBetween(CronInstantUsToDateTime(lBaseUs), CronInstantUsToDateTime(lEndUs), cLimit);
+          lOk := lHookOk and MatchesHolidayDstRuns(lUpcoming, lExpected, lEndUs) and
+            (Length(lRange) = Length(lExpected)) and MatchesHolidayDstRuns(lRange, lExpected, lEndUs) and
+            MatchesHolidayDstSearch(lEvent, lExpected, lBaseUs, lEndUs, cLimit);
+          if Length(lExpected) = 0 then
+          begin
+            // The same finite window with an explicit end must prove exhaustion.
+            Inc(lBoundedCases);
+            lEvent.Stop;
+            lEvent.ValidTo := CronMsToDateTime(lEndUs div cCronUsPerMs - 1);
+            if FindMaxCronNamedSearchForTests(lEvent, lBaseUs div cCronUsPerMs,
+              lDueMs, lProvenMs, lSteps) = Ord(fnsNotFound) then
+              Inc(lBoundedTerminal)
+            else
+              lOk := False;
+            lEvent.ValidTo := 0;
+          end;
+          Inc(lCases);
+          Inc(lInstants, Length(lExpected));
+          if not lOk then
+          begin
+            Inc(lFailures);
+            System.Writeln('HOLIDAY_LONG_MISMATCH zone=', lZoneName, ' days=', aLength, ' plan=', lPlan.Text,
+              ' source=', lSource, ' spring=', Ord(lSpring), ' fall=', Ord(lFall), ' weekdays=', lDates.Weekdays,
+              ' end=', lEndDay, ' found_status=', lStatus, ' steps=', lSteps, ' expected=', Length(lExpected));
+          end;
+        end;
+    finally
+      try
+        Finish(nil);
+      finally
+        SetCronSystemTimeZoneForTests(nil);
+      end;
+    end;
+  end;
+
+begin
+  lCases := 0;
+  lFailures := 0;
+  lInstants := 0;
+  lFound := 0;
+  lTerminal := 0;
+  lLimits := 0;
+  lBoundedCases := 0;
+  lBoundedTerminal := 0;
+  lMaxSteps := 0;
+  lStartMs := UtcUs(2024, 1, 1, 0, 0) div cCronUsPerMs;
+  lEndMs := UtcUs(2025, 1, 1, 0, 0) div cCronUsPerMs;
+  lFriday := BudgetDay(2035, 5, 4);
+  lOther := BudgetDay(2035, 6, 13);
+  lTransitions[0].UtcMs := UtcUs(2024, 4, 1, 1, 0) div cCronUsPerMs;
+  lTransitions[0].OffsetMs := -cHourUs div cCronUsPerMs;
+  lTransitions[1].UtcMs := UtcUs(2024, 10, 28, 1, 30) div cCronUsPerMs;
+  lTransitions[1].OffsetMs := -2 * cHourUs div cCronUsPerMs;
+  for lZoneIndex := Low(cZones) to High(cZones) do
+  begin
+    lZoneName := cZones[lZoneIndex];
+    if lZoneName = 'Test/SundayGap' then
+      RegisterCronZoneForTests(lZoneName, TFakeZoneSource.Create(-2 * cHourUs div cCronUsPerMs, lTransitions));
+    try
+      Assert.IsTrue(TryResolveCronZone(lZoneName, CronZoneDataRoot, lRules, lCanonical, lError), lError);
+      lGap := UtcUs(2035, 5, 4, 12, 0);
+      lFold := lGap;
+      lBefore := lRules.GetPeriod(lStartMs);
+      while lBefore.EndUtcMs < lEndMs do
+      begin
+        lAfter := lRules.GetPeriod(lBefore.EndUtcMs);
+        if lAfter.OffsetMs > lBefore.OffsetMs then
+          lGap := (lBefore.EndUtcMs + lBefore.OffsetMs) * cCronUsPerMs + cMinuteUs
+        else
+          lFold := (lBefore.EndUtcMs + lAfter.OffsetMs) * cCronUsPerMs + cMinuteUs;
+        lBefore := lAfter;
+      end;
+      for i := Low(cLengths) to High(cLengths) do
+      begin
+        lSource := (i + lZoneIndex) mod 4;
+        if cLengths[i] = 10000 then lSource := 1;
+        lPlanKind := THolidayDstPlanKind((i + lZoneIndex) mod 4);
+        lFoldCase := (i mod 4 = 2) and (lZoneIndex <> 0);
+        case i mod 4 of
+          0: lEndDay := lGap div cDayUs;
+          1: lEndDay := lFriday;
+          2: lEndDay := lFold div cDayUs;
+        else
+          lEndDay := lOther;
+        end;
+        if (lZoneName = 'Test/SundayGap') and lFoldCase then
+        begin
+          lPlanKind := hpkTwoHours;
+          if i = 6 then Inc(lEndDay);
+        end;
+        if (i mod 4 = 0) and ((lZoneName = 'America/Nuuk') or (lZoneName = 'Test/SundayGap')) then
+          Inc(lEndDay);
+        CheckCase(cLengths[i]);
+      end;
+    finally
+      ClearCronZonesForTests;
+    end;
+  end;
+  System.Writeln('HOLIDAY_LONG_CORPUS cases=', lCases, ' reference_instants=', lInstants,
+    ' found=', lFound, ' limits=', lLimits, ' terminal=', lTerminal, ' max_steps=', lMaxSteps,
+    ' mismatches=', lFailures);
+  System.Writeln('HOLIDAY_LONG_BOUNDED cases=', lBoundedCases, ' terminal=', lBoundedTerminal);
+  Assert.IsTrue(lCases > 0);
+  Assert.IsTrue(lBoundedCases > 0);
+  Assert.AreEqual(0, lFailures, 'multi-year exclusion corpus disagrees with the day-walking oracle');
+end;
+
 
 end.

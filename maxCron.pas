@@ -18,8 +18,8 @@ uses
   System.Threading,
   {$ENDIF}
   {$ENDIF}
-  maxCron.Coordination, maxCron.Internal.DeadlineQueue, maxCron.Internal.Platform, maxCron.Internal.TimeZone,
-  maxCron.Plan;
+  maxCron.Coordination, maxCron.Holidays, maxCron.Internal.DeadlineQueue, maxCron.Internal.Platform,
+  maxCron.Internal.TimeZone, maxCron.Plan;
 
 type
   TCronInstantUs = maxCron.Plan.TCronInstantUs;
@@ -41,6 +41,13 @@ type
   IMaxCronRunCoordinator = maxCron.Coordination.IMaxCronRunCoordinator;
   IMaxCronRunLock = maxCron.Coordination.IMaxCronRunLock;
   EMaxCronCoordinationError = maxCron.Coordination.EMaxCronCoordinationError;
+  IMaxCronHolidayCalendar = maxCron.Holidays.IMaxCronHolidayCalendar;
+  TMaxCronHolidays = maxCron.Holidays.TMaxCronHolidays;
+  TMaxCronHolidayRule = maxCron.Holidays.TMaxCronHolidayRule;
+  TMaxCronHoliday = maxCron.Holidays.TMaxCronHoliday;
+  EMaxCronHolidayError = maxCron.Holidays.EMaxCronHolidayError;
+  TMaxCronHolidayRuleKind = maxCron.Holidays.TMaxCronHolidayRuleKind;
+  TMaxCronHolidayObservance = maxCron.Holidays.TMaxCronHolidayObservance;
 
 const
   cpRerun = maxCron.Coordination.cpRerun;
@@ -51,6 +58,13 @@ const
   srMissing = maxCron.Coordination.srMissing;
   srValid = maxCron.Coordination.srValid;
   srCorrupt = maxCron.Coordination.srCorrupt;
+
+  hrkFixedDate = maxCron.Holidays.hrkFixedDate;
+  hrkEasterOffset = maxCron.Holidays.hrkEasterOffset;
+  hrkNthWeekday = maxCron.Holidays.hrkNthWeekday;
+  hrkLastWeekday = maxCron.Holidays.hrkLastWeekday;
+  hoNone = maxCron.Holidays.hoNone;
+  hoNearestWeekday = maxCron.Holidays.hoNearestWeekday;
 
   dmDefault = maxCron.Plan.dmDefault;
   dmAnd = maxCron.Plan.dmAnd;
@@ -186,6 +200,8 @@ type
     PausedRemainingMs: Int64;
     Scope: TmaxCronEventScope;
     CrashPolicy: TmaxCronCrashPolicy;
+    /// Empty for a row without an attached calendar.
+    HolidayCalendarId: string;
   end;
 
   TmaxCronRestoreBinder = reference to procedure(const aEvent: IMaxCronEvent;
@@ -285,6 +301,10 @@ type
     procedure SetScope(const aValue: TmaxCronEventScope);
     function GetCrashPolicy: TmaxCronCrashPolicy;
     procedure SetCrashPolicy(const aValue: TmaxCronCrashPolicy);
+    function GetHolidayCalendar: IMaxCronHolidayCalendar;
+    procedure SetHolidayCalendar(const aValue: IMaxCronHolidayCalendar);
+    /// Reads the calendar on assignment. Reassign it to refresh the snapshot.
+    property HolidayCalendar: IMaxCronHolidayCalendar read GetHolidayCalendar write SetHolidayCalendar;
 
     property EventPlan: string read GetEventPlan write SetEventPlan;
     property NextSchedule: TDateTime read GetNextSchedule;
@@ -753,6 +773,8 @@ procedure GetMaxCronNamedSearchForTests(const aEvent: IMaxCronEvent; out aCalls,
 procedure SetMaxCronNamedFastPathForTests(const aEnabled: Boolean);
 function FindMaxCronNamedInstantForTests(const aEvent: IMaxCronEvent; const aBaseUtcMs: Int64;
   out aUtcMs: Int64): Integer;
+function FindMaxCronNamedSearchForTests(const aEvent: IMaxCronEvent; const aBaseUtcMs: Int64;
+  out aUtcMs, aProvenUtcMs: Int64; out aSteps: Integer): Integer;
 {$ENDIF}
 
 /// Floor / ceiling division for aDivisor > 0, including negative aValue.
@@ -1052,6 +1074,19 @@ type
     function AsEventObject: TmaxCronEvent;
   end;
 
+  // The event lock only handles references to this library-owned object.
+  ICronHolidayReference = interface
+    function GetCalendar: IMaxCronHolidayCalendar;
+  end;
+
+  TCronHolidayReference = class(TInterfacedObject, ICronHolidayReference)
+  private
+    fCalendar: IMaxCronHolidayCalendar;
+  public
+    constructor Create(const aCalendar: IMaxCronHolidayCalendar);
+    function GetCalendar: IMaxCronHolidayCalendar;
+  end;
+
   TCronIntervalWindow = record
     Zone: ICronZoneRules;
     FromLocalMs, ToLocalMs: Int64;
@@ -1131,6 +1166,7 @@ type
     fRetryMaxDelayMs: Cardinal;
     fEventZone: ICronZoneRules;
     fNextDueUtcMs, fLastDueUtcMs, fDueBaseUtcMs: Int64;
+    fResolveFromUtcMs: Int64;
     fDueHostZone: ICronZoneRules;
     fNamedPlanLower, fNamedPlanUpper: TDateTime;
     fNamedSearchAttempts, fNamedSearchCalls, fNamedFastSearchAttempts: Integer;
@@ -1141,6 +1177,9 @@ type
     fWeekdaysOnly: Boolean;
     fExcludedDatesCsv: string;
     fExcludedDateSerials: TArray<Integer>;
+    fHolidayReference: ICronHolidayReference;
+    fHolidayCalendarId: string;
+    fHolidayDateSerials: TArray<Integer>;
     fBlackoutStartTime: TDateTime;
     fBlackoutEndTime: TDateTime;
     fNextScheduleNeedsResolve: Boolean;
@@ -1224,6 +1263,8 @@ type
     function GetDstFallPolicy: TmaxCronDstFallPolicy;
     function GetWeekdaysOnly: Boolean;
     function GetExcludedDatesCsv: string;
+    function GetHolidayCalendar: IMaxCronHolidayCalendar;
+    procedure SetHolidayCalendar(const aValue: IMaxCronHolidayCalendar);
     function GetBlackoutStartTime: TDateTime;
     function GetBlackoutEndTime: TDateTime;
     function GetValidFrom: TDateTime;
@@ -1304,16 +1345,29 @@ type
     function IsWithinValidityWindow(const aSchedule: TDateTime): Boolean;
     procedure GetPlanValidityBounds(const aBaseSystemLocal: TDateTime; out aLower, aUpper: TDateTime);
     function IsTimeInBlackout(const aEventLocalDateTime: TDateTime): Boolean;
-    function TryGetExclusionAdvance(const aEventNextMs: Int64; out aAdvanceSecond: Int64): Boolean;
+    function IsHolidayDueLocked(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
+    function NextEligibleDay(const aDay: Int64): Int64; inline;
+    function IsDateExcluded(const aDay: Int64): Boolean;
+    function TryGetExclusionAdvance(const aEventNextMs: Int64; const aCheckDate: Boolean;
+      out aAdvanceSecond: Int64): Boolean;
+    function FindFirstPlanOccurrence(const aFromLocalMs: Int64;
+      out aLocalMs: Int64): TCronInstantSearchResult; inline;
+    function NamedCandidateBound(const aFromLocalMs: Int64; out aLocalMs: Int64): TCronInstantSearchResult;
+    function FindFirstOccurrence(const aFromLocalMs, aBeforeLocalMs: Int64; const aCheckDate: Boolean;
+      out aLocalMs: Int64): TCronInstantSearchResult;
     function NamedFirstOccurrence(const aFromLocalMs: Int64; out aLocalMs: Int64): TCronInstantSearchResult;
+    function NamedFirstInRange(const aFromLocalMs, aBeforeLocalMs: Int64; out aLocalMs: Int64): TCronInstantSearchResult;
+    function NamedGapFirstOccurrence(const aRange: TCronLocalRange; out aLocalMs: Int64): TCronInstantSearchResult;
     function SearchNextZoneInstant(const aZone: ICronZoneRules; const aBaseUtcMs: Int64;
-      const aFall: TCronFallChoice; out aUtcMs: Int64; out aCalls, aBudgetCalls: Integer): TCronInstantSearchResult;
+      const aFall: TCronFallChoice; out aUtcMs, aProvenUtcMs: Int64; out aCalls: Integer): TCronInstantSearchResult;
     function FindNextZoneDue(const aZone, aHostZone: ICronZoneRules; const aBaseUtcMs: Int64;
       const aPlanLower, aPlanUpper: TDateTime; out aUtcMs: Int64): TFindNextScheduleResult;
     function SearchDueUtcLocked(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
       out aUtcMs: Int64; out aZone: ICronZoneRules): TFindNextScheduleResult;
+    function QueryDueUtcLocked(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
+      out aUtcMs: Int64; out aSteps: Integer): TFindNextScheduleResult;
     function FindNextDueUtc(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
-      out aUtcMs: Int64): TFindNextScheduleResult;
+      out aUtcMs: Int64; const aRetryBaseUtcMs: Int64 = Low(Int64)): TFindNextScheduleResult;
     function IsDueWithinValidityWindow(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
     function SystemLocalToUtcMsEarliest(const aSystemLocal: TDateTime): Int64;
     function TryParseTimeZone(const aValue: string; out aKind: TCronTimeZoneKind;
@@ -1325,9 +1379,11 @@ type
 
     function AsEventObject: TmaxCronEvent;
     procedure checkTimer(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules; var aDispatchError: TObject);
+    function IsDueHostZoneStaleLocked(const aHostZone: ICronZoneRules): Boolean;
     procedure RefreshHostZone(const aHostZone: ICronZoneRules);
     function RestoreCronDueLocked(const aNext, aLast: TDateTime; const aNeedsResolve: Boolean): Boolean;
     procedure ResetSchedule;
+    procedure ResetCronExclusionsLocked;
   public
     constructor Create;
     destructor Destroy; override;
@@ -1870,8 +1926,14 @@ type
     NextIndex, SkipThroughIndex: Int64;
   end;
 
+const
+  cMaxCronExclusionSearchAttempts = 4096;
+
 resourcestring
   rsInvalidIntervalEligibility = 'Invalid interval eligibility arguments.';
+  rsHolidayCalendarNotBound = 'Holiday calendar "%s" is not bound to event "%s".';
+  rsHolidayCalendarIdRequired = 'A holiday calendar must have a non-blank ID.';
+  rsHolidaySnapshotLimit = 'Holiday calendar "%s" returned more than %d days.';
 
 function CronIntervalWindow(const aZone: ICronZoneRules;
   const aValidFrom, aValidTo: TDateTime): TCronIntervalWindow;
@@ -2086,6 +2148,17 @@ end;
 
 { TScheduledEvent }
 
+constructor TCronHolidayReference.Create(const aCalendar: IMaxCronHolidayCalendar);
+begin
+  inherited Create;
+  fCalendar := aCalendar;
+end;
+
+function TCronHolidayReference.GetCalendar: IMaxCronHolidayCalendar;
+begin
+  Result := fCalendar;
+end;
+
 constructor TmaxCronEvent.Create;
 begin
   inherited;
@@ -2115,6 +2188,7 @@ begin
   fBlackoutEndTime := 0;
 
   fNextScheduleNeedsResolve := False;
+  fResolveFromUtcMs := Low(Int64);
   fRunning := 0;
   fPendingExecutions := TQueue<ICronExecution>.Create;
   fSettleEntries := TList<TCronSettleEntry>.Create;
@@ -2628,6 +2702,23 @@ begin
   MarkSchedulerHeapDirty;
 end;
 
+procedure TmaxCronEvent.ResetCronExclusionsLocked;
+var
+  lLimit: LongWord;
+begin
+  if fScheduleKind <> TCronScheduleKind.Cron then Exit;
+  if not FEnabled then
+  begin
+    if not fAutomaticallyDisabled or (fNextDueUtcMs <> Low(Int64)) or fPendingDestroy then Exit;
+    lLimit := GetExecutionLimitLocked;
+    if (lLimit <> 0) and (fNumOfDue >= lLimit) then Exit;
+    if (fScope = esShared) and ((fSharedState = nil) or not fSharedState.HasRunCoordinator) then Exit;
+    FEnabled := True;
+    fAutomaticallyDisabled := False;
+  end;
+  ResetSchedule;
+end;
+
 function TmaxCronEvent.RestoreCronDueLocked(const aNext, aLast: TDateTime; const aNeedsResolve: Boolean): Boolean;
 var
   lHost: ICronZoneRules;
@@ -2636,6 +2727,7 @@ var
   lFindResult: TFindNextScheduleResult;
 begin
   Result := False;
+  fResolveFromUtcMs := Low(Int64);
   fNextDueUtcMs := Low(Int64);
   fDueBaseUtcMs := Low(Int64);
   fDueHostZone := nil;
@@ -2651,11 +2743,12 @@ begin
   if not IsWithinValidityWindow(aNext) then Exit;
   lNextMs := CronDateTimeToMs(aNext);
   lMap := lHost.MapLocal(lNextMs);
-  if lMap.Kind = clkUnique then
+  // A rebound calendar can invalidate a previously eligible saved due.
+  // Keep the UTC mapping fast path for eligible dues and resolve markers.
+  if (lMap.Kind = clkUnique) and (aNeedsResolve or not IsHolidayDueLocked(lMap.FirstUtcMs, lHost)) then
   begin
     fNextDueUtcMs := lMap.FirstUtcMs;
     fDueBaseUtcMs := lMap.FirstUtcMs - cCronMsPerSecond;
-    if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then fDueHostZone := lHost;
   end else begin
     lBaseUtcMs := lMap.FirstUtcMs - cCronMsPerSecond;
     if (lMap.Kind = clkOverlap) and (fLastDueUtcMs <> Low(Int64)) then
@@ -2686,7 +2779,15 @@ begin
   if (fNextDueUtcMs = Low(Int64)) or not IsDueWithinValidityWindow(fNextDueUtcMs, lHost) then Exit;
   fNextSchedule := CronMsToDateTime(lHost.UtcToLocalMs(fNextDueUtcMs));
   fNextScheduleNeedsResolve := aNeedsResolve;
+  if (fTimeZoneKind = TCronTimeZoneKind.ctzLocal) or aNeedsResolve then fDueHostZone := lHost;
   Result := True;
+end;
+
+function TmaxCronEvent.IsDueHostZoneStaleLocked(const aHostZone: ICronZoneRules): Boolean;
+begin
+  // Validity is expressed in host wall time for named zones as well.
+  Result := ((fTimeZoneKind = TCronTimeZoneKind.ctzLocal) or fNextScheduleNeedsResolve) and
+    (fDueHostZone <> aHostZone);
 end;
 
 procedure TmaxCronEvent.RefreshHostZone(const aHostZone: ICronZoneRules);
@@ -2697,7 +2798,7 @@ begin
   fLock.Acquire;
   try
     if (fScheduleKind <> TCronScheduleKind.Cron) or not FEnabled or fPaused or
-      (fTimeZoneKind <> TCronTimeZoneKind.ctzLocal) or (fDueHostZone = aHostZone) or
+      not IsDueHostZoneStaleLocked(aHostZone) or
       (fNextDueUtcMs = Low(Int64)) then Exit;
     Inc(fScheduleGeneration);
     lResult := FindNextDueUtc(fDueBaseUtcMs, aHostZone, lDueUtcMs);
@@ -2717,8 +2818,8 @@ begin
   try
     if fCronHostZone = aHostZone then Exit;
     fCronHostZone := aHostZone;
-    // A host-zone change can move a LOCAL due ahead of the heap's old key.
-    // Refresh before collecting, including events not due on that old key.
+    // A host change can invalidate a LOCAL due or a search in progress.
+    // Refresh before collecting heap keys.
     for i := 0 to fItems.Count - 1 do
       if TryGetCronEvent(fItems[i], lEvent) then lEvent.RefreshHostZone(aHostZone);
     TInterlocked.Exchange(fHeapDirty, 1);
@@ -2971,8 +3072,8 @@ begin
   end;
 end;
 
-function TmaxCronEvent.SearchPreviewDueLocked(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
-  out aUtcMs: Int64): Boolean;
+function TmaxCronEvent.QueryDueUtcLocked(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
+  out aUtcMs: Int64; out aSteps: Integer): TFindNextScheduleResult;
 var
   lZone: ICronZoneRules;
   lLower, lUpper: TDateTime;
@@ -2984,8 +3085,10 @@ begin
   lAttempts := fNamedSearchAttempts;
   lFastAttempts := fNamedFastSearchAttempts;
   try
-    Result := SearchDueUtcLocked(aBaseUtcMs, aHostZone, aUtcMs, lZone) = fnsFound;
-    if Result then Result := aUtcMs > aBaseUtcMs;
+    fNamedSearchAttempts := 0;
+    fNamedFastSearchAttempts := 0;
+    Result := SearchDueUtcLocked(aBaseUtcMs, aHostZone, aUtcMs, lZone);
+    aSteps := fNamedSearchAttempts + fNamedFastSearchAttempts;
   finally
     fNamedPlanLower := lLower;
     fNamedPlanUpper := lUpper;
@@ -2993,6 +3096,14 @@ begin
     fNamedSearchAttempts := lAttempts;
     fNamedFastSearchAttempts := lFastAttempts;
   end;
+end;
+
+function TmaxCronEvent.SearchPreviewDueLocked(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
+  out aUtcMs: Int64): Boolean;
+var
+  lSteps: Integer;
+begin
+  Result := (QueryDueUtcLocked(aBaseUtcMs, aHostZone, aUtcMs, lSteps) = fnsFound) and (aUtcMs > aBaseUtcMs);
 end;
 
 function TmaxCronEvent.FirstCronPreviewDueLocked(const aHostZone: ICronZoneRules; const aNowUs: Int64;
@@ -3004,11 +3115,13 @@ begin
   if fPaused then
     Exit(SearchPreviewDueLocked(CronInstantFloorSecond(aNowUs) * cCronMsPerSecond, aHostZone, aDueUtcMs));
   if fNextDueUtcMs = Low(Int64) then Exit(False);
-  if (fTimeZoneKind = TCronTimeZoneKind.ctzLocal) and (fDueHostZone <> aHostZone) then
+  if IsDueHostZoneStaleLocked(aHostZone) then
     Exit(SearchPreviewDueLocked(fDueBaseUtcMs, aHostZone, aDueUtcMs));
   if fNextScheduleNeedsResolve then
   begin
     lResolveUs := Max(aNowUs, fNextDueUtcMs * cCronUsPerMs);
+    if fResolveFromUtcMs <> Low(Int64) then
+      lResolveUs := Max(lResolveUs, fResolveFromUtcMs * cCronUsPerMs);
     Exit(SearchPreviewDueLocked(CronInstantFloorSecond(lResolveUs) * cCronMsPerSecond, aHostZone, aDueUtcMs));
   end;
   aDueUtcMs := fNextDueUtcMs;
@@ -3233,6 +3346,7 @@ begin
       ResetSchedule;
     end else begin
       FEnabled := False;
+      fResolveFromUtcMs := Low(Int64);
       if fScheduleKind = TCronScheduleKind.Interval then
       begin
         fIntervalDueUs := 0;
@@ -3273,6 +3387,7 @@ begin
       fNextDueUtcMs := Low(Int64);
 
       fNextScheduleNeedsResolve := False;
+      fResolveFromUtcMs := Low(Int64);
 
     end else begin
       lValidator := TCronSchedulePlan.Create;
@@ -3584,6 +3699,7 @@ begin
   fPaused := False;
   fPausedRemainingUs := 0;
   fAutomaticallyDisabled := False;
+  fResolveFromUtcMs := Low(Int64);
   FEnabled := False;
   if fScheduleKind = TCronScheduleKind.Interval then
   begin
@@ -6302,6 +6418,7 @@ begin
         lState.Paused := lCronEvent.fPaused;
         lState.Scope := lCronEvent.fScope;
         lState.CrashPolicy := lCronEvent.fCrashPolicy;
+        lState.HolidayCalendarId := lCronEvent.fHolidayCalendarId;
         if lCronEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval then
         begin
           lState.NextSchedule := 0;
@@ -6378,6 +6495,8 @@ begin
   fLock.Acquire;
   try
     if fPendingDestroy then Exit(False);
+    if (aState.HolidayCalendarId <> '') and (aState.HolidayCalendarId <> fHolidayCalendarId) then
+      raise EMaxCronHolidayError.CreateFmt(rsHolidayCalendarNotBound, [aState.HolidayCalendarId, FName]);
 
     if aState.Enabled and (fScope = esShared) then
     begin
@@ -6412,6 +6531,7 @@ begin
         fNextDueUtcMs := Low(Int64);
         fNextSchedule := 0;
         fNextScheduleNeedsResolve := False;
+        fResolveFromUtcMs := Low(Int64);
       end;
       MarkSchedulerHeapDirty;
       Exit(True);
@@ -6640,15 +6760,23 @@ begin
 
     // Merge binders retain access to the registered event. Serialize the
     // guarded activation with Delete, which marks the event pending destroy.
-    fItemsLock.Acquire;
     try
-      if TryGetCronEvent(lEvent, lCronEvent) and lCronEvent.RestoreExecutionState(lState) then
-      begin
-        if lEvent.Scope = esShared then RequestSharedRecoveryCheck;
-        Inc(Result);
+      fItemsLock.Acquire;
+      try
+        if TryGetCronEvent(lEvent, lCronEvent) and lCronEvent.RestoreExecutionState(lState) then
+        begin
+          if lEvent.Scope = esShared then RequestSharedRecoveryCheck;
+          Inc(Result);
+        end;
+      finally
+        fItemsLock.Release;
       end;
-    finally
-      fItemsLock.Release;
+    except
+      on E: EMaxCronHolidayError do
+      begin
+        lEvent.Stop;
+        raise;
+      end;
     end;
   end;
 end;
@@ -7238,6 +7366,26 @@ begin
   end;
 end;
 
+function FindMaxCronNamedSearchForTests(const aEvent: IMaxCronEvent; const aBaseUtcMs: Int64;
+  out aUtcMs, aProvenUtcMs: Int64; out aSteps: Integer): Integer;
+var
+  lEvent: TmaxCronEvent;
+begin
+  if not TryGetCronEvent(aEvent, lEvent) then raise Exception.Create('Expected a maxCron event');
+  lEvent.fLock.Acquire;
+  try
+    Result := Ord(lEvent.QueryDueUtcLocked(aBaseUtcMs, CronSystemZoneRules, aUtcMs, aSteps));
+    aProvenUtcMs := aBaseUtcMs;
+    if Result = Ord(fnsSearchLimitReached) then
+    begin
+      aProvenUtcMs := aUtcMs;
+      aUtcMs := 0;
+    end;
+  finally
+    lEvent.fLock.Release;
+  end;
+end;
+
 procedure GetMaxCronNamedSearchForTests(const aEvent: IMaxCronEvent; out aCalls, aAttempts: Integer);
 var
   lEvent: TmaxCronEvent;
@@ -7609,7 +7757,10 @@ begin
     lDates.Sort;
     SetLength(aDateSerials, lDates.Count);
     for lIndex := 0 to lDates.Count - 1 do
+    begin
       aDateSerials[lIndex] := lDates[lIndex];
+      if lIndex > 0 then Assert(aDateSerials[lIndex - 1] < aDateSerials[lIndex]);
+    end;
   finally
     lDates.Free;
   end;
@@ -7773,8 +7924,7 @@ begin
   fLock.Acquire;
   try
     fWeekdaysOnly := Value;
-    if FEnabled and (fScheduleKind = TCronScheduleKind.Cron) then
-      ResetSchedule;
+    ResetCronExclusionsLocked;
   finally
     fLock.Release;
   end;
@@ -7792,11 +7942,92 @@ begin
     SetLength(fExcludedDateSerials, Length(lDates));
     for lIndex := 0 to Length(lDates) - 1 do
       fExcludedDateSerials[lIndex] := lDates[lIndex];
-    if FEnabled and (fScheduleKind = TCronScheduleKind.Cron) then
-      ResetSchedule;
+    ResetCronExclusionsLocked;
   finally
     fLock.Release;
   end;
+end;
+
+function TmaxCronEvent.GetHolidayCalendar: IMaxCronHolidayCalendar;
+var
+  lReference: ICronHolidayReference;
+begin
+  fLock.Acquire;
+  try
+    lReference := fHolidayReference;
+  finally
+    fLock.Release;
+  end;
+  if lReference <> nil then Result := lReference.GetCalendar
+  else Result := nil;
+end;
+
+function SnapshotHolidayDays(const aCalendar: IMaxCronHolidayCalendar;
+  const aId: string): TArray<Integer>;
+var
+  lFirst, lLast: TDateTime;
+  lHolidays: TArray<TMaxCronHoliday>;
+  lHoliday: TMaxCronHoliday;
+  lCount, i: Integer;
+begin
+  lFirst := EncodeDate(cMaxCronHolidayFirstYear, 1, 1);
+  lLast := EncodeDate(cMaxCronHolidayLastYear, 12, 31);
+  lHolidays := aCalendar.GetHolidays(lFirst, lLast);
+  if Length(lHolidays) > cMaxCronHolidayMaxDays then
+    raise EMaxCronHolidayError.CreateFmt(rsHolidaySnapshotLimit, [aId, cMaxCronHolidayMaxDays]);
+
+  Result := nil;
+  SetLength(Result, Length(lHolidays));
+  lCount := 0;
+  for lHoliday in lHolidays do
+    if (lHoliday.Date >= lFirst) and (lHoliday.Date < lLast + 1) then
+    begin
+      Result[lCount] := Trunc(lHoliday.Date);
+      Inc(lCount);
+    end;
+  SetLength(Result, lCount);
+  if lCount < 2 then Exit;
+  {$IFDEF FPC}TArrayHelper<Integer>.Sort(Result);{$ELSE}TArray.Sort<Integer>(Result);{$ENDIF}
+
+  lCount := 1;
+  for i := 1 to High(Result) do
+    if Result[i] <> Result[lCount - 1] then
+    begin
+      Result[lCount] := Result[i];
+      Inc(lCount);
+    end;
+  SetLength(Result, lCount);
+  {$IFOPT C+}
+  for i := 1 to High(Result) do Assert(Result[i - 1] < Result[i]);
+  {$ENDIF}
+end;
+
+procedure TmaxCronEvent.SetHolidayCalendar(const aValue: IMaxCronHolidayCalendar);
+var
+  lNewReference, lPrevious: ICronHolidayReference;
+  lId: string;
+  lDays: TArray<Integer>;
+begin
+  if aValue <> nil then
+  begin
+    lId := aValue.Id;
+    if Trim(lId) = '' then
+      raise EMaxCronHolidayError.Create(rsHolidayCalendarIdRequired);
+    lDays := SnapshotHolidayDays(aValue, lId);
+    lNewReference := TCronHolidayReference.Create(aValue);
+  end;
+  fLock.Acquire;
+  try
+    if fPendingDestroy then Exit;
+    lPrevious := fHolidayReference;
+    fHolidayReference := lNewReference;
+    fHolidayCalendarId := lId;
+    fHolidayDateSerials := lDays;
+    ResetCronExclusionsLocked;
+  finally
+    fLock.Release;
+  end;
+  lPrevious := nil;
 end;
 
 procedure TmaxCronEvent.SetBlackoutStartTime(const Value: TDateTime);
@@ -7806,8 +8037,7 @@ begin
   fLock.Acquire;
   try
     fBlackoutStartTime := Value;
-    if FEnabled and (fScheduleKind = TCronScheduleKind.Cron) then
-      ResetSchedule;
+    ResetCronExclusionsLocked;
   finally
     fLock.Release;
   end;
@@ -7820,8 +8050,7 @@ begin
   fLock.Acquire;
   try
     fBlackoutEndTime := Value;
-    if FEnabled and (fScheduleKind = TCronScheduleKind.Cron) then
-      ResetSchedule;
+    ResetCronExclusionsLocked;
   finally
     fLock.Release;
   end;
@@ -7881,79 +8110,135 @@ begin
 end;
 
 
-function TmaxCronEvent.TryGetExclusionAdvance(const aEventNextMs: Int64;
+function ContainsDaySerial(const aDays: TArray<Integer>; const aDay: Int64): Boolean; inline;
+var
+  lLow, lHigh, lMid: Integer;
+begin
+  lLow := 0;
+  lHigh := High(aDays);
+  while lLow <= lHigh do
+  begin
+    lMid := (lLow + lHigh) shr 1;
+    if aDays[lMid] < aDay then
+      lLow := lMid + 1
+    else if aDays[lMid] > aDay then
+      lHigh := lMid - 1
+    else
+      Exit(True);
+  end;
+  Result := False;
+end;
+
+function DaySerialRunLast(const aDays: TArray<Integer>; const aDay: Int64; out aLast: Int64): Boolean;
+var
+  lLow, lHigh, lMid: Integer;
+  lKey: Int64;
+begin
+  lLow := 0;
+  lHigh := High(aDays);
+  while lLow <= lHigh do
+  begin
+    lMid := (lLow + lHigh) shr 1;
+    if aDays[lMid] < aDay then
+      lLow := lMid + 1
+    else if aDays[lMid] > aDay then
+      lHigh := lMid - 1
+    else begin
+      // Strictly increasing days make day[i] - i monotone. Equality
+      // extends exactly through the last day of the consecutive run.
+      lKey := aDay - lMid;
+      lLow := lMid;
+      lHigh := High(aDays);
+      while lLow < lHigh do
+      begin
+        lMid := (lLow + lHigh + 1) shr 1;
+        if Int64(aDays[lMid]) - lMid = lKey then
+          lLow := lMid
+        else
+          lHigh := lMid - 1;
+      end;
+      aLast := aDays[lLow];
+      Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+function TmaxCronEvent.IsHolidayDueLocked(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
+var
+  lZone: ICronZoneRules;
+begin
+  if Length(fHolidayDateSerials) = 0 then Exit(False);
+  lZone := fEventZone;
+  if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then lZone := aHostZone;
+  Result := ContainsDaySerial(fHolidayDateSerials,
+    CronFloorDiv(lZone.UtcToLocalMs(aUtcMs), cCronMsPerDay));
+end;
+
+function SkipWeekend(const aDay: Int64): Int64; inline;
+var
+  lDow: Integer;
+begin
+  // ISO Monday = 1. Normalize the remainder for dates before the epoch.
+  lDow := (aDay + 5) mod 7;
+  if lDow < 0 then Inc(lDow, 7);
+  Result := aDay;
+  if lDow >= 5 then Inc(Result, 7 - lDow);
+end;
+
+function TmaxCronEvent.NextEligibleDay(const aDay: Int64): Int64;
+var
+  lPrevious, lLast: Int64;
+begin
+  if (Length(fExcludedDateSerials) = 0) and (Length(fHolidayDateSerials) = 0) then
+  begin
+    if fWeekdaysOnly then Exit(SkipWeekend(aDay));
+    Exit(aDay);
+  end;
+
+  Result := aDay;
+  repeat
+    lPrevious := Result;
+    if DaySerialRunLast(fExcludedDateSerials, Result, lLast) then Result := lLast + 1;
+    if DaySerialRunLast(fHolidayDateSerials, Result, lLast) then Result := lLast + 1;
+    if fWeekdaysOnly then Result := SkipWeekend(Result);
+  until Result = lPrevious;
+end;
+
+function TmaxCronEvent.IsDateExcluded(const aDay: Int64): Boolean;
+begin
+  Result := NextEligibleDay(aDay) <> aDay;
+end;
+
+function TmaxCronEvent.TryGetExclusionAdvance(const aEventNextMs: Int64; const aCheckDate: Boolean;
   out aAdvanceSecond: Int64): Boolean;
 var
-  lDateSerial: Integer;
-  lLow: Integer;
-  lHigh: Integer;
-  lMid: Integer;
-  lDow: Integer;
-  lWeekendExcluded: Boolean;
-  lDateExcluded: Boolean;
-  lBlackoutExcluded: Boolean;
-  lDay, lNextSecond: Int64;
+  lDay, lNextDay, lNextSecond: Int64;
   lTimeMs, lStartMs, lEndMs, lBlackoutEndMs: Int64;
 begin
   lDay := CronFloorDiv(aEventNextMs, cCronMsPerDay);
-  lWeekendExcluded := False;
-  if fWeekdaysOnly then
+  if aCheckDate then
   begin
-    lDow := ((lDay + 5) mod 7) + 1; // ISO Monday=1, epoch Saturday=6.
-    lWeekendExcluded := (lDow = 6) or (lDow = 7);
-  end;
-
-  lDateExcluded := False;
-  if not lWeekendExcluded then
-  begin
-    lDateSerial := lDay;
-    lLow := 0;
-    lHigh := Length(fExcludedDateSerials) - 1;
-    while lLow <= lHigh do
+    lNextDay := NextEligibleDay(lDay);
+    if lNextDay <> lDay then
     begin
-      lMid := (lLow + lHigh) shr 1;
-      if fExcludedDateSerials[lMid] < lDateSerial then
-        lLow := lMid + 1
-      else if fExcludedDateSerials[lMid] > lDateSerial then
-        lHigh := lMid - 1
-      else
-      begin
-        lDateExcluded := True;
-        Break;
-      end;
+      aAdvanceSecond := lNextDay * cCronSecondsPerDay - 1;
+      Exit(True);
     end;
   end;
+  if not IsTimeInBlackout(CronMsToDateTime(aEventNextMs)) then Exit(False);
 
-  lBlackoutExcluded := False;
-  if (not lWeekendExcluded) and (not lDateExcluded) then
-    lBlackoutExcluded := IsTimeInBlackout(CronMsToDateTime(aEventNextMs));
-
-  if lWeekendExcluded or lDateExcluded or lBlackoutExcluded then
-  begin
-    lNextSecond := CronFloorDiv(aEventNextMs, cCronMsPerSecond);
-    aAdvanceSecond := lNextSecond;
-
-    if lWeekendExcluded or lDateExcluded then
-      aAdvanceSecond := (lDay + 1) * cCronSecondsPerDay - 1
-    else if lBlackoutExcluded then
-    begin
-      lStartMs := CronDateTimeToMs(fBlackoutStartTime);
-      lEndMs := CronDateTimeToMs(fBlackoutEndTime);
-      lTimeMs := aEventNextMs mod cCronMsPerDay;
-      lBlackoutEndMs := lDay * cCronMsPerDay + lEndMs;
-      if (lStartMs > lEndMs) and (lTimeMs >= lStartMs) then
-        Inc(lBlackoutEndMs, cCronMsPerDay);
-      // Search is strict-after: start at the second before the first allowed
-      // occurrence, including a fractional-ms end such as 06:00:00.500.
-      aAdvanceSecond := CronCeilDiv(lBlackoutEndMs, cCronMsPerSecond) - 1;
-    end;
-
-    if aAdvanceSecond < lNextSecond then
-      aAdvanceSecond := lNextSecond;
-
-    Exit(True);
-  end;
-  Result := False;
+  lStartMs := CronDateTimeToMs(fBlackoutStartTime);
+  lEndMs := CronDateTimeToMs(fBlackoutEndTime);
+  lTimeMs := aEventNextMs mod cCronMsPerDay;
+  lBlackoutEndMs := lDay * cCronMsPerDay + lEndMs;
+  if (lStartMs > lEndMs) and (lTimeMs >= lStartMs) then
+    Inc(lBlackoutEndMs, cCronMsPerDay);
+  // Search is strict-after: start at the second before the first allowed
+  // occurrence, including a fractional-ms end such as 06:00:00.500.
+  lNextSecond := CronFloorDiv(aEventNextMs, cCronMsPerSecond);
+  aAdvanceSecond := Max(lNextSecond, CronCeilDiv(lBlackoutEndMs, cCronMsPerSecond) - 1);
+  Result := True;
 end;
 
 function TmaxCronEvent.SystemLocalToUtcMsEarliest(const aSystemLocal: TDateTime): Int64;
@@ -7974,53 +8259,127 @@ begin
 end;
 
 
-function TmaxCronEvent.NamedFirstOccurrence(const aFromLocalMs: Int64;
+function TmaxCronEvent.FindFirstPlanOccurrence(const aFromLocalMs: Int64;
   out aLocalMs: Int64): TCronInstantSearchResult;
-const
-  cMaxAttempts = 4096;
 var
-  lCursor, lAdvance: Int64;
   lNext: TDateTime;
 begin
-  lCursor := aFromLocalMs - cCronMsPerSecond;
-  while True do
+  if fNamedSearchAttempts >= cMaxCronExclusionSearchAttempts then
   begin
-    Inc(fNamedSearchAttempts);
-    if fNamedSearchAttempts > cMaxAttempts then Exit(cisLimit);
-    if not fScheduler.FindNextScheduleDate(CronMsToDateTime(lCursor), lNext, fNamedPlanLower, fNamedPlanUpper) then
-      Exit(cisNotFound);
-    aLocalMs := CronDateTimeToMs(lNext);
-    if not TryGetExclusionAdvance(aLocalMs, lAdvance) then Exit(cisFound);
-    lCursor := lAdvance * cCronMsPerSecond;
+    aLocalMs := aFromLocalMs;
+    Exit(cisLimit);
   end;
+  Inc(fNamedSearchAttempts);
+  if not fScheduler.FindNextScheduleDate(CronMsToDateTime(aFromLocalMs - cCronMsPerSecond), lNext,
+    fNamedPlanLower, fNamedPlanUpper) then
+    Exit(cisNotFound);
+  aLocalMs := CronDateTimeToMs(lNext);
+  Result := cisFound;
+end;
+
+function TmaxCronEvent.NamedCandidateBound(const aFromLocalMs: Int64;
+  out aLocalMs: Int64): TCronInstantSearchResult;
+var
+  lDay, lNextDay: Int64;
+begin
+  Result := FindFirstPlanOccurrence(aFromLocalMs, aLocalMs);
+  if Result <> cisFound then Exit;
+  lDay := CronFloorDiv(aLocalMs, cCronMsPerDay);
+  lNextDay := NextEligibleDay(lDay);
+  if lNextDay <> lDay then aLocalMs := lNextDay * cCronMsPerDay;
+end;
+
+function TmaxCronEvent.FindFirstOccurrence(const aFromLocalMs, aBeforeLocalMs: Int64;
+  const aCheckDate: Boolean; out aLocalMs: Int64): TCronInstantSearchResult;
+var
+  lCursor, lAdvance: Int64;
+begin
+  lCursor := aFromLocalMs;
+  while lCursor < aBeforeLocalMs do
+  begin
+    Result := FindFirstPlanOccurrence(lCursor, aLocalMs);
+    if Result <> cisFound then Exit;
+    if aLocalMs >= aBeforeLocalMs then Exit(cisNotFound);
+    if not TryGetExclusionAdvance(aLocalMs, aCheckDate, lAdvance) then Exit(cisFound);
+    lCursor := (lAdvance + 1) * cCronMsPerSecond;
+  end;
+  Result := cisNotFound;
+end;
+
+function TmaxCronEvent.NamedFirstOccurrence(const aFromLocalMs: Int64;
+  out aLocalMs: Int64): TCronInstantSearchResult;
+begin
+  Result := FindFirstOccurrence(aFromLocalMs, High(Int64), True, aLocalMs);
+end;
+
+function TmaxCronEvent.NamedFirstInRange(const aFromLocalMs, aBeforeLocalMs: Int64;
+  out aLocalMs: Int64): TCronInstantSearchResult;
+begin
+  Result := FindFirstOccurrence(aFromLocalMs, aBeforeLocalMs, True, aLocalMs);
+end;
+
+function TmaxCronEvent.NamedGapFirstOccurrence(const aRange: TCronLocalRange;
+  out aLocalMs: Int64): TCronInstantSearchResult;
+var
+  lResolvedDay: Int64;
+begin
+  aLocalMs := aRange.StartLocalMs;
+  lResolvedDay := CronFloorDiv(aRange.InstantUtcMs + aRange.OffsetMs, cCronMsPerDay);
+  if not IsDateExcluded(lResolvedDay) then
+  begin
+    Result := FindFirstOccurrence(aRange.StartLocalMs, aRange.EndLocalMs, False, aLocalMs);
+    if Result = cisLimit then aLocalMs := aRange.StartLocalMs;
+    Exit;
+  end;
+
+  // Charge one attempt for this callback even when the entire gap is excluded.
+  if fNamedSearchAttempts >= cMaxCronExclusionSearchAttempts then Exit(cisLimit);
+  Inc(fNamedSearchAttempts);
+  Result := cisNotFound;
 end;
 
 function TmaxCronEvent.SearchNextZoneInstant(const aZone: ICronZoneRules; const aBaseUtcMs: Int64;
-  const aFall: TCronFallChoice; out aUtcMs: Int64; out aCalls, aBudgetCalls: Integer): TCronInstantSearchResult;
+  const aFall: TCronFallChoice; out aUtcMs, aProvenUtcMs: Int64; out aCalls: Integer): TCronInstantSearchResult;
 var
   lPeriod: TCronZonePeriod;
-  lStartUtcMs, lOccurrenceMs, lCandidateMs: Int64;
+  lStartUtcMs, lOccurrenceMs, lCandidateMs, lBeforeLocalMs: Int64;
   lWalkCalls, lSavedAttempts: Integer;
   lFastResult: TCronInstantSearchResult;
+  lRunInGap: Boolean;
+  lResolvedDates: TCronResolvedDateSearch;
+  lResolvedDatesPtr: PCronResolvedDateSearch;
 begin
   aCalls := 0;
-  aBudgetCalls := 0;
+  aProvenUtcMs := aBaseUtcMs;
+  lRunInGap := fDstSpringPolicy = TmaxCronDstSpringPolicy.dspRunAtNextValidTime;
+  lResolvedDatesPtr := nil;
+  if fWeekdaysOnly or (Length(fExcludedDateSerials) <> 0) or (Length(fHolidayDateSerials) <> 0) or
+    (fBlackoutStartTime <> fBlackoutEndTime) then
+  begin
+    lResolvedDates.FirstInRange := NamedFirstInRange;
+    lResolvedDates.FirstInGap := NamedGapFirstOccurrence;
+    lResolvedDates.FirstPlanMatch := NamedCandidateBound;
+    lResolvedDatesPtr := @lResolvedDates;
+  end;
   {$IFDEF MAXCRON_TESTS}
   if gMaxCronNamedFastPathForTests then
   {$ENDIF}
   begin
     lStartUtcMs := aBaseUtcMs + cCronMsPerSecond;
     lPeriod := aZone.GetPeriod(lStartUtcMs);
-    if lPeriod.StartUtcMs + 2 * cCronZoneMaxAbsOffsetMs <= lStartUtcMs then
+    if (fNamedFastSearchAttempts < cMaxCronExclusionSearchAttempts) and
+      (lPeriod.StartUtcMs + 2 * cCronZoneMaxAbsOffsetMs <= lStartUtcMs) then
     begin
       Inc(aCalls);
       // The speculative query owns a separate bounded budget. A failed
       // shortcut must not consume any of the unchanged walk's attempts.
       lSavedAttempts := fNamedSearchAttempts;
-      fNamedSearchAttempts := 0;
+      fNamedSearchAttempts := fNamedFastSearchAttempts;
       try
-        lFastResult := NamedFirstOccurrence(lStartUtcMs + lPeriod.OffsetMs, lOccurrenceMs);
-        Inc(fNamedFastSearchAttempts, fNamedSearchAttempts);
+        lBeforeLocalMs := High(Int64);
+        if lResolvedDatesPtr <> nil then lBeforeLocalMs := lPeriod.EndUtcMs + lPeriod.OffsetMs;
+        lFastResult := FindFirstOccurrence(lStartUtcMs + lPeriod.OffsetMs, lBeforeLocalMs, True, lOccurrenceMs);
+        fNamedFastSearchAttempts := fNamedSearchAttempts;
       finally
         fNamedSearchAttempts := lSavedAttempts;
       end;
@@ -8039,11 +8398,9 @@ begin
       end;
     end;
   end;
-  Result := CronZoneFindNextInstant(aZone, aBaseUtcMs,
-    fDstSpringPolicy = TmaxCronDstSpringPolicy.dspRunAtNextValidTime, aFall, NamedFirstOccurrence,
-    aUtcMs, lWalkCalls);
+  Result := CronZoneFindNextInstant(aZone, aBaseUtcMs, lRunInGap, aFall, NamedFirstOccurrence,
+    aUtcMs, aProvenUtcMs, lWalkCalls, lResolvedDatesPtr);
   Inc(aCalls, lWalkCalls);
-  aBudgetCalls := lWalkCalls;
 end;
 
 function TmaxCronEvent.FindNextZoneDue(const aZone, aHostZone: ICronZoneRules; const aBaseUtcMs: Int64;
@@ -8054,8 +8411,10 @@ const
   cMaxValidityCandidates = 8 * cCronZoneMaxAbsOffsetMs div cCronMsPerSecond + 8;
 var
   lFall: TCronFallChoice;
-  lAfterUtcMs, lLastUtcMs: Int64;
-  lCalls, lBudgetCalls, lValidityCandidates: Integer;
+  lAfterUtcMs, lLastUtcMs, lProvenUtcMs, lRetryAtUtcMs: Int64;
+  lFromWallMs, lToWallMs, lCandidateWallMs: Int64;
+  lHostPeriod: TCronZonePeriod;
+  lCalls, lValidityCandidates: Integer;
 begin
   fNamedPlanLower := aPlanLower;
   fNamedPlanUpper := aPlanUpper;
@@ -8065,12 +8424,19 @@ begin
   fNamedSearchCalls := 0;
   lValidityCandidates := 0;
   lAfterUtcMs := aBaseUtcMs;
+  lFromWallMs := Low(Int64);
+  if FValidFrom > 0 then lFromWallMs := CronDateTimeToMs(FValidFrom);
   if aPlanLower > 0 then
     // Any fire reaching From must be at least From - max-system-offset UTC.
-    lAfterUtcMs := Max(lAfterUtcMs, CronCeilDiv(CronDateTimeToMs(FValidFrom) -
-      cCronZoneMaxAbsOffsetMs, cCronMsPerSecond) * cCronMsPerSecond - cCronMsPerSecond);
+    lAfterUtcMs := Max(lAfterUtcMs, CronFloorDiv(lFromWallMs -
+      cCronZoneMaxAbsOffsetMs - 1, cCronMsPerSecond) * cCronMsPerSecond);
+  lToWallMs := High(Int64);
   lLastUtcMs := High(Int64);
-  if FValidTo > 0 then lLastUtcMs := CronDateTimeToMs(FValidTo) + cCronZoneMaxAbsOffsetMs;
+  if FValidTo > 0 then
+  begin
+    lToWallMs := CronDateTimeToMs(FValidTo);
+    lLastUtcMs := lToWallMs + cCronZoneMaxAbsOffsetMs;
+  end;
   lFall := cfcFirst;
   case fDstFallPolicy of
     TmaxCronDstFallPolicy.dfpRunOncePreferSecondInstance: lFall := cfcSecond;
@@ -8078,23 +8444,28 @@ begin
   end;
   while True do
   begin
-    case SearchNextZoneInstant(aZone, lAfterUtcMs, lFall, aUtcMs, lCalls, lBudgetCalls) of
+    case SearchNextZoneInstant(aZone, lAfterUtcMs, lFall, aUtcMs, lProvenUtcMs, lCalls) of
       cisFound:
         begin
           fNamedSearchCalls := lCalls;
           // UTC is strictly increasing. Beyond To + max-system-offset,
           // every possible projected system value is above the original To.
           if aUtcMs > lLastUtcMs then Exit(TFindNextScheduleResult.fnsNotFound);
-          if IsDueWithinValidityWindow(aUtcMs, aHostZone) then
+          if (FValidFrom <= 0) and (FValidTo <= 0) then Exit(TFindNextScheduleResult.fnsFound);
+          lHostPeriod := aHostZone.GetPeriod(aUtcMs);
+          lCandidateWallMs := aUtcMs + lHostPeriod.OffsetMs;
+          if (lCandidateWallMs >= lFromWallMs) and (lCandidateWallMs <= lToWallMs) then
             Exit(TFindNextScheduleResult.fnsFound);
           Inc(lValidityCandidates);
           if lValidityCandidates > cMaxValidityCandidates then
             Exit(TFindNextScheduleResult.fnsSearchLimitReached);
-          // Each callback charges one initial lookup plus exclusion advances.
-          // Successfully generated but out-of-window instants have their own
-          // finite budget; exclusion advances retain the original 4096 limit.
-          Dec(fNamedSearchAttempts, lBudgetCalls);
-          lAfterUtcMs := aUtcMs;
+          // Local time increases within this host period. Stop the jump
+          // at its end, where an offset change can make the window valid again.
+          lRetryAtUtcMs := lHostPeriod.EndUtcMs;
+          if lCandidateWallMs < lFromWallMs then
+            lRetryAtUtcMs := Min(lRetryAtUtcMs, lFromWallMs - lHostPeriod.OffsetMs);
+          if lRetryAtUtcMs > lLastUtcMs then Exit(TFindNextScheduleResult.fnsNotFound);
+          lAfterUtcMs := Max(aUtcMs, CronFloorDiv(lRetryAtUtcMs - 1, cCronMsPerSecond) * cCronMsPerSecond);
         end;
       cisNotFound:
         begin
@@ -8103,6 +8474,8 @@ begin
         end;
     else
       fNamedSearchCalls := lCalls;
+      aUtcMs := lProvenUtcMs;
+      if aUtcMs >= lLastUtcMs then Exit(TFindNextScheduleResult.fnsNotFound);
       Exit(TFindNextScheduleResult.fnsSearchLimitReached);
     end;
   end;
@@ -8137,22 +8510,32 @@ begin
 end;
 
 function TmaxCronEvent.FindNextDueUtc(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
-  out aUtcMs: Int64): TFindNextScheduleResult;
+  out aUtcMs: Int64; const aRetryBaseUtcMs: Int64): TFindNextScheduleResult;
 var
   lZone: ICronZoneRules;
 begin
   fNextDueUtcMs := Low(Int64);
+  fResolveFromUtcMs := Low(Int64);
   Result := SearchDueUtcLocked(aBaseUtcMs, aHostZone, aUtcMs, lZone);
   if (fTimeZoneKind = TCronTimeZoneKind.ctzLocal) and (lZone <> nil) then
     fEventZone := lZone;
-  if Result = TFindNextScheduleResult.fnsSearchLimitReached then aUtcMs := aBaseUtcMs + cCronMsPerSecond;
+  fDueBaseUtcMs := aBaseUtcMs;
+  if aRetryBaseUtcMs <> Low(Int64) then fDueBaseUtcMs := aRetryBaseUtcMs;
+  if Result = TFindNextScheduleResult.fnsSearchLimitReached then
+  begin
+    fResolveFromUtcMs := Max(aBaseUtcMs, aUtcMs);
+    aUtcMs := fDueBaseUtcMs + cCronMsPerSecond;
+  end;
   if Result <> TFindNextScheduleResult.fnsNotFound then
   begin
     fNextDueUtcMs := aUtcMs;
-    fDueBaseUtcMs := aBaseUtcMs;
-    if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then fDueHostZone := aHostZone;
+    if (fTimeZoneKind = TCronTimeZoneKind.ctzLocal) or (Result = fnsSearchLimitReached) then
+      fDueHostZone := aHostZone
+    else
+      fDueHostZone := nil;
     fNextSchedule := CronMsToDateTime(aHostZone.UtcToLocalMs(aUtcMs));
-  end;
+  end else if fNextScheduleNeedsResolve then
+    fNextSchedule := 0;
 end;
 
 procedure TmaxCronEvent.SetDialect(const Value: TmaxCronDialect);
@@ -8764,6 +9147,7 @@ var
   lExecution: ICronExecution;
   lScheduleProc: TmaxCronNotifyProc;
   lUserData: IInterface;
+  lHoliday: ICronHolidayReference;
 begin
   fLock.Acquire;
   try
@@ -8773,6 +9157,10 @@ begin
     FOnScheduleProc := nil;
     lUserData := FUserDataInterface;
     FUserDataInterface := nil;
+    lHoliday := fHolidayReference;
+    fHolidayReference := nil;
+    fHolidayCalendarId := '';
+    fHolidayDateSerials := nil;
   finally
     fLock.Release;
   end;
@@ -8785,6 +9173,7 @@ begin
   // assignment can leave the destination unchanged if _Release raises.
   Finalize(lScheduleProc);
   Finalize(lUserData);
+  Finalize(lHoliday);
 end;
 
 function TmaxCronEvent.CanFreeNow: Boolean;
@@ -9823,14 +10212,15 @@ begin
   fLock.Acquire;
   try
     if (fScheduleKind <> TCronScheduleKind.Cron) or not FEnabled or fPaused then Exit;
-    if (fTimeZoneKind = TCronTimeZoneKind.ctzLocal) and (fDueHostZone <> aHostZone) then
+    if ((fTimeZoneKind = TCronTimeZoneKind.ctzLocal) or fNextScheduleNeedsResolve) and
+      (fDueHostZone <> aHostZone) then
       RefreshHostZone(aHostZone);
     if not FEnabled then Exit;
     if fNextScheduleNeedsResolve then
     begin
       if aNowUs < fNextDueUtcMs * cCronUsPerMs then Exit;
       MarkSettledThroughLocked(lNowBaseUtcMs * cCronUsPerMs);
-      lFindResult := FindNextDueUtc(lNowBaseUtcMs, aHostZone, lNextUtcMs);
+      lFindResult := FindNextDueUtc(Max(lNowBaseUtcMs, fResolveFromUtcMs), aHostZone, lNextUtcMs, lNowBaseUtcMs);
       case lFindResult of
         TFindNextScheduleResult.fnsFound:
           fNextScheduleNeedsResolve := False;
@@ -9881,7 +10271,7 @@ begin
       begin
         if aNowUs < fNextDueUtcMs * cCronUsPerMs then Exit;
         MarkSettledThroughLocked(lNowBaseUtcMs * cCronUsPerMs);
-        lFindResult := FindNextDueUtc(lNowBaseUtcMs, aHostZone, lNextUtcMs);
+        lFindResult := FindNextDueUtc(Max(lNowBaseUtcMs, fResolveFromUtcMs), aHostZone, lNextUtcMs, lNowBaseUtcMs);
         case lFindResult of
           TFindNextScheduleResult.fnsFound:
             fNextScheduleNeedsResolve := False;
