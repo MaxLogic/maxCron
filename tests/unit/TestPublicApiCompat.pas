@@ -18,6 +18,7 @@ type
     [Test] procedure ExecutionLimitBoundary;
     [Test] procedure RestartCheckpointField;
     [Test] procedure RunContextApi;
+    [Test] procedure CoordinationApi;
     [Test] procedure QueryApiAlias;
   end;
 
@@ -34,6 +35,35 @@ begin
   Assert.IsFalse(lState.Paused);
   lState.PausedRemainingMs := Int64(High(Cardinal)) + 1;
   Assert.AreEqual<Int64>(Int64(High(Cardinal)) + 1, lState.PausedRemainingMs);
+end;
+
+procedure TTestPublicApiCompat.CoordinationApi;
+const
+  cScopes: array[TmaxCronEventScope] of TmaxCronEventScope = (esInstance, esShared);
+  cPolicies: array[TmaxCronCrashPolicy] of TmaxCronCrashPolicy = (cpRerun, cpSkip);
+  cFailures: array[TmaxCronCoordinationFailure] of TmaxCronCoordinationFailure =
+    (cfClaimFailed, cfStateCorrupt, cfCompletionNotRecorded);
+var
+  lState: TMaxCronPersistedEvent;
+  lScope: TmaxCronEventScope;
+  lPolicy: TmaxCronCrashPolicy;
+  lFailure: TmaxCronCoordinationFailure;
+begin
+  lState := Default(TMaxCronPersistedEvent);
+  Assert.IsTrue(lState.Scope = esInstance);
+  Assert.IsTrue(lState.CrashPolicy = cpRerun);
+  for lScope := Low(TmaxCronEventScope) to High(TmaxCronEventScope) do
+  begin
+    Assert.AreEqual(Ord(lScope), Ord(cScopes[lScope]));
+  end;
+  for lPolicy := Low(TmaxCronCrashPolicy) to High(TmaxCronCrashPolicy) do
+  begin
+    Assert.AreEqual(Ord(lPolicy), Ord(cPolicies[lPolicy]));
+  end;
+  for lFailure := Low(TmaxCronCoordinationFailure) to High(TmaxCronCoordinationFailure) do
+  begin
+    Assert.AreEqual(Ord(lFailure), Ord(cFailures[lFailure]));
+  end;
 end;
 
 procedure TTestPublicApiCompat.RunContextApi;
@@ -118,6 +148,10 @@ type
     function GetUpcomingRuns(const aCount: Integer): maxCron.TMaxCronPreviewRuns; virtual; abstract;
     function GetRunsBetween(const aStartUtc, aEndUtc: TDateTime;
       const aLimit: Integer = cCronQueryDefaultLimit): maxCron.TMaxCronPreviewRuns; virtual; abstract;
+    function GetScope: TmaxCronEventScope; virtual; abstract;
+    procedure SetScope(const aValue: TmaxCronEventScope); virtual; abstract;
+    function GetCrashPolicy: TmaxCronCrashPolicy; virtual; abstract;
+    procedure SetCrashPolicy(const aValue: TmaxCronCrashPolicy); virtual; abstract;
   end;
 
 

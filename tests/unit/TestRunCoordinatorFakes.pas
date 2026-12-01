@@ -4,6 +4,7 @@ unit TestRunCoordinatorFakes;
 interface
 
 uses
+  {$IFDEF FPC}Classes,{$ELSE}System.Classes,{$ENDIF}
   maxCron.Coordination;
 
 type
@@ -18,6 +19,21 @@ type
     function TryLockCalls: Integer;
   end;
 
+  TRunStateWriteHook = reference to procedure(const aState: TmaxCronRunState);
+
+  TBeforeClaimCoordinator = class(TInterfacedObject, IMaxCronRunCoordinator)
+  private
+    fCoordinator: IMaxCronRunCoordinator;
+    fBeforeClaim: TThreadProcedure;
+    fCallsUntilAction: Integer;
+    fOnWrite, fAfterWrite: TRunStateWriteHook;
+  public
+    constructor Create(const aCoordinator: IMaxCronRunCoordinator; const aBeforeClaim: TThreadProcedure;
+      const aAtCall: Integer = 1; const aOnWrite: TRunStateWriteHook = nil;
+      const aAfterWrite: TRunStateWriteHook = nil);
+    function TryLock(const aKey: string): IMaxCronRunLock;
+  end;
+
 function NewTestRunCoordinator: ITestRunCoordinator;
 
 implementation
@@ -30,6 +46,16 @@ uses
   {$ENDIF}
 
 type
+  TObservedRunLock = class(TInterfacedObject, IMaxCronRunLock)
+  private
+    fLock: IMaxCronRunLock;
+    fOnWrite, fAfterWrite: TRunStateWriteHook;
+  public
+    constructor Create(const aLock: IMaxCronRunLock; const aOnWrite, aAfterWrite: TRunStateWriteHook);
+    function ReadState(out aState: TmaxCronRunState): TmaxCronRunStateRead;
+    procedure WriteState(const aState: TmaxCronRunState);
+  end;
+
   TTestRunEntry = record
     State: TmaxCronRunState;
     Status: TmaxCronRunStateRead;
@@ -85,6 +111,56 @@ const
 function NewTestRunCoordinator: ITestRunCoordinator;
 begin
   Result := TTestRunCoordinator.Create;
+end;
+
+constructor TObservedRunLock.Create(const aLock: IMaxCronRunLock; const aOnWrite, aAfterWrite: TRunStateWriteHook);
+begin
+  inherited Create;
+  fLock := aLock;
+  fOnWrite := aOnWrite;
+  fAfterWrite := aAfterWrite;
+end;
+
+function TObservedRunLock.ReadState(out aState: TmaxCronRunState): TmaxCronRunStateRead;
+begin
+  Result := fLock.ReadState(aState);
+end;
+
+procedure TObservedRunLock.WriteState(const aState: TmaxCronRunState);
+begin
+  if Assigned(fOnWrite) then fOnWrite(aState);
+  fLock.WriteState(aState);
+  if Assigned(fAfterWrite) then fAfterWrite(aState);
+end;
+
+constructor TBeforeClaimCoordinator.Create(const aCoordinator: IMaxCronRunCoordinator;
+  const aBeforeClaim: TThreadProcedure; const aAtCall: Integer; const aOnWrite, aAfterWrite: TRunStateWriteHook);
+begin
+  inherited Create;
+  fCoordinator := aCoordinator;
+  fBeforeClaim := aBeforeClaim;
+  fCallsUntilAction := aAtCall;
+  fOnWrite := aOnWrite;
+  fAfterWrite := aAfterWrite;
+end;
+
+function TBeforeClaimCoordinator.TryLock(const aKey: string): IMaxCronRunLock;
+var
+  lLock: IMaxCronRunLock;
+  lHook: TThreadProcedure;
+begin
+  if fCallsUntilAction > 0 then Dec(fCallsUntilAction);
+  if fCallsUntilAction = 0 then
+  begin
+    lHook := fBeforeClaim;
+    fBeforeClaim := nil;
+    if Assigned(lHook) then lHook();
+  end;
+  lLock := fCoordinator.TryLock(aKey);
+  if (lLock <> nil) and (Assigned(fOnWrite) or Assigned(fAfterWrite)) then
+    Result := TObservedRunLock.Create(lLock, fOnWrite, fAfterWrite)
+  else
+    Result := lLock;
 end;
 
 constructor TTestRunCoordinator.Create;

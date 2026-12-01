@@ -4,6 +4,7 @@ program maxCronFpcCompileCheck;
 uses
   {$IFDEF UNIX}cthreads, cwstring,{$ENDIF}
   maxCron in '..\..\maxCron.pas',
+  maxCron.Coordination in '..\..\maxCron.Coordination.pas',
   maxCron.Holidays in '..\..\maxCron.Holidays.pas',
   maxCron.Internal.DeadlineQueue in '..\..\maxCron.Internal.DeadlineQueue.pas',
   maxCron.Internal.Platform in '..\..\maxCron.Internal.Platform.pas',

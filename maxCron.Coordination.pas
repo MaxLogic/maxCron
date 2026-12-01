@@ -73,12 +73,27 @@ type
     property IsRecovery: Boolean read GetIsRecovery;
   end;
 
+  /// Internal gate for resolving an unfinished run while the key lock is held.
+  ICronRecoveryGate = interface
+    ['{BA641C9E-3FCD-4337-8A13-2B1999F32A3C}']
+    /// False leaves the state untouched and returns Busy.
+    function TryEnter(const aStartedUtcUs: Int64; out aCrashPolicy: TmaxCronCrashPolicy): Boolean;
+    /// Called once after admission, including on a failed write.
+    /// False means an invalidation began before the rerun could start.
+    function Leave: Boolean;
+  end;
+
 /// aScheduledUtcUs > 0: claim that occurrence. 0: recovery only (orphans).
 /// Run: aClaim holds the lock; run aClaim.ScheduledUtcUs. Dropping aClaim
 /// without Complete releases the lock and leaves the state unchanged.
 function CronTryClaimRun(const aCoordinator: IMaxCronRunCoordinator; const aKey: string;
   const aScheduledUtcUs: Int64; const aCrashPolicy: TmaxCronCrashPolicy;
-  const aReport: TCronCoordinationReport; out aClaim: ICronRunClaim): TCronRunClaimOutcome;
+  const aReport: TCronCoordinationReport; out aClaim: ICronRunClaim): TCronRunClaimOutcome; overload;
+
+function CronTryClaimRun(const aCoordinator: IMaxCronRunCoordinator; const aKey: string;
+  const aScheduledUtcUs: Int64; const aCrashPolicy: TmaxCronCrashPolicy;
+  const aReport: TCronCoordinationReport; const aGate: ICronRecoveryGate;
+  out aClaim: ICronRunClaim): TCronRunClaimOutcome; overload;
 
 implementation
 
@@ -138,9 +153,19 @@ end;
 function CronTryClaimRun(const aCoordinator: IMaxCronRunCoordinator; const aKey: string;
   const aScheduledUtcUs: Int64; const aCrashPolicy: TmaxCronCrashPolicy;
   const aReport: TCronCoordinationReport; out aClaim: ICronRunClaim): TCronRunClaimOutcome;
+begin
+  Result := CronTryClaimRun(aCoordinator, aKey, aScheduledUtcUs, aCrashPolicy, aReport, nil, aClaim);
+end;
+
+function CronTryClaimRun(const aCoordinator: IMaxCronRunCoordinator; const aKey: string;
+  const aScheduledUtcUs: Int64; const aCrashPolicy: TmaxCronCrashPolicy;
+  const aReport: TCronCoordinationReport; const aGate: ICronRecoveryGate;
+  out aClaim: ICronRunClaim): TCronRunClaimOutcome;
 var
   lLock: IMaxCronRunLock;
   lRead: TmaxCronRunStateRead;
+  lPolicy: TmaxCronCrashPolicy;
+  lCurrent: Boolean;
   lState: TmaxCronRunState;
 begin
   aClaim := nil;
@@ -170,15 +195,22 @@ begin
 
     if lState.StartedUtcUs > lState.CompletedUtcUs then
     begin
-      if aCrashPolicy = cpRerun then
-      begin
-        // Persist the rerun's start before handing the claim to the caller.
+      lPolicy := aCrashPolicy;
+      if (aGate <> nil) and not aGate.TryEnter(lState.StartedUtcUs, lPolicy) then
+        Exit(TCronRunClaimOutcome.Busy);
+      try
+        if lPolicy = cpSkip then lState.CompletedUtcUs := lState.StartedUtcUs;
         lLock.WriteState(lState);
+      finally
+        lCurrent := True;
+        if aGate <> nil then lCurrent := aGate.Leave;
+      end;
+      if lPolicy = cpRerun then
+      begin
+        if not lCurrent then Exit(TCronRunClaimOutcome.Busy);
         aClaim := TCronRunClaim.Create(lLock, lState.StartedUtcUs, lState.StartedUtcUs <> aScheduledUtcUs);
         Exit(TCronRunClaimOutcome.Run);
       end;
-      lState.CompletedUtcUs := lState.StartedUtcUs;
-      lLock.WriteState(lState);
     end;
 
     if (aScheduledUtcUs = 0) or (aScheduledUtcUs <= lState.CompletedUtcUs) then

@@ -15,6 +15,7 @@ type
     fFailure: TmaxCronCoordinationFailure;
     fReportedInstant: Int64;
     fErrorText: string;
+    fGateLeft, fReportSawLeave: Boolean;
     procedure Report(const aFailure: TmaxCronCoordinationFailure; const aScheduledUtcUs: Int64;
       const aErrorText: string);
     procedure AssertReport(aFailure: TmaxCronCoordinationFailure; aInstant: Int64; const aText: string);
@@ -38,6 +39,11 @@ type
     [Test] procedure DroppedClaimKeepsOrphan;
     [Test] procedure NilCoordinatorFails;
     [Test] procedure ReadFailureReported;
+    [Test] procedure GateDeclineWritesNothing;
+    [Test] procedure GateLeaveFalseRerunIsBusyStateUnchanged;
+    [Test] procedure GateLeaveRunsOnWriteFault;
+    [Test] procedure GateSeesOrphanInstant;
+    [Test] procedure NilGateUnchanged;
   end;
 
 implementation
@@ -73,6 +79,7 @@ procedure TTestRunCoordination.Report(const aFailure: TmaxCronCoordinationFailur
   const aScheduledUtcUs: Int64; const aErrorText: string);
 begin
   Inc(fReports);
+  fReportSawLeave := fGateLeft;
   fFailure := aFailure;
   fReportedInstant := aScheduledUtcUs;
   fErrorText := aErrorText;
@@ -344,6 +351,147 @@ begin
   Assert.IsTrue(lClaim = nil);
   AssertReport(cfClaimFailed, cInstant, 'Injected state I/O failure');
   lCoordinator.SetFault(rfNone);
+  AssertState(lCoordinator, cEarlier, cEarlier);
+end;
+
+type
+  TGateFake = class(TInterfacedObject, ICronRecoveryGate)
+  private
+    fEnter, fLeave: Boolean;
+    fPolicy: TmaxCronCrashPolicy;
+    fStarted: PInt64;
+    fLeft: PBoolean;
+  public
+    constructor Create(const aEnter, aLeave: Boolean; const aPolicy: TmaxCronCrashPolicy;
+      var aStarted: Int64; var aLeft: Boolean);
+    function TryEnter(const aStartedUtcUs: Int64; out aCrashPolicy: TmaxCronCrashPolicy): Boolean;
+    function Leave: Boolean;
+  end;
+
+constructor TGateFake.Create(const aEnter, aLeave: Boolean; const aPolicy: TmaxCronCrashPolicy;
+  var aStarted: Int64; var aLeft: Boolean);
+begin
+  inherited Create;
+  fEnter := aEnter;
+  fLeave := aLeave;
+  fPolicy := aPolicy;
+  fStarted := @aStarted;
+  fLeft := @aLeft;
+end;
+
+function TGateFake.TryEnter(const aStartedUtcUs: Int64; out aCrashPolicy: TmaxCronCrashPolicy): Boolean;
+begin
+  fStarted^ := aStartedUtcUs;
+  aCrashPolicy := fPolicy;
+  Result := fEnter;
+end;
+
+function TGateFake.Leave: Boolean;
+begin
+  Assert.IsFalse(fLeft^, 'leave runs once');
+  fLeft^ := True;
+  Result := fLeave;
+end;
+
+procedure TTestRunCoordination.GateDeclineWritesNothing;
+var
+  lCoordinator: ITestRunCoordinator;
+  lGate: ICronRecoveryGate;
+  lClaim: ICronRunClaim;
+  lStarted: Int64;
+begin
+  lCoordinator := NewCoordinator;
+  fGateLeft := False;
+  lCoordinator.Seed(cKey, cEarlier, 0);
+  lCoordinator.SetFault(rfWrite);
+  lGate := TGateFake.Create(False, True, cpSkip, lStarted, fGateLeft);
+  AssertOutcome(TCronRunClaimOutcome.Busy, CronTryClaimRun(lCoordinator, cKey, cInstant, cpRerun,
+    Report, lGate, lClaim));
+  Assert.AreEqual<Int64>(cEarlier, lStarted);
+  Assert.IsFalse(fGateLeft);
+  Assert.AreEqual(0, fReports);
+  lCoordinator.SetFault(rfNone);
+  AssertState(lCoordinator, cEarlier, 0);
+end;
+
+procedure TTestRunCoordination.GateLeaveFalseRerunIsBusyStateUnchanged;
+var
+  lCoordinator: ITestRunCoordinator;
+  lGate: ICronRecoveryGate;
+  lClaim: ICronRunClaim;
+  lStarted: Int64;
+begin
+  lCoordinator := NewCoordinator;
+  fGateLeft := False;
+  lCoordinator.Seed(cKey, cEarlier, 0);
+  lGate := TGateFake.Create(True, False, cpRerun, lStarted, fGateLeft);
+  AssertOutcome(TCronRunClaimOutcome.Busy, CronTryClaimRun(lCoordinator, cKey, cInstant, cpSkip,
+    Report, lGate, lClaim));
+  Assert.IsTrue(fGateLeft);
+  Assert.IsTrue(lClaim = nil);
+  Assert.AreEqual(0, fReports);
+  AssertState(lCoordinator, cEarlier, 0);
+end;
+
+procedure TTestRunCoordination.GateLeaveRunsOnWriteFault;
+var
+  lCoordinator: ITestRunCoordinator;
+  lGate: ICronRecoveryGate;
+  lClaim: ICronRunClaim;
+  lStarted: Int64;
+  lPolicy: TmaxCronCrashPolicy;
+begin
+  for lPolicy := Low(TMaxCronCrashPolicy) to High(TMaxCronCrashPolicy) do
+  begin
+    lCoordinator := NewCoordinator;
+    fGateLeft := False;
+    fReportSawLeave := False;
+    lCoordinator.Seed(cKey, cEarlier, 0);
+    lCoordinator.SetFault(rfWrite);
+    lGate := TGateFake.Create(True, True, lPolicy, lStarted, fGateLeft);
+    AssertOutcome(TCronRunClaimOutcome.Failed, CronTryClaimRun(lCoordinator, cKey, cInstant, cpRerun,
+      Report, lGate, lClaim));
+    AssertReport(cfClaimFailed, cInstant, 'Injected state I/O failure');
+    Assert.IsTrue(fGateLeft and fReportSawLeave, 'Leave precedes error reporting');
+    Assert.IsTrue(lClaim = nil);
+    lCoordinator.SetFault(rfNone);
+    AssertState(lCoordinator, cEarlier, 0);
+  end;
+end;
+
+procedure TTestRunCoordination.GateSeesOrphanInstant;
+var
+  lCoordinator: ITestRunCoordinator;
+  lGate: ICronRecoveryGate;
+  lClaim: ICronRunClaim;
+  lStarted: Int64;
+begin
+  lCoordinator := NewCoordinator;
+  fGateLeft := False;
+  lCoordinator.Seed(cKey, cEarlier, 0);
+  lGate := TGateFake.Create(True, True, cpSkip, lStarted, fGateLeft);
+  AssertOutcome(TCronRunClaimOutcome.Done, CronTryClaimRun(lCoordinator, cKey, 0, cpRerun,
+    Report, lGate, lClaim));
+  Assert.AreEqual<Int64>(cEarlier, lStarted);
+  Assert.IsTrue(fGateLeft);
+  Assert.AreEqual(0, fReports);
+  AssertState(lCoordinator, cEarlier, cEarlier);
+end;
+
+procedure TTestRunCoordination.NilGateUnchanged;
+var
+  lCoordinator: ITestRunCoordinator;
+  lClaim: ICronRunClaim;
+begin
+  lCoordinator := NewCoordinator;
+  lCoordinator.Seed(cKey, cEarlier, 0);
+  AssertOutcome(TCronRunClaimOutcome.Run, CronTryClaimRun(lCoordinator, cKey, 0, cpRerun,
+    Report, nil, lClaim));
+  Assert.IsTrue(lClaim.IsRecovery);
+  Assert.AreEqual<Int64>(cEarlier, lClaim.ScheduledUtcUs);
+  lClaim.Complete;
+  AssertOutcome(TCronRunClaimOutcome.Done, Claim(lCoordinator, 0, lClaim));
+  Assert.AreEqual(0, fReports);
   AssertState(lCoordinator, cEarlier, cEarlier);
 end;
 

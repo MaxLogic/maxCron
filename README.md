@@ -1111,6 +1111,8 @@ Policies:
 - `spForce` clears schedules and reports immediately whether those callback bodies
   and operations have finished.
 
+Shutdown of a scheduler with shared events can wait for an in-flight coordinator write.
+
 Both `spCancel` and `spForce` can return `True` while a dead-letter handler is
 running or while an admitted background callback is waiting to start. Clearing
 schedules discards serialized followers that are still pending. On the main

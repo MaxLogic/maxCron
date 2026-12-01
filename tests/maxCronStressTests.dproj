@@ -205,6 +205,7 @@
         <DCCReference Include="..\maxCron.Internal.TZif.pas"/>
         <DCCReference Include="..\maxCron.Plan.pas"/>
         <DCCReference Include="..\maxCron.Plan.Language.pas"/>
+        <DCCReference Include="..\maxCron.Coordination.pas"/>
         <DCCReference Include="..\maxCron.pas"/>
         <DCCReference Include="unit\TestCronPhaseDifferential.pas"/>
         <DCCReference Include="unit\TestDeadlineTimerStress.pas"/>

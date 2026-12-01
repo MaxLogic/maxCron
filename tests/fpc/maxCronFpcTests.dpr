@@ -43,6 +43,7 @@ uses
   TestVirtualTimer in '../unit/TestVirtualTimer.pas',
   TestRunContext in '..\unit\TestRunContext.pas',
   TestRunCoordination in '..\unit\TestRunCoordination.pas',
+  TestSharedJobs in '..\unit\TestSharedJobs.pas',
   TestScheduleNext in '..\unit\TestScheduleNext.pas',
   TestTimeBoundaries in '..\unit\TestTimeBoundaries.pas',
   TestTimeZoneRules in '..\unit\TestTimeZoneRules.pas',

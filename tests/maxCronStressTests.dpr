@@ -19,6 +19,7 @@ uses
   maxCron.Internal.TZif in '..\maxCron.Internal.TZif.pas',
   maxCron.Plan in '..\maxCron.Plan.pas',
   maxCron.Plan.Language in '..\maxCron.Plan.Language.pas',
+  maxCron.Coordination in '..\maxCron.Coordination.pas',
   maxCron in '..\maxCron.pas',
   TestGlobalLimits in 'unit\TestGlobalLimits.pas',
   TestHeavyStress in 'unit\TestHeavyStress.pas',
