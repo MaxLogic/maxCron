@@ -38,12 +38,12 @@ git clone --recursive https://github.com/MaxLogic/maxCron.git
 Add the repository folder to your project's unit search path, or add these units
 to the project:
 
-- `maxCron.pas`, `maxCron.Plan.pas`, `maxCron.Plan.Language.pas`, `maxCron.Holidays.pas`
+- `maxCron.pas`, `maxCron.Plan.pas`, `maxCron.Plan.Language.pas`,
+  `maxCron.Holidays.pas`, `maxCron.Coordination.pas`
 - `maxCron.Internal.DeadlineQueue.pas`, `maxCron.Internal.Platform.pas`,
   `maxCron.Internal.Text.pas`, `maxCron.Internal.TimeZone.pas`,
   `maxCron.Internal.TZif.pas`
-- For file-based run coordination, add `maxCron.Coordination.pas` and
-  `maxCron.Coordination.FileLock.pas`.
+- For file-based run coordination, also add `maxCron.Coordination.FileLock.pas`.
 - For JSON schedule persistence, add `maxCron.Store.Json.pas`. FPC also needs the
   `fcl-json` package on the unit search path.
 
@@ -1778,10 +1778,12 @@ lEvent := lCron.Add('job', '* * * * *', lCallback);
 
 ## Upgrading
 
-Rebuild consumers against the updated library. Custom `IMaxCronEvent`
-implementations need to add `Pause`, `Resume`, `RunNow`, `GetPaused`,
-`GetUpcomingRuns`, `GetRunsBetween`, `GetExceptPlan`, `SetExceptPlan`, and the
-getters and setters for `Scope` and `CrashPolicy`.
+Rebuild consumers against the updated library. `IMaxCronEvent` gained 14
+methods, a breaking change for custom implementations. Update those classes to
+implement `Pause`, `Resume`, `RunNow`, `GetPaused`, `GetUpcomingRuns`,
+`GetRunsBetween`, `GetScope`, `SetScope`, `GetCrashPolicy`, `SetCrashPolicy`,
+`GetHolidayCalendar`, `SetHolidayCalendar`, `GetExceptPlan` and `SetExceptPlan`.
+
 `TMaxCronPersistedEvent` has a new record layout. Update custom stores to read
 and write the two pause fields, using a 64-bit integer for `PausedRemainingMs`
 and defaults for older rows. Save `Scope` and `CrashPolicy`, using
