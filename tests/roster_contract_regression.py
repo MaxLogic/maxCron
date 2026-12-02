@@ -1,5 +1,6 @@
 """Exercise actual runners/wrappers with small native membership controls."""
 import argparse
+from dataclasses import dataclass
 from fpc_toolchain import get_fpc_command
 import hashlib
 import json
@@ -17,9 +18,136 @@ import subprocess
 import time
 
 
+SYNTHETIC_FIXTURE_UNITS = ('TestSharedRoster', 'TestFpcShims', 'TestLocalZoneOs')
+FOUNDATION_SOURCE = Path('lib/MaxLogicFoundation')
+PASCAL_DIRECTIVE = r'\{\$[^}]*\}|\(\*\$[\s\S]*?\*\)'
+PASCAL_TOKENS = re.compile(
+    r"'(?:''|[^'\r\n])*'|" + PASCAL_DIRECTIVE + r'|(\{[^}]*\}|\(\*[\s\S]*?\*\)|//[^\r\n]*)'
+)
+PASCAL_USES_TOKEN = re.compile(
+    r'\s*(?:(?P<directive>' + PASCAL_DIRECTIVE + r')|(?P<delimiter>[,;])|'
+    r"(?P<name>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\s+in\s+'(?P<path>(?:''|[^'\r\n])*)')?)",
+    re.IGNORECASE,
+)
+
+
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text.replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8'))
+
+
+def mask_pascal_comments(source):
+    # Keep offsets and line endings so the rewriter can preserve the source text.
+    return PASCAL_TOKENS.sub(
+        lambda token: re.sub(r'[^\r\n]', ' ', token[0]) if token[1] is not None else token[0],
+        source,
+    )
+
+
+@dataclass
+class UsesConditional:
+    entry_needs_delimiter: bool
+    branch_needs_delimiter: bool | None = None
+    has_else: bool = False
+
+
+def replace_fixture_imports(runner, body, fixtures, *, strip_fixture_imports=True):
+    """Rewrite a runner uses clause, preserving comments' offsets and directives.
+
+    Accept dotted unit names, optional quoted in paths and Pascal comments.
+    Accept balanced IF/IFDEF/IFNDEF/IFOPT groups with ELSEIF/ELSE alternatives
+    and ENDIF/IFEND. Branches may carry their own comma or share a delimiter
+    after the closer. All branches must agree on what token follows the group.
+    A semicolon terminates the clause only outside all conditional groups.
+    Reject branch-local terminators and groups with incompatible endings.
+    """
+    masked = mask_pascal_comments(body)
+    clause = re.search(r'(?im)^[ \t]*uses\b', masked)
+    if not clause:
+        raise MatrixInfrastructureError('Cannot locate uses clause: ' + str(runner))
+
+    # Use the masked clause in the scratch runner so roster discovery also
+    # receives imports without comment delimiters.
+    kept = [body[:clause.end()]]
+    cursor = clause.end()
+    conditionals = []
+    needs_delimiter = False
+    synthetic_units = {unit.casefold() for unit in fixtures}
+    unsupported = f'Unsupported uses clause syntax: {runner}'
+    while True:
+        entry = PASCAL_USES_TOKEN.match(masked, cursor)
+        if entry is None or (entry['name'] and entry['name'].lower() == 'begin'):
+            line = body.count('\n', 0, cursor) + 1
+            detail = 'unbalanced conditional' if conditionals else 'expected an import or directive'
+            raise MatrixInfrastructureError(f'{unsupported}, after line {line}: {detail}')
+        start, cursor = cursor, entry.end()
+        if entry['directive']:
+            word = re.search(r'\$\s*(\w+)', entry['directive'])
+            directive = word[1].upper() if word else ''
+            if directive in ('IF', 'IFDEF', 'IFNDEF', 'IFOPT'):
+                conditionals.append(UsesConditional(needs_delimiter))
+            elif directive in ('ELSE', 'ELSEIF', 'ENDIF', 'IFEND'):
+                if not conditionals:
+                    raise MatrixInfrastructureError(f'{unsupported}: unbalanced conditional ({directive})')
+                group = conditionals[-1]
+                alternative = directive in ('ELSE', 'ELSEIF')
+                line = body.count('\n', 0, entry.start('directive')) + 1
+                if alternative and group.has_else:
+                    raise MatrixInfrastructureError(f'{unsupported}, line {line}: {directive} after ELSE')
+                if group.branch_needs_delimiter is not None and needs_delimiter != group.branch_needs_delimiter:
+                    raise MatrixInfrastructureError(f'{unsupported}, line {line}: incompatible conditional delimiters')
+                if alternative:
+                    group.branch_needs_delimiter = needs_delimiter
+                    group.has_else = directive == 'ELSE'
+                    needs_delimiter = group.entry_needs_delimiter
+                else:
+                    # A group without ELSE may select no branch.
+                    if not group.has_else and needs_delimiter != group.entry_needs_delimiter:
+                        raise MatrixInfrastructureError(f'{unsupported}, line {line}: incompatible conditional delimiters')
+                    conditionals.pop()
+            kept.append(masked[start:cursor])
+            continue
+        if entry['delimiter']:
+            if entry['delimiter'] == ';' and conditionals:
+                raise MatrixInfrastructureError(f'{unsupported}: terminator inside a conditional')
+            if not needs_delimiter:
+                raise MatrixInfrastructureError(f'{unsupported}: delimiter without an import')
+            if entry['delimiter'] == ';':
+                imports = ',\n'.join(f"  {unit} in '{filename}'" for unit, filename in fixtures.items())
+                return ''.join(kept) + '\n' + imports + ';' + body[cursor:]
+            needs_delimiter = False
+            continue
+        if needs_delimiter:
+            raise MatrixInfrastructureError(f'{unsupported}: missing delimiter between imports')
+        needs_delimiter = True
+        name = entry['name']
+        if name.casefold() in synthetic_units:
+            continue
+        if strip_fixture_imports and entry['path'] is not None:
+            source = runner.parent / entry['path'].replace("''", "'")
+            if re.search(r'(?im)^[ \t]*\[TestFixture\]\s*\w+\s*=\s*class\b',
+                         mask_pascal_comments(source.read_text(encoding='utf-8-sig'))):
+                continue
+        if entry['path'] is not None:
+            name += f" in '{entry['path']}'"
+        # Every retained import precedes the synthetic fixtures.
+        kept.append(masked[start:entry.start('name')] + name + ',')
+
+
+def write_registry_units(generator, units):
+    names = ', '.join(f"'{unit}'" for unit in units)
+    declaration = f'cUnits: array[0..{len(units) - 1}] of string = ({names});'
+    body = generator.read_text(encoding='utf-8-sig')
+    original = re.search(r'(?is)\bcUnits\s*:\s*array\s*\[.*?\)\s*;', mask_pascal_comments(body))
+    if original is None:
+        raise MatrixInfrastructureError('Cannot locate registry generator cUnits: ' + str(generator))
+    write(generator, body[:original.start()] + declaration + body[original.end():])
+
+
+def delphi_search_arguments(work, dunitx):
+    foundation = work / FOUNDATION_SOURCE
+    paths = ';'.join(map(str, (work, work / 'tests', work / 'tests/unit', foundation, dunitx)))
+    return ['-U' + paths, f'-I{work};{foundation}']
 
 
 def append_runner_receipt(log, text, route, code):
@@ -92,9 +220,7 @@ def prepare_case(template, scratch, route, family, variant):
                 content = re.sub(r',\s*\n(?=\{\$I maxCronFpcRegistry.inc\})', ';\n', content)
                 write(runner, content)
                 gen = work / 'tests/fpc/maxCronFpcRegistryGen.dpr'
-                content = gen.read_text(encoding='utf-8-sig').replace('array[0..2]', 'array[0..1]')
-                content = content.replace("'" + unit + "', ", '').replace(", '" + unit + "'", '')
-                write(gen, content)
+                write_registry_units(gen, tuple(name for name in SYNTHETIC_FIXTURE_UNITS if name != unit))
             else:
                 for target in ('maxCronTests', 'maxCronStressTests', 'maxCronVclTests'):
                     runner = work / 'tests' / (target + '.dpr')
@@ -153,6 +279,12 @@ def main():
         for path in repo.glob(pattern):
             shutil.copy2(path, template / path.name)
     shutil.copytree(repo / 'tests', template / 'tests', ignore=shutil.ignore_patterns('Win32', 'Win64', '__pycache__', '__recovery', '*.exe', '*.ppu', '*.dcu', '*.o'))
+    if not any((repo / FOUNDATION_SOURCE).glob('*.pas')):
+        raise MatrixInfrastructureError('Initialize the MaxLogicFoundation submodule before running the matrix')
+    (template / FOUNDATION_SOURCE).mkdir(parents=True)
+    for pattern in ('*.pas', '*.inc', '*.dfm', '*.res'):
+        for path in (repo / FOUNDATION_SOURCE).glob(pattern):
+            shutil.copy2(path, template / FOUNDATION_SOURCE / path.name)
     fixture = """unit UNITNAME;
 {$I maxCron.inc}
 interface
@@ -213,28 +345,23 @@ end.
     )
     write(excluded_path, synthetic_exclusions)
     write(linux_lists / 'LinuxOnly.txt', 'TestSyntheticLinuxOnly.TTestSyntheticLinuxOnly.Plain\n')
+    delphi_fixtures = {unit: f'unit\\{unit}.pas' for unit in SYNTHETIC_FIXTURE_UNITS}
+    registration = ''.join(f'    TDUnitX.RegisterTestFixture(T{unit});\n' for unit in delphi_fixtures)
     for target in ('maxCronTests', 'maxCronStressTests', 'maxCronVclTests'):
         path = template / 'tests' / (target + '.dpr')
-        body = path.read_text(encoding='utf-8-sig')
-        uses = "uses\n  System.Classes, System.SysUtils, Vcl.Forms,\n  DUnitX.Extensibility, DUnitX.Loggers.Console, DUnitX.RunResults, DUnitX.TestFramework,\n"
-        if (template / 'tests/TestRoster.pas').exists():
-            uses += "  TestRoster in 'TestRoster.pas', DelphiRoster in 'DelphiRoster.pas',\n"
-        uses += "  TestSharedRoster in 'unit\\TestSharedRoster.pas',\n  TestFpcShims in 'unit\\TestFpcShims.pas',\n  TestLocalZoneOs in 'unit\\TestLocalZoneOs.pas';"
-        body = re.sub(r'(?s)\buses\s+.*?;', lambda _: uses, body, count=1)
+        body = replace_fixture_imports(path, path.read_text(encoding='utf-8-sig'), delphi_fixtures)
         body = body.replace('{$APPTYPE GUI}', '{$APPTYPE CONSOLE}')
         body = re.sub(r'(?m)^\s*TDUnitX.RegisterTestFixture\([^;]+;\n?', '', body)
-        body = body.replace('    Runner := TDUnitX.CreateRunner;', '    TDUnitX.RegisterTestFixture(TTestSharedRoster);\n    TDUnitX.RegisterTestFixture(TTestFpcShims);\n    TDUnitX.RegisterTestFixture(TTestLocalZoneOs);\n    Runner := TDUnitX.CreateRunner;')
+        body = body.replace('    Runner := TDUnitX.CreateRunner;', registration + '    Runner := TDUnitX.CreateRunner;')
         write(path, body)
     fpc_runner = template / 'tests/fpc/maxCronFpcTests.dpr'
-    body = fpc_runner.read_text(encoding='utf-8-sig')
-    start, end = body.index('uses\n'), body.index('\n{$I maxCronFpcRegistry.inc}')
-    uses = "uses SysUtils, DUnitX.TestFramework, maxCronFpcTestRunner,\n"
-    if (template / 'tests/TestRoster.pas').exists():
-        uses += "  TestRoster in '..\\TestRoster.pas',\n"
-    uses += "  TestSharedRoster in '..\\unit\\TestSharedRoster.pas',\n  TestLocalZoneOs in '..\\unit\\TestLocalZoneOs.pas',\n  TestFpcShims in 'TestFpcShims.pas';\n"
-    write(fpc_runner, body[:start] + uses + body[end:])
+    fpc_fixtures = {unit: f'{unit}.pas' if (fpc_runner.parent / f'{unit}.pas').is_file() else f'..\\{filename}'
+                    for unit, filename in delphi_fixtures.items()}
+    fpc_body = fpc_runner.read_text(encoding='utf-8-sig')
+    # Delphi discovery reads the shared fixture imports from this file.
+    write(fpc_runner, replace_fixture_imports(fpc_runner, fpc_body, fpc_fixtures))
     generator = template / 'tests/fpc/maxCronFpcRegistryGen.dpr'
-    write(generator, re.sub(r'(?s)cUnits: array\[.*?\)\s*;', "cUnits: array[0..2] of string = ('TestSharedRoster', 'TestLocalZoneOs', 'TestFpcShims');", generator.read_text(encoding='utf-8-sig'), count=1))
+    write_registry_units(generator, SYNTHETIC_FIXTURE_UNITS)
     smoke = template / 'tests/fpc/maxCronFpcSmoke.dpr'
     body = smoke.read_text(encoding='utf-8-sig')
     start, end = body.index('procedure SmokeMode('), body.index('\nbegin\n  try', body.index('procedure SmokeMode('))
@@ -276,6 +403,11 @@ end;
         print(f'MATRIX_STALE_LINUX_EXCLUSION_REJECTED native_exit={code} identity={stale}', flush=True)
         return 0
 
+    # The native runner executes only generated registrations, but still needs
+    # its original imports for entry points called by the program body.
+    write(fpc_runner, replace_fixture_imports(fpc_runner, fpc_body, fpc_fixtures, strip_fixture_imports=False))
+    refresh_stamps(template)
+
     routes = args.routes or ['unit', 'stress', 'vcl', 'default-bat', 'default-sh', 'stress-bat', 'stress-sh', 'long-bat', 'long-sh', 'fpc-bat', 'fpc-sh', 'fpc-long-bat', 'fpc-long-sh', 'smoke', 'smoke-heap']
     variants = ['unknown-selector', 'partial-selector', 'renamed-fixture', 'removed-test', 'removed-import', 'extra-test']
 
@@ -287,8 +419,9 @@ end;
             target = {'unit': 'maxCronTests', 'stress': 'maxCronStressTests', 'vcl': 'maxCronVclTests'}[route]
             out = scratch / (label + '-native')
             out.mkdir(exist_ok=True)
-            paths = ';'.join(map(str, [work, work / 'tests', work / 'tests/unit', args.dunitx]))
-            code, text, log = run(label + '-build', [args.compiler, '-B', '-Q', '-DRELEASE;MAXCRON_TESTS', '-NSSystem;Xml;Data;Winapi;System.Win', '-U' + paths, '-I' + str(work), '-N0' + str(out), '-E' + str(out), work / 'tests' / (target + '.dpr')], work)
+            code, text, log = run(label + '-build', [args.compiler, '-B', '-Q', '-DRELEASE;MAXCRON_TESTS',
+                '-NSSystem;Xml;Data;Winapi;System.Win', *delphi_search_arguments(work, args.dunitx),
+                '-N0' + str(out), '-E' + str(out), work / 'tests' / (target + '.dpr')], work)
             if code:
                 raise RuntimeError('Native build failure is not RED: ' + log)
             direct_builds.append(('native-build', code))
@@ -366,13 +499,13 @@ end;
                     destination.mkdir()
                     if backend in ('unit', 'stress', 'vcl'):
                         target = {'unit':'maxCronTests', 'stress':'maxCronStressTests', 'vcl':'maxCronVclTests'}[backend]
-                        paths = ';'.join(map(str, [work, work/'tests', work/'tests/unit', args.dunitx]))
                         commands = []
                         for compiler in (args.compiler.parent/'dcc32.exe', args.compiler.parent/'dcc64.exe'):
                             platform_output = destination/compiler.stem
                             platform_output.mkdir()
                             commands.append((compiler.stem, [compiler, '-B', '-Q', '-DRELEASE;MAXCRON_TESTS', '-NSSystem;Xml;Data;Winapi;System.Win',
-                                             '-U'+paths, '-I'+str(work), '-N0'+str(platform_output), '-E'+str(platform_output), work/'tests'/(target+'.dpr')]))
+                                             *delphi_search_arguments(work, args.dunitx), '-N0'+str(platform_output),
+                                             '-E'+str(platform_output), work/'tests'/(target+'.dpr')]))
                     else:
                         common = fpc_command + ['-Fu'+str(work), '-Fu'+str(work/'tests'),
                                   '-Fi'+str(work), '-O2', '-Sew', '-FU'+str(destination), '-FE'+str(destination)]

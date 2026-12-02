@@ -7,12 +7,178 @@ import tempfile
 import unittest
 from roster_regression_contract import (read_manifest, write_manifest, refresh_stamps,
     Rejection, classify_rejection, MatrixInfrastructureError, FPC_PARITY_BUILDS, expected_rejection)
-from roster_contract_regression import add_unlisted_test, append_runner_receipt
+from roster_contract_regression import add_unlisted_test, append_runner_receipt, replace_fixture_imports
 
 scratch = None
 
 
 class RosterHarnessContract(unittest.TestCase):
+    def test_runner_uses_terminator_placements(self):
+        root = Path(tempfile.mkdtemp(prefix='uses-terminators-', dir=scratch))
+        runner = root / 'Runner.dpr'
+        (root / 'Helper.pas').write_text('unit Helper; interface implementation end.', encoding='utf-8')
+        helper = "  Helper in 'Helper.pas',"
+        nested = ('{$IFDEF OUTER}\n{$IFDEF INNER}\n  NestedUnit,\n{$ENDIF}\n'
+                  '  OuterUnit,\n{$ENDIF}')
+        alternatives = ('{$IFDEF OUTER}\n  SelectedUnit,\n{$ELSE}\n  AlternateUnit,\n{$ENDIF}')
+        elseif = ('{$IF Defined(OUTER)}\n  SelectedUnit,\n'
+                  '{$ELSEIF Defined(OTHER)}\n  AlternateUnit,\n{$ENDIF}')
+        shared_else = ('{$IFDEF PICK_FIRST}\n  SysUtils\n'
+                       '{$ELSE}\n  Classes\n{$ENDIF}')
+        shared_elseif = ('{$IF Defined(OUTER)}\n  FirstUnit\n'
+                         '{$ELSEIF Defined(OTHER)}\n  SecondUnit\n'
+                         '{$ELSE}\n  ThirdUnit\n{$IFEND}')
+        spellings = ('{$IF Defined(OUTER)}\n  FirstUnit,\n{$IFEND}\n'
+                     '{$IFNDEF OUTER}\n  SecondUnit,\n{$ENDIF}\n'
+                     '(*$IFOPT R+*)\n  ThirdUnit,\n(*$ENDIF*)')
+        fixtures = {'Synthetic': 'Synthetic.pas'}
+        cases = (
+            ('plain', helper, '  System.SysUtils;', None),
+            ('after line comment', helper, '  System.SysUtils // terminator sentinel\n;', None),
+            ('after brace comment', helper, '  System.SysUtils { terminator sentinel };', None),
+            ('after parenthesized comment', helper, '  System.SysUtils (* terminator sentinel *);', None),
+            ('within line comment', helper, '  // terminator sentinel;\n  System.SysUtils;', None),
+            ('within brace comment', helper, '  { terminator sentinel; }\n  System.SysUtils;', None),
+            ('within parenthesized comment', helper, '  (* terminator sentinel; *)\n  System.SysUtils;', None),
+            ('line break before in', helper.replace(' in ', '\n    in '), '  System.SysUtils;', None),
+            ('after conditional alternatives', helper, alternatives + '\n  System.SysUtils;', None),
+            ('after ELSEIF alternatives', helper, elseif + '\n  System.SysUtils;', None),
+            ('review probe with shared comma', helper, shared_else + ',\n  Math;', None),
+            ('ELSEIF alternatives with shared comma', helper, shared_elseif + ',\n  Math;', None),
+            ('ELSE alternatives with final semicolon', helper, shared_else + ';', None),
+            ('ELSEIF alternatives with final semicolon', helper, shared_elseif + ';', None),
+            ('nested alternatives with shared comma', helper,
+             '{$IFDEF OUTER}\n' + shared_else + '\n{$ELSE}\n  ThirdUnit\n{$ENDIF},\n  Math;', None),
+            ('incompatible branch delimiters', helper,
+             '{$IFDEF OUTER}\n  FirstUnit,\n{$ELSE}\n  SecondUnit\n{$ENDIF},\n  Math;',
+             'incompatible conditional delimiters'),
+            ('incompatible implicit branch', helper,
+             '{$IFDEF OUTER}\n  FirstUnit\n{$ENDIF},\n  Math;',
+             'incompatible conditional delimiters'),
+            ('after nested IFDEF', helper, nested + '\n  System.SysUtils;', None),
+            ('other conditional directive spellings', helper, spellings + '\n  System.SysUtils;', None),
+            ('terminator in IFDEF', helper, '{$IFDEF OUTER}\n  System.SysUtils;\n{$ENDIF}',
+             'terminator inside a conditional'),
+            ('terminator in each branch', helper,
+             '{$IFDEF OUTER}\n  System.SysUtils;\n{$ELSE}\n  AlternateUnit;\n{$ENDIF}',
+             'terminator inside a conditional'),
+            ('terminator inside nested IFDEF', helper,
+             '{$IFDEF OUTER}\n{$IFDEF INNER}\n  System.SysUtils;\n{$ENDIF}\n{$ENDIF}',
+             'terminator inside a conditional'),
+            ('terminator after inner ENDIF', helper,
+             '{$IFDEF OUTER}\n{$IFDEF INNER}\n  NestedUnit,\n{$ENDIF}\n  System.SysUtils;\n{$ENDIF}',
+             'terminator inside a conditional'),
+            ('unclosed conditional', helper, '{$IFDEF OUTER}\n  System.SysUtils,', 'unbalanced conditional'),
+            ('unmatched closer', helper, '{$ENDIF}\n  System.SysUtils;', 'unbalanced conditional'),
+            ('unmatched alternative', helper, '{$ELSE}\n  System.SysUtils;', 'unbalanced conditional'),
+            ('unmatched ELSEIF', helper, '{$ELSEIF Defined(OTHER)}\n  System.SysUtils;',
+             r'unbalanced conditional \(ELSEIF\)'),
+        )
+        for case, prefix, clause, error in cases:
+            with self.subTest(case=case):
+                body = f'program Review;\nuses\n{prefix}\n{clause}\nbegin\nend.\n'
+                if error:
+                    with self.assertRaisesRegex(MatrixInfrastructureError, 'Unsupported uses clause.*' + error):
+                        replace_fixture_imports(runner, body, fixtures)
+                    continue
+                rewritten = replace_fixture_imports(runner, body, fixtures)
+                self.assertIn(helper, rewritten)
+                self.assertNotIn('terminator sentinel', rewritten)
+                self.assertEqual(rewritten.count("Synthetic in 'Synthetic.pas'"), 1)
+                self.assertTrue(rewritten.endswith("  Synthetic in 'Synthetic.pas';\nbegin\nend.\n"))
+                for conditional in (nested, alternatives, elseif, spellings):
+                    if conditional in clause:
+                        self.assertIn(conditional, rewritten)
+                for conditional in (shared_else, shared_elseif):
+                    if conditional in clause:
+                        with_commas = '\n'.join(line + ',' if line.startswith('  ') else line
+                                                for line in conditional.splitlines())
+                        self.assertIn(with_commas, rewritten)
+                if '\n  Math;' in clause:
+                    self.assertIn("  Math,\n  Synthetic in 'Synthetic.pas';", rewritten)
+                elif clause.endswith('  System.SysUtils;'):
+                    self.assertIn("  System.SysUtils,\n  Synthetic in 'Synthetic.pas';", rewritten)
+                if elseif in clause:
+                    branch_terminator = body.replace('  AlternateUnit,', '  AlternateUnit;')
+                    with self.assertRaisesRegex(MatrixInfrastructureError, 'terminator inside a conditional'):
+                        replace_fixture_imports(runner, branch_terminator, fixtures)
+
+    def test_checked_in_roster_runners_use_supported_syntax(self):
+        test_root = Path(__file__).parent
+        runners = ('maxCronTests.dpr', 'maxCronStressTests.dpr', 'maxCronVclTests.dpr',
+                   'fpc/maxCronFpcTests.dpr')
+        fixtures = {'TestSharedRoster': 'TestSharedRoster.pas'}
+        for name in runners:
+            path = test_root / name
+            with self.subTest(runner=name):
+                body = path.read_text(encoding='utf-8-sig')
+                rewritten = replace_fixture_imports(path, body, fixtures)
+                self.assertIn("TestSharedRoster in 'TestSharedRoster.pas';", rewritten)
+
+    def test_runner_directives_between_import_and_delimiter(self):
+        root = Path(tempfile.mkdtemp(prefix='directive-delimiters-', dir=scratch))
+        runner = root / 'Runner.dpr'
+        (root / 'Product.pas').write_text(
+            'unit Product;\ninterface\n[TestFixture] TProduct = class\nend;\nimplementation\nend.',
+            encoding='utf-8',
+        )
+        (root / 'Helper.pas').write_text('unit Helper; interface implementation end.', encoding='utf-8')
+        body = ("program Review;\nuses\n  System.SysUtils,\n"
+                "  Product in 'Product.pas'{\u0024IFDEF MAXCRON_TESTS},\n"
+                "  Helper in 'Helper.pas'{\u0024ENDIF};\nbegin\nend.\n")
+        rewritten = replace_fixture_imports(runner, body, {'Synthetic': 'Synthetic.pas'})
+        self.assertNotIn("'Product.pas'", rewritten)
+        self.assertIn("{\u0024IFDEF MAXCRON_TESTS}\n  Helper in 'Helper.pas',{$ENDIF}", rewritten)
+        self.assertTrue(rewritten.endswith("  Synthetic in 'Synthetic.pas';\nbegin\nend.\n"))
+
+    def test_registry_runner_keeps_imports_that_also_declare_fixtures(self):
+        root = Path(tempfile.mkdtemp(prefix='registry-runner-imports-', dir=scratch))
+        runner = root / 'Runner.dpr'
+        (root / 'Child.pas').write_text(
+            'unit Child;\ninterface\n[TestFixture] TChild = class\nend;\n'
+            'procedure RunChild;\nimplementation\nend.',
+            encoding='utf-8',
+        )
+        body = ("program Review;\nuses\n  Child in 'Child.pas',\n"
+                "  SYNTHETIC in 'Original.pas';\nbegin\n  RunChild;\nend.\n")
+        rewritten = replace_fixture_imports(runner, body, {'Synthetic': 'Replacement.pas'},
+                                            strip_fixture_imports=False)
+        self.assertIn("Child in 'Child.pas',", rewritten)
+        self.assertNotIn("'Original.pas'", rewritten)
+        self.assertTrue(rewritten.endswith("  Synthetic in 'Replacement.pas';\nbegin\n  RunChild;\nend.\n"))
+
+    def test_runner_imports_across_comments_and_line_breaks(self):
+        root = Path(tempfile.mkdtemp(prefix='runner-imports-', dir=scratch))
+        runner = root / 'Runner.dpr'
+        helper_name = "Helper's;unit.pas"
+        (root / helper_name).write_text(
+            'unit Helper; interface { [TestFixture] TFalse = class } implementation end.',
+            encoding='utf-8',
+        )
+        (root / 'Product.pas').write_text(
+            'unit Product;\ninterface\ntype\n[TestFixture]\nTProduct = class\nend;\nimplementation\nend.',
+            encoding='utf-8',
+        )
+        helper = "{$IFDEF MSWINDOWS}\n  Helper in 'Helper''s;unit.pas',\n{$ENDIF}"
+        product = "  Product in 'Product.pas',"
+        fixtures = {'Synthetic': 'Synthetic.pas'}
+        for entry, comment in (
+            (product + ' // product fixture', ''),
+            (product.replace(' in ', '\n    in '), ''),
+            (product, '  // Imports; keep the helper.\n'),
+            ("  Product { note } in (* note *) 'Product.pas' // note\n  ,", ''),
+        ):
+            with self.subTest(entry=entry, comment=comment):
+                body = f'program Review;\nuses\n{comment}{helper}\n{entry}\n  System.SysUtils;\nbegin\nend.\n'
+                rewritten = replace_fixture_imports(runner, body, fixtures)
+                self.assertIn(helper, rewritten)
+                self.assertNotIn("'Product.pas'", rewritten)
+                self.assertNotIn('//', rewritten)
+                self.assertIn("  System.SysUtils,\n  Synthetic in 'Synthetic.pas';\nbegin\nend.", rewritten)
+
+        with self.assertRaisesRegex(MatrixInfrastructureError, 'Unsupported uses clause syntax'):
+            replace_fixture_imports(runner, 'program Review;\nuses System.SysUtils as Utils;\nbegin end.', fixtures)
+
     def test_extra_fixture_method_preserves_implementation_uses_order(self):
         source = (Path(__file__).parent / 'fpc/TestFpcShims.pas').read_text(encoding='utf-8-sig')
         changed = add_unlisted_test(source, 'TTestFpcShims')

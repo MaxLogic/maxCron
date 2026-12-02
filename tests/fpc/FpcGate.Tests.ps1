@@ -8,17 +8,36 @@ param(
 
 BeforeAll {
     $ErrorActionPreference = 'Stop'
-    $units = 'TestCronInstant', 'TestCronParsing', 'TestCronInvalidCorpus', 'TestCronUtilsCorpus',
-        'TestCronFuzzOracle', 'TestCronQuery', 'TestIntervalPlan', 'TestDeadlineQueue', 'TestTimeZoneRules',
-        'TestTimeZoneTzif', 'TestCronTextParity', 'TestFpcShims', 'TestScheduleNext', 'TestHashJitter',
-        'TestCalendarTimeZone', 'TestNamedTimeZones', 'TestLocalZoneTzif', 'TestTimeBoundaries', 'TestMisfireOnTime',
-        'TestCronPhaseDifferential', 'TestLocalZoneOs', 'TestTimeZoneWindows', 'TestWindowsZoneOracle',
-        'TestValidityZones', 'TestLocalOverlap', 'TestRestartCatchUp'
+    function Get-RegistryUnitName([string]$Source) {
+        # Match literals and directives first so comment markers inside them are inert.
+        $tokens = "'(?:''|[^'\r\n])*'|\{\$[^}]*\}|\(\*\$[\s\S]*?\*\)|(\{[^}]*\}|\(\*[\s\S]*?\*\)|//[^\r\n]*)"
+        $masked = [regex]::Replace($Source, $tokens, {
+            param($token)
+            if ($token.Groups[1].Success) { return $token.Value -replace '[^\r\n]', ' ' }
+            return $token.Value
+        })
+        $declaration = [regex]::Match($masked, '(?is)\bcUnits\s*:\s*array\s*\[.*?\]\s+of\s+string\s*=\s*\((.*?)\)\s*;')
+        if (-not $declaration.Success) { throw 'Cannot find the generator cUnits declaration' }
+        # The generator used by this suite is a Windows executable.
+        $windowsList = $declaration.Groups[1].Value -replace '(?is)\{\$IFDEF\s+MSWINDOWS\s*\}([^{}]*?)\{\$ELSE\s*\}[^{}]*\{\$ENDIF\s*\}', '$1'
+        if ([string]::IsNullOrWhiteSpace($windowsList)) { throw 'Empty generator cUnits list' }
+        foreach ($entry in ($windowsList.Trim() -split '\s*,\s*')) {
+            if ($entry -notmatch "^'([A-Za-z_][A-Za-z0-9_]*)'$") { throw "Unsupported generator cUnits entry: $entry" }
+            $Matches[1]
+        }
+    }
+
+    $generatorSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'maxCronFpcRegistryGen.dpr') -Raw
+    $units = @(Get-RegistryUnitName $generatorSource)
+    $testsRoot = Split-Path -Parent $PSScriptRoot
     $repo = Join-Path $ScratchRoot 'registry-source'
     New-Item -ItemType Directory -Path (Join-Path $repo 'tests\unit'), (Join-Path $repo 'tests\fpc') -Force | Out-Null
     foreach ($unit in $units) {
-        $subdir = if ($unit -eq 'TestFpcShims') { 'fpc' } else { 'unit' }
-        [IO.File]::WriteAllText((Join-Path $repo "tests\$subdir\$unit.pas"), @"
+        $sources = @('unit', 'fpc' | ForEach-Object { "$_\$unit.pas" } | Where-Object {
+            Test-Path -LiteralPath (Join-Path $testsRoot $_) -PathType Leaf
+        })
+        if ($sources.Count -ne 1) { throw "Expected one source file for registry unit $unit" }
+        [IO.File]::WriteAllText((Join-Path $repo "tests\$($sources[0])"), @"
 unit $unit;
 interface
 type
@@ -35,6 +54,34 @@ end.
 }
 
 Describe 'Registration must consume active fixture and test declarations' {
+    It 'reads commented registry units and keeps the Windows conditional' {
+        $source = @'
+cUnits: array[0..2] of string = (
+  'TestStart', { comment with a closing ); }
+  'TestAdded', (* comment with a quoted 'name' *) // comment with a 'quote
+  {$IFDEF MSWINDOWS}'TestWindows'{$ELSE}'TestUnix'{$ENDIF}
+);
+'@
+        (Get-RegistryUnitName $source) -join ',' | Should -BeExactly 'TestStart,TestAdded,TestWindows'
+    }
+
+    It 'rejects an empty registry unit list after masking comments' {
+        { Get-RegistryUnitName 'cUnits: array[0..0] of string = ({ empty });' } |
+            Should -Throw '*Empty generator cUnits list*'
+    }
+
+    It 'registers one base test from every registry source unit' {
+        $output = Join-Path $ScratchRoot 'complete-registry.inc'
+        [IO.File]::WriteAllText($target, $original)
+        $messages = & $Generator $repo $output 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($messages -join ' ')
+        $registry = [IO.File]::ReadAllText($output)
+        $registry | Should -Match "cGeneratedTestCount = $($units.Count);"
+        foreach ($unit in $units) {
+            $registry | Should -Match "RegisterTest\('$unit\.TBase\.Base',"
+        }
+    }
+
     It '<Name>' -ForEach @(
         @{ Name = 'ELSE branch of IFNDEF'; Extra = "[TestFixture]`nTExtra = class`n[Test] procedure Control;`n{`$IFNDEF FPC}`n[Test] procedure DelphiOnly;`n{`$ELSE}`n[Test] procedure Extra;`n{`$ENDIF}`nend;"; Expected = 0 },
         @{ Name = 'inline fixture'; Extra = "[TestFixture] TExtra = class`n[Test] procedure Extra;`nend;"; Expected = 0 },
