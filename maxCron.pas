@@ -1216,7 +1216,7 @@ type
     fExcludedDateSerials: TArray<Integer>;
     fHolidayReference: ICronHolidayReference;
     fHolidayCalendarId: string;
-    fHolidayDateSerials: TArray<Integer>;
+    fHolidayDays: TMaxCronHolidayDaySet;
     fBlackoutStartTime: TDateTime;
     fBlackoutEndTime: TDateTime;
     fNextScheduleNeedsResolve: Boolean;
@@ -2002,7 +2002,6 @@ resourcestring
   rsInvalidIntervalEligibility = 'Invalid interval eligibility arguments.';
   rsHolidayCalendarNotBound = 'Holiday calendar "%s" is not bound to event "%s".';
   rsHolidayCalendarIdRequired = 'A holiday calendar must have a non-blank ID.';
-  rsHolidaySnapshotLimit = 'Holiday calendar "%s" returned more than %d days.';
 
 function CronIntervalWindow(const aZone: ICronZoneRules;
   const aValidFrom, aValidTo: TDateTime): TCronIntervalWindow;
@@ -8134,58 +8133,22 @@ begin
   else Result := nil;
 end;
 
-function SnapshotHolidayDays(const aCalendar: IMaxCronHolidayCalendar;
-  const aId: string): TArray<Integer>;
-var
-  lFirst, lLast: TDateTime;
-  lHolidays: TArray<TMaxCronHoliday>;
-  lHoliday: TMaxCronHoliday;
-  lCount, i: Integer;
-begin
-  lFirst := EncodeDate(cMaxCronHolidayFirstYear, 1, 1);
-  lLast := EncodeDate(cMaxCronHolidayLastYear, 12, 31);
-  lHolidays := aCalendar.GetHolidays(lFirst, lLast);
-  if Length(lHolidays) > cMaxCronHolidayMaxDays then
-    raise EMaxCronHolidayError.CreateFmt(rsHolidaySnapshotLimit, [aId, cMaxCronHolidayMaxDays]);
-
-  Result := nil;
-  SetLength(Result, Length(lHolidays));
-  lCount := 0;
-  for lHoliday in lHolidays do
-    if (lHoliday.Date >= lFirst) and (lHoliday.Date < lLast + 1) then
-    begin
-      Result[lCount] := Trunc(lHoliday.Date);
-      Inc(lCount);
-    end;
-  SetLength(Result, lCount);
-  if lCount < 2 then Exit;
-  {$IFDEF FPC}TArrayHelper<Integer>.Sort(Result);{$ELSE}TArray.Sort<Integer>(Result);{$ENDIF}
-
-  lCount := 1;
-  for i := 1 to High(Result) do
-    if Result[i] <> Result[lCount - 1] then
-    begin
-      Result[lCount] := Result[i];
-      Inc(lCount);
-    end;
-  SetLength(Result, lCount);
-  {$IFOPT C+}
-  for i := 1 to High(Result) do Assert(Result[i - 1] < Result[i]);
-  {$ENDIF}
-end;
-
 procedure TmaxCronEvent.SetHolidayCalendar(const aValue: IMaxCronHolidayCalendar);
 var
   lNewReference, lPrevious: ICronHolidayReference;
+  lSource: IMaxCronHolidayDaySetSource;
   lId: string;
-  lDays: TArray<Integer>;
+  lDays, lOldDays: TMaxCronHolidayDaySet;
 begin
   if aValue <> nil then
   begin
     lId := aValue.Id;
     if Trim(lId) = '' then
       raise EMaxCronHolidayError.Create(rsHolidayCalendarIdRequired);
-    lDays := SnapshotHolidayDays(aValue, lId);
+    if Supports(aValue, IMaxCronHolidayDaySetSource, lSource) then
+      lDays := lSource.GetDaySet
+    else
+      lDays := SnapshotHolidayDays(aValue, lId);
     lNewReference := TCronHolidayReference.Create(aValue);
   end;
   fLock.Acquire;
@@ -8194,11 +8157,13 @@ begin
     lPrevious := fHolidayReference;
     fHolidayReference := lNewReference;
     fHolidayCalendarId := lId;
-    fHolidayDateSerials := lDays;
+    lOldDays := fHolidayDays;
+    fHolidayDays := lDays;
     ResetCronExclusionsLocked;
   finally
     fLock.Release;
   end;
+  Finalize(lOldDays);
   lPrevious := nil;
 end;
 
@@ -8282,69 +8247,14 @@ begin
 end;
 
 
-function ContainsDaySerial(const aDays: TArray<Integer>; const aDay: Int64): Boolean; inline;
-var
-  lLow, lHigh, lMid: Integer;
-begin
-  lLow := 0;
-  lHigh := High(aDays);
-  while lLow <= lHigh do
-  begin
-    lMid := (lLow + lHigh) shr 1;
-    if aDays[lMid] < aDay then
-      lLow := lMid + 1
-    else if aDays[lMid] > aDay then
-      lHigh := lMid - 1
-    else
-      Exit(True);
-  end;
-  Result := False;
-end;
-
-function DaySerialRunLast(const aDays: TArray<Integer>; const aDay: Int64; out aLast: Int64): Boolean;
-var
-  lLow, lHigh, lMid: Integer;
-  lKey: Int64;
-begin
-  lLow := 0;
-  lHigh := High(aDays);
-  while lLow <= lHigh do
-  begin
-    lMid := (lLow + lHigh) shr 1;
-    if aDays[lMid] < aDay then
-      lLow := lMid + 1
-    else if aDays[lMid] > aDay then
-      lHigh := lMid - 1
-    else begin
-      // Strictly increasing days make day[i] - i monotone. Equality
-      // extends exactly through the last day of the consecutive run.
-      lKey := aDay - lMid;
-      lLow := lMid;
-      lHigh := High(aDays);
-      while lLow < lHigh do
-      begin
-        lMid := (lLow + lHigh + 1) shr 1;
-        if Int64(aDays[lMid]) - lMid = lKey then
-          lLow := lMid
-        else
-          lHigh := lMid - 1;
-      end;
-      aLast := aDays[lLow];
-      Exit(True);
-    end;
-  end;
-  Result := False;
-end;
-
 function TmaxCronEvent.IsHolidayDueLocked(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
 var
   lZone: ICronZoneRules;
 begin
-  if Length(fHolidayDateSerials) = 0 then Exit(False);
+  if fHolidayDays.IsEmpty then Exit(False);
   lZone := fEventZone;
   if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then lZone := aHostZone;
-  Result := ContainsDaySerial(fHolidayDateSerials,
-    CronFloorDiv(lZone.UtcToLocalMs(aUtcMs), cCronMsPerDay));
+  Result := fHolidayDays.Contains(CronFloorDiv(lZone.UtcToLocalMs(aUtcMs), cCronMsPerDay));
 end;
 
 function SkipWeekend(const aDay: Int64): Int64; inline;
@@ -8362,7 +8272,7 @@ function TmaxCronEvent.NextEligibleDay(const aDay: Int64): Int64;
 var
   lPrevious, lLast: Int64;
 begin
-  if (Length(fExcludedDateSerials) = 0) and (Length(fHolidayDateSerials) = 0) then
+  if (Length(fExcludedDateSerials) = 0) and fHolidayDays.IsEmpty then
   begin
     if fWeekdaysOnly then Exit(SkipWeekend(aDay));
     Exit(aDay);
@@ -8372,7 +8282,7 @@ begin
   repeat
     lPrevious := Result;
     if DaySerialRunLast(fExcludedDateSerials, Result, lLast) then Result := lLast + 1;
-    if DaySerialRunLast(fHolidayDateSerials, Result, lLast) then Result := lLast + 1;
+    if fHolidayDays.TryRunLast(Result, lLast) then Result := lLast + 1;
     if fWeekdaysOnly then Result := SkipWeekend(Result);
   until Result = lPrevious;
 end;
@@ -8525,7 +8435,7 @@ begin
   aProvenUtcMs := aBaseUtcMs;
   lRunInGap := fDstSpringPolicy = TmaxCronDstSpringPolicy.dspRunAtNextValidTime;
   lResolvedDatesPtr := nil;
-  if fWeekdaysOnly or (Length(fExcludedDateSerials) <> 0) or (Length(fHolidayDateSerials) <> 0) or
+  if fWeekdaysOnly or (Length(fExcludedDateSerials) <> 0) or not fHolidayDays.IsEmpty or
     (fBlackoutStartTime <> fBlackoutEndTime) then
   begin
     lResolvedDates.FirstInRange := NamedFirstInRange;
@@ -9376,6 +9286,7 @@ var
   lScheduleProc: TmaxCronNotifyProc;
   lUserData: IInterface;
   lHoliday: ICronHolidayReference;
+  lHolidayDays: TMaxCronHolidayDaySet;
   lError: TCronCleanupError;
   i: Integer;
 begin
@@ -9390,7 +9301,8 @@ begin
     lHoliday := fHolidayReference;
     fHolidayReference := nil;
     fHolidayCalendarId := '';
-    fHolidayDateSerials := nil;
+    lHolidayDays := fHolidayDays;
+    fHolidayDays := Default(TMaxCronHolidayDaySet);
   finally
     fLock.Release;
   end;
@@ -9418,6 +9330,11 @@ begin
   end;
   try
     Finalize(lHoliday);
+  except
+    lError.Capture;
+  end;
+  try
+    Finalize(lHolidayDays);
   except
     lError.Capture;
   end;

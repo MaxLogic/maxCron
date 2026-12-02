@@ -1,4 +1,4 @@
-unit maxCron.Holidays;
+﻿unit maxCron.Holidays;
 
 {$I maxCron.inc}
 
@@ -51,7 +51,7 @@ type
   end;
 
   /// Implementations shared across threads must be thread-safe. Assigning a
-  /// calendar to an event reads Id and GetHolidays once on the assigning thread.
+  /// custom calendar to an event reads Id and GetHolidays once on the assigning thread.
   /// Assign the calendar again to refresh the event's snapshot.
   IMaxCronHolidayCalendar = interface
     ['{E5E3B44B-4929-4D7D-82A0-0F6E44D5AB50}']
@@ -62,6 +62,46 @@ type
     /// Inclusive date range, ascending, clamped to the window; empty when aLastDate < aFirstDate.
     function GetHolidays(const aFirstDate, aLastDate: TDateTime): TArray<TMaxCronHoliday>;
     property Id: string read GetId;
+  end;
+
+  /// Internal read-only handle. Only this unit can install storage, so a calendar
+  /// cannot supply its own implementation of the operations used under scheduler locks.
+  TMaxCronHolidayDaySet = record
+  strict private
+    type
+      IStorage = interface
+        function DayAt(const aIndex: Integer): Integer;
+        function LowerBound(const aDay: Int64): Integer;
+        function Contains(const aDay: Int64): Boolean;
+        function TryRunLast(const aDay: Int64; out aLast: Int64): Boolean;
+      end;
+    var
+      fStorage: IStorage;
+  private
+    type
+      TStorage = class sealed(TInterfacedObject, IStorage)
+      strict private
+        fDays: TArray<Integer>;
+      public
+        constructor Create(const aDays: TArray<Integer>);
+        function DayAt(const aIndex: Integer): Integer;
+        function LowerBound(const aDay: Int64): Integer;
+        function Contains(const aDay: Int64): Boolean;
+        function TryRunLast(const aDay: Int64; out aLast: Int64): Boolean;
+      end;
+    class function Adopt(const aDays: TArray<Integer>): TMaxCronHolidayDaySet; static;
+    function LowerBound(const aDay: Int64): Integer; inline;
+    function DayAt(const aIndex: Integer): Integer; inline;
+  public
+    function IsEmpty: Boolean; inline;
+    function Contains(const aDay: Int64): Boolean; inline;
+    function TryRunLast(const aDay: Int64; out aLast: Int64): Boolean; inline;
+  end;
+
+  /// Internal maxCron interface for sharing a prebuilt holiday day set.
+  IMaxCronHolidayDaySetSource = interface
+    ['{D80568BB-07CD-4A28-AB52-DCE606854E7D}']
+    function GetDaySet: TMaxCronHolidayDaySet;
   end;
 
   TMaxCronHolidays = class abstract
@@ -80,6 +120,11 @@ type
     /// Gregorian (Meeus/Jones/Butcher anonymous algorithm), years 1583..9999; raises outside.
     class function EasterSunday(const aYear: Integer): TDateTime; static;
   end;
+
+// Internal snapshot and consecutive-run lookup for the scheduler.
+function SnapshotHolidayDays(const aCalendar: IMaxCronHolidayCalendar;
+  const aId: string): TMaxCronHolidayDaySet;
+function DaySerialRunLast(const aDays: TArray<Integer>; const aDay: Int64; out aLast: Int64): Boolean;
 
 implementation
 
@@ -102,6 +147,7 @@ const
 resourcestring
   rsInvalidRule = 'Invalid holiday rule %d: %s';
   rsEmptyId = 'Holiday calendar ID is empty';
+  rsHolidaySnapshotLimit = 'Holiday calendar "%s" returned more than %d days.';
   rsTooManyDays = 'Holiday calendar expansion exceeds %d days';
   rsTooManyNameChars = 'Holiday calendar name storage exceeds %d characters';
   rsEasterYear = 'Gregorian Easter year %d is outside 1583..9999';
@@ -115,12 +161,12 @@ type
     NameIndex: Integer;
   end;
 
-  TMaxCronHolidayCalendar = class(TInterfacedObject, IMaxCronHolidayCalendar)
+  TMaxCronHolidayCalendar = class(TInterfacedObject, IMaxCronHolidayCalendar, IMaxCronHolidayDaySetSource)
   private
     fId: string;
-    fDays: TArray<Integer>;
+    fDays: TMaxCronHolidayDaySet;
     fNames: TArray<string>;
-    function LowerBound(const aDay: Integer): Integer;
+    function GetDaySet: TMaxCronHolidayDaySet;
     function GetId: string;
     function IsHoliday(const aDate: TDateTime): Boolean;
     function GetHolidays(const aFirstDate, aLastDate: TDateTime): TArray<TMaxCronHoliday>;
@@ -199,7 +245,7 @@ constructor TMaxCronHolidayCalendar.Create(const aId: string; const aDays: TArra
 begin
   inherited Create;
   fId := aId;
-  fDays := aDays;
+  fDays := TMaxCronHolidayDaySet.Adopt(aDays);
   fNames := aNames;
 end;
 
@@ -208,7 +254,23 @@ begin
   Result := fId;
 end;
 
-function TMaxCronHolidayCalendar.LowerBound(const aDay: Integer): Integer;
+function TMaxCronHolidayCalendar.GetDaySet: TMaxCronHolidayDaySet;
+begin
+  Result := fDays;
+end;
+
+constructor TMaxCronHolidayDaySet.TStorage.Create(const aDays: TArray<Integer>);
+begin
+  inherited Create;
+  fDays := aDays;
+end;
+
+function TMaxCronHolidayDaySet.TStorage.DayAt(const aIndex: Integer): Integer;
+begin
+  Result := fDays[aIndex];
+end;
+
+function TMaxCronHolidayDaySet.TStorage.LowerBound(const aDay: Int64): Integer;
 var
   lHigh, lMid: Integer;
 begin
@@ -224,16 +286,137 @@ begin
   end;
 end;
 
-function TMaxCronHolidayCalendar.IsHoliday(const aDate: TDateTime): Boolean;
+function TMaxCronHolidayDaySet.TStorage.Contains(const aDay: Int64): Boolean;
 var
-  lDay, i: Integer;
+  i: Integer;
+begin
+  i := LowerBound(aDay);
+  Result := (i < Length(fDays)) and (fDays[i] = aDay);
+end;
+
+function DaySerialRunLast(const aDays: TArray<Integer>; const aDay: Int64; out aLast: Int64): Boolean;
+var
+  lLow, lHigh, lMid: Integer;
+  lKey: Int64;
+begin
+  lLow := 0;
+  lHigh := High(aDays);
+  while lLow <= lHigh do
+  begin
+    lMid := (lLow + lHigh) shr 1;
+    if aDays[lMid] < aDay then
+      lLow := lMid + 1
+    else if aDays[lMid] > aDay then
+      lHigh := lMid - 1
+    else begin
+      // Strictly increasing days make day[i] - i monotone. Equality
+      // extends exactly through the last day of the consecutive run.
+      lKey := aDay - lMid;
+      lLow := lMid;
+      lHigh := High(aDays);
+      while lLow < lHigh do
+      begin
+        lMid := (lLow + lHigh + 1) shr 1;
+        if Int64(aDays[lMid]) - lMid = lKey then
+          lLow := lMid
+        else
+          lHigh := lMid - 1;
+      end;
+      aLast := aDays[lLow];
+      Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+function TMaxCronHolidayDaySet.TStorage.TryRunLast(const aDay: Int64; out aLast: Int64): Boolean;
+begin
+  Result := DaySerialRunLast(fDays, aDay, aLast);
+end;
+
+class function TMaxCronHolidayDaySet.Adopt(const aDays: TArray<Integer>): TMaxCronHolidayDaySet;
+begin
+  // Only fresh, sorted, unique arrays built by this unit reach this point.
+  Result := Default(TMaxCronHolidayDaySet);
+  if Length(aDays) <> 0 then
+    Result.fStorage := TStorage.Create(aDays);
+end;
+
+function TMaxCronHolidayDaySet.IsEmpty: Boolean;
+begin
+  Result := fStorage = nil;
+end;
+
+function TMaxCronHolidayDaySet.DayAt(const aIndex: Integer): Integer;
+begin
+  Result := fStorage.DayAt(aIndex);
+end;
+
+function TMaxCronHolidayDaySet.LowerBound(const aDay: Int64): Integer;
+begin
+  Result := fStorage.LowerBound(aDay);
+end;
+
+function TMaxCronHolidayDaySet.Contains(const aDay: Int64): Boolean;
+begin
+  if IsEmpty then Exit(False);
+  Result := fStorage.Contains(aDay);
+end;
+
+function TMaxCronHolidayDaySet.TryRunLast(const aDay: Int64; out aLast: Int64): Boolean;
+begin
+  if IsEmpty then Exit(False);
+  Result := fStorage.TryRunLast(aDay, aLast);
+end;
+
+function SnapshotHolidayDays(const aCalendar: IMaxCronHolidayCalendar;
+  const aId: string): TMaxCronHolidayDaySet;
+var
+  lFirst, lLast: TDateTime;
+  lDays: TArray<Integer>;
+  lHolidays: TArray<TMaxCronHoliday>;
+  lHoliday: TMaxCronHoliday;
+  lCount, i: Integer;
+begin
+  lFirst := EncodeDate(cMaxCronHolidayFirstYear, 1, 1);
+  lLast := EncodeDate(cMaxCronHolidayLastYear, 12, 31);
+  lHolidays := aCalendar.GetHolidays(lFirst, lLast);
+  if Length(lHolidays) > cMaxCronHolidayMaxDays then
+    raise EMaxCronHolidayError.CreateFmt(rsHolidaySnapshotLimit, [aId, cMaxCronHolidayMaxDays]);
+
+  lDays := nil;
+  SetLength(lDays, Length(lHolidays));
+  lCount := 0;
+  for lHoliday in lHolidays do
+    if (lHoliday.Date >= lFirst) and (lHoliday.Date < lLast + 1) then
+    begin
+      lDays[lCount] := Trunc(lHoliday.Date);
+      Inc(lCount);
+    end;
+  SetLength(lDays, lCount);
+  if lCount < 2 then Exit(TMaxCronHolidayDaySet.Adopt(lDays));
+  {$IFDEF FPC}TArrayHelper<Integer>.Sort(lDays);{$ELSE}TArray.Sort<Integer>(lDays);{$ENDIF}
+
+  lCount := 1;
+  for i := 1 to High(lDays) do
+    if lDays[i] <> lDays[lCount - 1] then
+    begin
+      lDays[lCount] := lDays[i];
+      Inc(lCount);
+    end;
+  SetLength(lDays, lCount);
+  {$IFOPT C+}
+  for i := 1 to High(lDays) do Assert(lDays[i - 1] < lDays[i]);
+  {$ENDIF}
+  Result := TMaxCronHolidayDaySet.Adopt(lDays);
+end;
+
+function TMaxCronHolidayCalendar.IsHoliday(const aDate: TDateTime): Boolean;
 begin
   Result := False;
   if IsNan(aDate) or (aDate < cFirstDay) or (aDate >= cLastDay + 1) then
     Exit;
-  lDay := Trunc(aDate);
-  i := LowerBound(lDay);
-  Result := (i < Length(fDays)) and (fDays[i] = lDay);
+  Result := fDays.Contains(Trunc(aDate));
 end;
 
 function TMaxCronHolidayCalendar.GetHolidays(const aFirstDate, aLastDate: TDateTime): TArray<TMaxCronHoliday>;
@@ -241,15 +424,15 @@ var
   lFirst, lLast, i: Integer;
 begin
   Result := nil;
-  if IsNan(aFirstDate) or IsNan(aLastDate) or (aLastDate < aFirstDate) or
+  if fDays.IsEmpty or IsNan(aFirstDate) or IsNan(aLastDate) or (aLastDate < aFirstDate) or
      (aLastDate < cFirstDay) or (aFirstDate >= cLastDay + 1) then
     Exit;
-  lFirst := LowerBound(Trunc(Max(aFirstDate, cFirstDay)));
-  lLast := LowerBound(Trunc(Min(aLastDate, cLastDay)) + 1);
+  lFirst := fDays.LowerBound(Trunc(Max(aFirstDate, cFirstDay)));
+  lLast := fDays.LowerBound(Trunc(Min(aLastDate, cLastDay)) + 1);
   SetLength(Result, lLast - lFirst);
   for i := lFirst to lLast - 1 do
   begin
-    Result[i - lFirst].Date := fDays[i];
+    Result[i - lFirst].Date := fDays.DayAt(i);
     Result[i - lFirst].Name := fNames[i];
   end;
 end;

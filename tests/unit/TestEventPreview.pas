@@ -101,6 +101,8 @@ type
     [Test] procedure HolidayRangeAcrossHolidays;
     [Test] procedure HolidayUsesEventLocalDate;
     [Test] procedure HolidayReplacementAndClear;
+    [Test] procedure HolidaySharedCalendarPreviewAndDispatch;
+    [Test] procedure HolidayCalendarMutationDoesNotAffectBoundEvents;
     [Test] procedure HolidaySnapshotAndLockSafety;
     [Test] procedure HolidaySnapshotReadFailureIsAtomic;
     [Test] procedure HolidayOldReferenceReleasedOutsideLock;
@@ -175,6 +177,12 @@ type
     function Eligible(const aRun: TInteractionRun): Boolean;
     function Admit(const aRun: TInteractionRun): Boolean;
     procedure Release;
+  end;
+
+  // Probe the former array interface by its original IID.
+  ILegacyHolidayDaySerials = interface
+    ['{D3ED1D8F-E880-4611-B5C8-1F870729F8CA}']
+    function GetDaySerials: TArray<Integer>;
   end;
 
   TPreviewStore = class(TInterfacedObject, IMaxCronScheduleStore)
@@ -1852,6 +1860,117 @@ begin
   Assert.IsTrue(fHolidayProbeDone.WaitFor(5000) = wrSignaled,
     'calendar was consulted while a scheduler lock was held');
   JoinHolidayProbe;
+end;
+
+procedure TTestEventPreview.HolidaySharedCalendarPreviewAndDispatch;
+var
+  lCalendar: IMaxCronHolidayCalendar;
+  lFirst, lSecond: IMaxCronEvent;
+  lHolidayUs, lFirstDueUs, lSecondDueUs: Int64;
+begin
+  lHolidayUs := UtcUs(2027, 3, 29, 0, 0);
+  lFirstDueUs := UtcUs(2027, 3, 30, 9, 0);
+  lSecondDueUs := UtcUs(2027, 3, 30, 10, 0);
+  Start(lHolidayUs);
+  try
+    SetMaxCronAdmissionHook(nil);
+    lFirst := AddEvent('0 9 * * 1-5', 'UTC');
+    lSecond := fCron.Add('second preview');
+    lSecond.EventPlan := '0 10 * * 1-5';
+    lSecond.TimeZoneId := 'UTC';
+    lSecond.InvokeMode := imMainThread;
+    lSecond.OnScheduleEvent := Observe;
+    lCalendar := TMaxCronHolidays.Profile('PL');
+    lFirst.HolidayCalendar := lCalendar;
+    lSecond.HolidayCalendar := lCalendar;
+    lFirst.Run;
+    lSecond.Run;
+
+    AssertInstants(lFirst.GetUpcomingRuns(1), [lFirstDueUs], 'first event preview');
+    AssertInstants(lSecond.GetUpcomingRuns(1), [lSecondDueUs], 'second event preview');
+    Assert.AreEqual<TDateTime>(Wall(lFirstDueUs), lFirst.NextSchedule, 'first event due');
+    Assert.AreEqual<TDateTime>(Wall(lSecondDueUs), lSecond.NextSchedule, 'second event due');
+    TickAt(UtcUs(2027, 3, 29, 10, 0));
+    Assert.AreEqual(0, fCount, 'neither event dispatched on Easter Monday');
+    TickAt(lFirstDueUs);
+    Assert.AreEqual(1, fCount);
+    TickAt(lSecondDueUs);
+    Assert.AreEqual(2, fCount);
+    AssertInstants(Copy(fFired, 0, fCount), [lFirstDueUs, lSecondDueUs], 'dispatch');
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.HolidayCalendarMutationDoesNotAffectBoundEvents;
+var
+  lCalendar: IMaxCronHolidayCalendar;
+  lFirst, lSecond: IMaxCronEvent;
+  lPeer: TmaxCron;
+  lNames: TArray<TMaxCronHoliday>;
+  lLegacy: ILegacyHolidayDaySerials;
+  lDays: TArray<Integer>;
+  lHoliday: TDateTime;
+  lFirstDueUs, lHolidayDueUs, lNextDueUs: Int64;
+begin
+  lHoliday := EncodeDate(2027, 6, 16);
+  lFirstDueUs := UtcUs(2027, 6, 15, 9, 0);
+  lHolidayDueUs := UtcUs(2027, 6, 16, 9, 0);
+  lNextDueUs := UtcUs(2027, 6, 17, 9, 0);
+  Start(UtcUs(2027, 6, 15, 0, 0));
+  lPeer := nil;
+  try
+    SetMaxCronAdmissionHook(nil);
+    lCalendar := TMaxCronHolidays.FromRules('one-day',
+      [TMaxCronHolidayRule.OneOff(2027, 6, 16, 'Holiday')]);
+    lFirst := AddEvent('0 9 * * *', 'UTC');
+    lFirst.HolidayCalendar := lCalendar;
+    lFirst.Run;
+    lPeer := TmaxCron.Create(ctPortable);
+    lSecond := lPeer.Add('peer');
+    lSecond.EventPlan := '0 9 * * *';
+    lSecond.TimeZoneId := 'UTC';
+    lSecond.InvokeMode := imMainThread;
+    lSecond.OnScheduleEvent := Observe;
+    lSecond.HolidayCalendar := lCalendar;
+    lSecond.Run;
+
+    lCalendar := lFirst.HolidayCalendar;
+    lNames := lCalendar.GetHolidays(lHoliday, lHoliday);
+    Assert.AreEqual<Integer>(1, Length(lNames));
+    lNames[0].Date := lHoliday + 1;
+    lNames[0].Name := 'changed';
+    if Supports(lCalendar, ILegacyHolidayDaySerials, lLegacy) then
+    begin
+      lDays := lLegacy.GetDaySerials;
+      Assert.AreEqual<Integer>(1, Length(lDays));
+      Inc(lDays[0]);
+    end;
+
+    Assert.IsTrue(lCalendar.IsHoliday(lHoliday), 'published data must not move the holiday');
+    lNames := lCalendar.GetHolidays(lHoliday, lHoliday);
+    Assert.AreEqual<Integer>(1, Length(lNames));
+    Assert.AreEqual('Holiday', lNames[0].Name);
+    AssertInstants(lFirst.GetRunsBetween(lHoliday, lHoliday + 2), [lNextDueUs], 'first range');
+    AssertInstants(lSecond.GetRunsBetween(lHoliday, lHoliday + 2), [lNextDueUs], 'peer range');
+    TickAt(lFirstDueUs);
+    lPeer.TickAtUtcUs(lFirstDueUs);
+    Assert.AreEqual<Integer>(2, fCount, 'both dispatched before the holiday');
+    TickAt(lHolidayDueUs);
+    lPeer.TickAtUtcUs(lHolidayDueUs);
+    Assert.AreEqual<Integer>(2, fCount, 'neither dispatched on the holiday');
+    TickAt(lNextDueUs);
+    lPeer.TickAtUtcUs(lNextDueUs);
+    AssertInstants(Copy(fFired, 0, fCount), [lFirstDueUs, lFirstDueUs, lNextDueUs, lNextDueUs],
+      'both schedulers dispatch on eligible dates');
+  finally
+    try
+      lSecond := nil;
+      lPeer.Free;
+    finally
+      Finish(nil);
+    end;
+  end;
 end;
 
 procedure TTestEventPreview.HolidaySnapshotAndLockSafety;

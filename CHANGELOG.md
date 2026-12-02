@@ -29,6 +29,7 @@ All notable user-visible changes to this project will be documented in this file
 
 ### Changed
 - Parsing `ExcludedDatesCsv` now sorts the dates once and removes duplicates in a single pass, speeding up large exclusion lists.
+- Events assigned the same library holiday calendar share one read-only snapshot of holiday dates.
 - Cron searches skip consecutive excluded dates together and resume from the last checked point after reaching the search limit. Events are disabled when no eligible occurrence remains through year 3000 or `ValidTo`. Re-enabling the event or changing its exclusions searches again. A host time-zone change restarts a pending cron search using the new host rules.
 - `WeekdaysOnly` and `ExcludedDatesCsv` use the resolved event-local date when a DST gap moves a cron occurrence across midnight.
 - Replacement restore validates and binds named rows before removing live schedules, so a binder exception leaves them unchanged. Saving omits unnamed events and returns the number of named events written. Both restore modes skip legacy unnamed rows.
