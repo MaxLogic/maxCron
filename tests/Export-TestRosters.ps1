@@ -155,6 +155,65 @@ Write-TestRoster -File (Join-Path $destination 'FpcOnly.txt') -Sources ($onlySou
 Write-TestRoster -File (Join-Path $destination 'FpcDefault.txt') -Sources $fpcSources -Names $registered
 Write-TestRoster -File (Join-Path $destination 'FpcLong.txt') -Sources $fpcSources -Names $registered
 
+$smokeIdentityPattern = 'smoke\.[0-9]+\.[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*'
+
+function Get-SmokeDiscoveryError {
+    param([string]$Name, [string]$Reason, [string]$Stdout, [string]$Stderr)
+    $failed = @(foreach ($stream in $Stdout, $Stderr) {
+        [regex]::Matches($stream, "(?m)^FAIL  ($smokeIdentityPattern)\r?$") | ForEach-Object { $_.Groups[1].Value }
+    })
+    $check = if ($failed.Count -gt 0) {
+        'failing check: ' + (($failed | Sort-Object -Unique) -join ', ')
+    } else {
+        'failing check could not be determined'
+    }
+    return [InvalidOperationException]::new("Smoke discovery failed for ${Name}: $check`n$Reason")
+}
+
+function Get-SmokeDiscoveryIdentity {
+    param([string]$Name, $Result)
+    $output = @{ Stdout = $Result.Stdout; Stderr = $Result.Stderr }
+    $stdoutLines = $Result.Stdout -split '\r?\n'
+    foreach ($line in ($Result.Stderr -split '\r?\n')) {
+        if ($line.TrimStart() -clike 'ROSTER_TEST*') {
+            throw (Get-SmokeDiscoveryError -Name $Name -Reason "identity record on stderr: $line" @output)
+        }
+    }
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($line in $stdoutLines) {
+        if ($line.TrimStart() -cnotlike 'ROSTER_TEST*') { continue }
+        if ($line -cnotmatch "^ROSTER_TEST ($smokeIdentityPattern)$") {
+            throw (Get-SmokeDiscoveryError -Name $Name -Reason "malformed stdout identity record: $line" @output)
+        }
+        if (-not $names.Add($Matches[1])) {
+            throw (Get-SmokeDiscoveryError -Name $Name -Reason "duplicate stdout identity record: $line" @output)
+        }
+    }
+    $counts = @{}
+    foreach ($kind in 'Found', 'Passed', 'Ignored', 'Failed', 'Errored') {
+        $summaries = @($stdoutLines | Where-Object { $_ -clike "Tests $kind*" })
+        if ($summaries.Count -eq 0) {
+            throw (Get-SmokeDiscoveryError -Name $Name -Reason "missing Tests $kind summary" @output)
+        }
+        $count = 0
+        if ($summaries.Count -ne 1 -or $summaries[0] -cnotmatch "^Tests $kind\s*:\s*([0-9]+)\s*$" -or
+            -not [int]::TryParse($Matches[1], [ref]$count)) {
+            throw (Get-SmokeDiscoveryError -Name $Name -Reason "invalid Tests $kind summary" @output)
+        }
+        $counts[$kind] = $count
+    }
+    if ($names.Count -ne $counts.Found) {
+        throw (Get-SmokeDiscoveryError -Name $Name -Reason "identity count $($names.Count) differs from Tests Found $($counts.Found)" @output)
+    }
+    if ($counts.Found -le 0 -or $counts.Passed -ne $counts.Found -or
+        $counts.Ignored -ne 0 -or $counts.Failed -ne 0 -or $counts.Errored -ne 0) {
+        throw (Get-SmokeDiscoveryError -Name $Name -Reason 'unsuccessful completion summary' @output)
+    }
+    return $names
+}
+
+$smokeNames = [ordered]@{}
+$smokeTimeoutMs = Get-RosterPhaseTimeout -Phase runner -Name smoke
 foreach ($heap in $false, $true) {
     $name = if ($heap) { 'FpcSmokeHeap' } else { 'FpcSmoke' }
     $out = Join-Path $OutputRoot $name
@@ -172,11 +231,29 @@ foreach ($heap in $false, $true) {
     if ($heap) { $defines += '-dMAXCRON_FPC_SMOKE_NOPOOL' }
     & $fpc.Compiler @fpcArgs @defines ('-FU' + $out) ('-FE' + $out) '-Sew' $path > (Join-Path $out 'build.log') 2>&1
     if ($LASTEXITCODE -ne 0) { throw ('Smoke discovery build failed: ' + $out) }
-    $lines = @(& (Join-Path $out 'SmokeDiscovery.exe'))
-    if ($LASTEXITCODE -ne 0) { throw ('Smoke discovery failed: ' + $out) }
-    $names = @($lines | Where-Object { $_.StartsWith('ROSTER_TEST ') } | ForEach-Object { $_.Substring(12) })
-    $sources = @(@('tests/fpc/maxCronFpcSmoke.dpr', 'tests/TestRoster.pas') | Where-Object { Test-Path -LiteralPath (Join-Path $repository $_) }) + $unitSources
-    Write-TestRoster -File (Join-Path $destination ($name + '.txt')) -Sources $sources -Names $names
+    try {
+        $result = Invoke-RosterChild -Executable (Join-Path $out 'SmokeDiscovery.exe') -WorkingDirectory $OutputRoot `
+            -Phase runner -Name $name -TimeoutMs $smokeTimeoutMs
+    } catch [TimeoutException] {
+        throw (Get-SmokeDiscoveryError -Name $name -Reason "timeout after $smokeTimeoutMs ms" `
+            -Stdout $_.Exception.Data['Stdout'] -Stderr $_.Exception.Data['Stderr'])
+    } catch {
+        throw (Get-SmokeDiscoveryError -Name $name -Reason ('runner could not start or complete: ' + $_.Exception.Message))
+    }
+    $reason = if ([string]::IsNullOrWhiteSpace($result.Text)) {
+        "no output, native exit $($result.ExitCode)"
+    } elseif ($result.ExitCode -ne 0) {
+        "native exit $($result.ExitCode)"
+    }
+    if ($reason) {
+        throw (Get-SmokeDiscoveryError -Name $name -Reason $reason -Stdout $result.Stdout -Stderr $result.Stderr)
+    }
+    $smokeNames[$name] = @(Get-SmokeDiscoveryIdentity -Name $name -Result $result)
+}
+# A failed second variant must leave the first variant's manifest untouched as well.
+$sources = @(@('tests/fpc/maxCronFpcSmoke.dpr', 'tests/TestRoster.pas') | Where-Object { Test-Path -LiteralPath (Join-Path $repository $_) }) + $unitSources
+foreach ($name in $smokeNames.Keys) {
+    Write-TestRoster -File (Join-Path $destination ($name + '.txt')) -Sources $sources -Names $smokeNames[$name]
 }
 $cohorts = @(
     @{ Name = 'DelphiDefaultGate'; Entries = @('DelphiStress', 'DelphiUnit', 'DelphiVcl') },

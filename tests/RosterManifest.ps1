@@ -317,6 +317,8 @@ function Wait-RosterProcess {
         $failure.Data['StderrComplete'] = $errComplete
         $failure.Data['ActiveProcesses'] = $active
         $failure.Data['Diagnostics'] = $diagnostics
+        if ($outComplete) { $failure.Data['Stdout'] = $Stdout.Result }
+        if ($errComplete) { $failure.Data['Stderr'] = $Stderr.Result }
         throw $failure
     }
 }
@@ -342,7 +344,7 @@ function Invoke-RosterChild {
         $text = $stdout.Result + $stderr.Result
         [Console]::Write($text)
         Write-RosterPhase $Phase $Name $process.ExitCode
-        return [pscustomobject]@{ ExitCode = $process.ExitCode; Text = $text }
+        return [pscustomobject]@{ ExitCode = $process.ExitCode; Text = $text; Stdout = $stdout.Result; Stderr = $stderr.Result }
     } finally { $process.Dispose() }
 }
 

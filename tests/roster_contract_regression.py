@@ -19,6 +19,31 @@ import time
 
 
 SYNTHETIC_FIXTURE_UNITS = ('TestSharedRoster', 'TestFpcShims', 'TestLocalZoneOs')
+SMOKE_EXPORT_CASES = {
+    'named': ("  WriteLn(StdErr, 'injected interval smoke diagnostic');\n"
+              "  Check(False, lPrefix + 'interval-fires');",
+              'FpcSmoke', 1, ('failing check: smoke.1.interval-fires', 'injected interval smoke diagnostic')),
+    'heap': ("  {$IFDEF MAXCRON_FPC_SMOKE_NOPOOL}\n"
+             "  Check(False, lPrefix + 'interval-fires');\n"
+             "  {$ELSE} Check(True, lPrefix + 'interval-fires'); {$ENDIF}",
+             'FpcSmokeHeap', 1, ('failing check: smoke.1.interval-fires',)),
+    'count': ("  Inc(gFound);\n  Inc(gPassed);",
+              'FpcSmoke', 0, ('identity count 15 differs from Tests Found 16',)),
+    'stderr-identity': ("  WriteLn(StdErr, 'ROSTER_TEST smoke.999.from-stderr');\n"
+                        "  Check(True, lPrefix + 'interval-fires');",
+                        'FpcSmoke', 0, ('identity record on stderr: ROSTER_TEST smoke.999.from-stderr',)),
+    'malformed': ("  WriteLn('ROSTER_TEST smoke.1.invalid identity');\n  Inc(gFound);\n  Inc(gPassed);",
+                  'FpcSmoke', 0, ('malformed stdout identity record: ROSTER_TEST smoke.1.invalid identity',)),
+    'crash': ('  RunError(216);', 'FpcSmoke', 216,
+              ('failing check could not be determined', 'native exit 216', 'Runtime error 216')),
+    'missing-summary': ('  Halt(0);', 'FpcSmoke', 0,
+                        ('failing check could not be determined', 'missing Tests Found summary')),
+    'no-output': ('  Halt(0);', 'FpcSmoke', 0,
+                  ('failing check could not be determined', 'no output')),
+    'timeout': ('  Sleep(10000);', 'FpcSmoke', 124,
+                ('failing check could not be determined', 'timeout after 750 ms',
+                 'active_processes=0 stdout_complete=True stderr_complete=True')),
+}
 FOUNDATION_SOURCE = Path('lib/MaxLogicFoundation')
 PASCAL_DIRECTIVE = r'\{\$[^}]*\}|\(\*\$[\s\S]*?\*\)'
 PASCAL_TOKENS = re.compile(
@@ -238,6 +263,9 @@ def main():
     parser.add_argument('--inject-compiler-failure', action='store_true')
     parser.add_argument('--controls-only', action='store_true')
     parser.add_argument('--check-stale-linux-exclusion', action='store_true')
+    parser.add_argument('--check-smoke-export-failure', nargs='?', const='all',
+                        choices=('all', *SMOKE_EXPORT_CASES))
+    parser.add_argument('--smoke-export-host', default='powershell.exe')
     parser.add_argument('--setup-only', action='store_true', help='Discover, validate controls and compile all distinct fixture variants without running negative cases')
     parser.add_argument('--contract-variant', choices=['enabled', 'disabled'], default='enabled', help='Disabled is a negative-case-only guard-removal mutation; setup and positive controls stay enabled')
     parser.add_argument('--inject-phase', choices=['generator','parity'])
@@ -391,6 +419,47 @@ end;
     instrument_builds(template)
     export = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', template / 'tests/Export-TestRosters.ps1',
               '-Compiler', args.compiler, '-DUnitXSource', args.dunitx, '-OutputRoot', scratch / 'discovery']
+    if args.check_smoke_export_failure:
+        cases = SMOKE_EXPORT_CASES if args.check_smoke_export_failure == 'all' else (args.check_smoke_export_failure,)
+        failure = "  Check(True, lPrefix + 'interval-fires');"
+        assert cheap.count(failure) == 1
+        errors = []
+        smoke_rosters = [template / 'tests/rosters' / f'{name}.txt' for name in ('FpcSmoke', 'FpcSmokeHeap')]
+        pristine = {path: path.read_bytes() for path in smoke_rosters}
+        for case in cases:
+            action, variant, native_exit, messages = SMOKE_EXPORT_CASES[case]
+            scenario = cheap if case != 'no-output' else cheap.replace("  Check(True, lPrefix + 'cron-fires');\n", '')
+            if case not in ('no-output', 'named', 'heap'):
+                action = ("  WriteLn('fixture stdout');\n  Flush(Output);\n"
+                          "  WriteLn(StdErr, 'fixture stderr');\n  Flush(StdErr);\n" + action)
+                messages += ('fixture stdout', 'fixture stderr')
+            action = f"  if aMode = imMainThread then\n  begin\n{action}\n  end\n  else\n{failure}"
+            write(smoke, body[:start] + scenario.replace(failure, action) + body[end:])
+            if case == 'timeout':
+                helper = template / 'tests/RosterManifest.ps1'
+                source = helper.read_text(encoding='utf-8-sig')
+                timeout = "if ($Name -like 'smoke*') { return 600000 }"
+                assert source.count(timeout) == 1
+                write(helper, source.replace(timeout, timeout.replace('600000', '750')))
+            code, text, log = run('smoke-export-' + case, [args.smoke_export_host, *export[1:]], template)
+            changed = [path.name for path, data in pristine.items() if not path.is_file() or path.read_bytes() != data]
+            if changed:
+                errors.append(f'{case} rewrote smoke rosters {changed}: {log}')
+                for path, data in pristine.items():
+                    path.write_bytes(data)
+            # PowerShell 7 adds a gutter to wrapped exception messages.
+            normalized = ' '.join(re.sub(r'(?m)^[ \t]+\|[ \t]*', '', text).split())
+            missing = [message for message in (*messages, f'ROSTER_PHASE phase=runner name={variant} native_exit={native_exit}')
+                       if message not in normalized]
+            if case == 'named' and not re.search(r'(?m)^FAIL {2}smoke\.1\.interval-fires$', text):
+                missing.append('raw runner stdout line: FAIL  smoke.1.interval-fires')
+            if code != 1 or missing:
+                errors.append(f'{case} exporter exit {code}, missing {missing}: {log}')
+            print(f'MATRIX_SMOKE_EXPORT case={case} exporter_exit={code} changed={len(changed)} missing={len(missing)}', flush=True)
+        if errors:
+            raise MatrixInfrastructureError('\n'.join(errors))
+        return 0
+
     code, _, log = run('manifest-export', export, template)
     if code:
         raise RuntimeError('Native control discovery failed: ' + log)
