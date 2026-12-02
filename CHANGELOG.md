@@ -28,6 +28,7 @@ All notable user-visible changes to this project will be documented in this file
 - Benchmark modes for interval accuracy and CPU (`--mode=interval --interval-ms=N`), real-time idle process CPU with configurable far-future event counts and engines, and per-second firing latency with immutable per-occurrence due times and raw due/callback timestamps. Interval runs measure lateness from each callback's scheduled due time and count misses and duplicates by due slot; the 10 ms and 100 ms Linux runs met the 1.5 ms median bound with no missed or doubled slots. An empty duration run writes its CSV row and exits with code 1. The benchmarks also run as Delphi Linux64 binaries; `DEVELOPMENT.md` records the Win64 and WSL2 results.
 
 ### Changed
+- Parsing `ExcludedDatesCsv` now sorts the dates once and removes duplicates in a single pass, speeding up large exclusion lists.
 - Cron searches skip consecutive excluded dates together and resume from the last checked point after reaching the search limit. Events are disabled when no eligible occurrence remains through year 3000 or `ValidTo`. Re-enabling the event or changing its exclusions searches again. A host time-zone change restarts a pending cron search using the new host rules.
 - `WeekdaysOnly` and `ExcludedDatesCsv` use the resolved event-local date when a DST gap moves a cron occurrence across midnight.
 - Replacement restore validates and binds named rows before removing live schedules, so a binder exception leaves them unchanged. Saving omits unnamed events and returns the number of named events written. Both restore modes skip legacy unnamed rows.
@@ -55,6 +56,7 @@ All notable user-visible changes to this project will be documented in this file
 - Reorganized the README around using the library, with a console quick start and corrected examples. Build, test and benchmark documentation moved to `DEVELOPMENT.md`.
 
 ### Fixed
+- `Clear`, `Delete`, and replacement restore finish releasing removed events and drain pending recovery work when a callback reference, user-data interface, or holiday calendar raises during release. The first exception is propagated at its original address.
 - On Windows, shared-job state writes can recover from error 1224 when a reader has a mapped view of a stale temporary state file. Failed writes preserve the last committed state.
 - `Free` reports a drain timeout when scheduler work outlasts its grace period. Calling `Free` from one of the scheduler's own callbacks still raises immediately.
 - An edit inside an interval expiry callback now rechecks the remaining batch. Explicit disable cancels its outstanding tickets, and changed validity bounds suppress slots outside the revised window.

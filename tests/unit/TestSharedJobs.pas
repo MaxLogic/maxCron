@@ -108,6 +108,9 @@ type
     [Test] procedure ManagedReferenceReentryMatrix;
     [Test] procedure ManagedReferenceFreeMatrix;
     [Test] procedure ExceptionDuringRemovalStillDrainsRecovery;
+    [Test] procedure ClearReleasesAllAfterDestructorFailure;
+    [Test] procedure ReplaceReleasesAllAfterDestructorFailure;
+    [Test] procedure GeneratedRemovalReleaseFailures;
   end;
 
 implementation
@@ -119,7 +122,7 @@ uses
   System.Classes, System.IOUtils, System.SyncObjs, System.SysUtils,
   {$IFDEF LINUX}Posix.Unistd,{$ENDIF}
   {$ENDIF}
-  maxCron.Coordination.FileLock, maxCron.Internal.TimeZone, TestZoneFakes;
+  maxCron.Coordination.FileLock, maxCron.Holidays, maxCron.Internal.TimeZone, TestZoneFakes;
 
 const
   cKey = 'nightly';
@@ -2650,6 +2653,561 @@ begin
   // prevent the compiler from freeing the instance under test.
   if Result = 0 then raise EManagedRemovalFailure.Create('expected destructor failure');
 end;
+
+type
+  TRemovalReleaseProbe = record
+    Order: Integer;
+    FirstError: Pointer;
+    Cleaning: Boolean;
+  end;
+  PRemovalReleaseProbe = ^TRemovalReleaseProbe;
+
+  TRemovalReleaseObject = class(TInterfacedObject)
+  private
+    fProbe: PRemovalReleaseProbe;
+    fIndex: Integer;
+  public
+    constructor Create(const aProbe: PRemovalReleaseProbe; const aIndex: Integer);
+    destructor Destroy; override;
+    procedure FreeInstance; override;
+  end;
+
+constructor TRemovalReleaseObject.Create(const aProbe: PRemovalReleaseProbe; const aIndex: Integer);
+begin
+  inherited Create;
+  fProbe := aProbe;
+  fIndex := aIndex;
+end;
+
+destructor TRemovalReleaseObject.Destroy;
+begin
+  fProbe^.Order := fProbe^.Order * 10 + fIndex;
+  inherited;
+end;
+
+procedure TRemovalReleaseObject.FreeInstance;
+var
+  lError: EManagedRemovalFailure;
+  lProbe: PRemovalReleaseProbe;
+  lIndex: Integer;
+begin
+  lProbe := fProbe;
+  lIndex := fIndex;
+  inherited;
+  // Raise from destructor cleanup after the instance itself has been freed.
+  if not lProbe^.Cleaning and ((lIndex = 2) or (lIndex = 3)) then
+  begin
+    lError := EManagedRemovalFailure.CreateFmt('release %d', [lIndex]);
+    if lIndex = 2 then lProbe^.FirstError := Pointer(lError);
+    raise lError;
+  end;
+end;
+
+procedure CheckAllRemovedEventsReleased(const aReplace: Boolean);
+var
+  lCron: TmaxCron;
+  lEvents: array[1..4] of IMaxCronEvent;
+  lRemaining: TArray<IMaxCronEvent>;
+  lProbe: TRemovalReleaseProbe;
+  lCaught: Boolean;
+  i: Integer;
+begin
+  lProbe := Default(TRemovalReleaseProbe);
+  lCron := TmaxCron.Create(ctPortable);
+  try
+    if aReplace then
+    begin
+      lCron.ScheduleStore := TSharedJobsStore.Create;
+      lCron.Add('replacement');
+      Assert.AreEqual(1, lCron.SaveScheduleState);
+      lCron.Clear;
+    end;
+    for i := Low(lEvents) to High(lEvents) do
+    begin
+      lEvents[i] := lCron.Add('removed ' + IntToStr(i));
+      lEvents[i].UserDataInterface := TRemovalReleaseObject.Create(@lProbe, i);
+    end;
+
+    lCaught := False;
+    try
+      if aReplace then
+        lCron.RestoreScheduleState(True)
+      else
+        lCron.Clear;
+    except
+      on E: EManagedRemovalFailure do
+      begin
+        lCaught := True;
+        Assert.AreEqual('release 2', string(E.Message));
+        Assert.IsTrue(Pointer(E) = lProbe.FirstError, 'Must re-raise the original exception');
+      end;
+    end;
+    Assert.IsTrue(lCaught, 'Must propagate the middle destructor failure');
+    // Keep references to the removed events so their eventual destruction
+    // cannot mask a skipped explicit release by Clear or replacement restore.
+    Assert.AreEqual(1234, lProbe.Order, 'All removed events must release their user data in order');
+    lRemaining := lCron.Snapshot;
+    if aReplace then
+    begin
+      Assert.AreEqual(1, Integer(Length(lRemaining)));
+      Assert.AreEqual('replacement', lRemaining[0].Name);
+    end else begin
+      Assert.AreEqual(0, Integer(Length(lRemaining)));
+    end;
+  finally
+    // RED and the stop-on-first-error mutant leave the later references
+    // attached. Release them explicitly without masking the assertion.
+    lProbe.Cleaning := True;
+    for i := Low(lEvents) to High(lEvents) do
+      if lEvents[i] <> nil then
+      begin
+        lEvents[i].UserDataInterface := nil;
+        lEvents[i] := nil;
+      end;
+    lCron.Free;
+  end;
+end;
+
+procedure TTestSharedJobs.ClearReleasesAllAfterDestructorFailure;
+begin
+  CheckAllRemovedEventsReleased(False);
+end;
+
+procedure TTestSharedJobs.ReplaceReleasesAllAfterDestructorFailure;
+begin
+  CheckAllRemovedEventsReleased(True);
+end;
+
+type
+  TRemovalPath = (rpClear, rpDeleteId, rpDeleteName, rpDeleteEvent, rpReplace);
+  TRemovedResource = (rrSchedule, rrData, rrHoliday, rrFollower);
+
+  PRemovalMatrixProbe = ^TRemovalMatrixProbe;
+  TRemovalMatrixProbe = record
+    ReleaseOrder: array[1..3 * (Ord(High(TRemovedResource)) + 1)] of Integer;
+    Released, Raised, ErrorsFreed, Invoked: Integer;
+    FirstError: Pointer;
+    Cleaning: Boolean;
+  end;
+
+  TRemovalMatrixError = class(Exception)
+  private
+    fProbe: PRemovalMatrixProbe;
+  public
+    constructor Create(const aProbe: PRemovalMatrixProbe; const aNumber: Integer);
+    destructor Destroy; override;
+  end;
+
+  TRemovalMatrixValue = class(TInterfacedObject)
+  private
+    fProbe: PRemovalMatrixProbe;
+    fNumber: Integer;
+    fRaises: Boolean;
+  public
+    constructor Create(const aProbe: PRemovalMatrixProbe; const aNumber: Integer; const aRaises: Boolean);
+    procedure FreeInstance; override;
+  end;
+
+  TRemovalMatrixCalendar = class(TRemovalMatrixValue, IMaxCronHolidayCalendar)
+  public
+    function GetId: string;
+    function IsHoliday(const aDate: TDateTime): Boolean;
+    function GetHolidays(const aFirstDate, aLastDate: TDateTime): TArray<TMaxCronHoliday>;
+  end;
+
+  IRemovalMatrixClosure = interface(IInterface)
+    procedure Invoke(aSender: IMaxCronEvent);
+  end;
+
+  TRemovalMatrixClosure = class(TRemovalMatrixValue, IRemovalMatrixClosure)
+  public
+    procedure Invoke(aSender: IMaxCronEvent);
+  end;
+
+procedure RaiseScheduleReleaseError(const aError: TRemovalMatrixError);
+begin
+  raise aError at @RaiseScheduleReleaseError;
+end;
+
+procedure RaiseDataReleaseError(const aError: TRemovalMatrixError);
+begin
+  raise aError at @RaiseDataReleaseError;
+end;
+
+procedure RaiseHolidayReleaseError(const aError: TRemovalMatrixError);
+begin
+  raise aError at @RaiseHolidayReleaseError;
+end;
+
+procedure RaiseFollowerReleaseError(const aError: TRemovalMatrixError);
+begin
+  raise aError at @RaiseFollowerReleaseError;
+end;
+
+const
+  cResourcesPerRemovedEvent = Ord(High(TRemovedResource)) + 1;
+
+function RemovalResourceKind(const aNumber: Integer): TRemovedResource;
+begin
+  Result := TRemovedResource((aNumber - 1) mod cResourcesPerRemovedEvent);
+end;
+
+constructor TRemovalMatrixError.Create(const aProbe: PRemovalMatrixProbe; const aNumber: Integer);
+begin
+  inherited Create('removed resource ' + IntToStr(aNumber));
+  fProbe := aProbe;
+end;
+
+destructor TRemovalMatrixError.Destroy;
+begin
+  Inc(fProbe^.ErrorsFreed);
+  inherited;
+end;
+
+constructor TRemovalMatrixValue.Create(const aProbe: PRemovalMatrixProbe;
+  const aNumber: Integer; const aRaises: Boolean);
+begin
+  inherited Create;
+  fProbe := aProbe;
+  fNumber := aNumber;
+  fRaises := aRaises;
+end;
+
+procedure TRemovalMatrixValue.FreeInstance;
+var
+  lProbe: PRemovalMatrixProbe;
+  lNumber: Integer;
+  lRaises: Boolean;
+  lError: TRemovalMatrixError;
+begin
+  lProbe := fProbe;
+  lNumber := fNumber;
+  lRaises := fRaises;
+  inherited;
+  Inc(lProbe^.Released);
+  if lProbe^.Released <= High(lProbe^.ReleaseOrder) then
+    lProbe^.ReleaseOrder[lProbe^.Released] := lNumber;
+  if lRaises and not lProbe^.Cleaning then
+  begin
+    Inc(lProbe^.Raised);
+    lError := TRemovalMatrixError.Create(lProbe, lNumber);
+    if lProbe^.Raised = 1 then lProbe^.FirstError := Pointer(lError);
+    case RemovalResourceKind(lNumber) of
+      rrSchedule: RaiseScheduleReleaseError(lError);
+      rrData: RaiseDataReleaseError(lError);
+      rrHoliday: RaiseHolidayReleaseError(lError);
+      rrFollower: RaiseFollowerReleaseError(lError);
+    end;
+  end;
+end;
+
+function TRemovalMatrixCalendar.GetId: string;
+begin
+  Result := 'removal matrix';
+end;
+
+function TRemovalMatrixCalendar.IsHoliday(const aDate: TDateTime): Boolean;
+begin
+  Result := False;
+end;
+
+function TRemovalMatrixCalendar.GetHolidays(const aFirstDate, aLastDate: TDateTime): TArray<TMaxCronHoliday>;
+begin
+  Result := nil;
+end;
+
+procedure TRemovalMatrixClosure.Invoke(aSender: IMaxCronEvent);
+begin
+  Inc(fProbe^.Invoked);
+end;
+
+procedure AttachRemovalMatrixClosure(const aEvent: IMaxCronEvent; const aProbe: PRemovalMatrixProbe;
+  const aNumber: Integer; const aRaises: Boolean);
+var
+  lOwner: IRemovalMatrixClosure;
+  lProc: TmaxCronNotifyProc;
+begin
+  lOwner := TRemovalMatrixClosure.Create(aProbe, aNumber, aRaises);
+  // Both compilers represent a method reference as an interface. Use an
+  // explicit owner so a throwing final release cannot leak a synthetic
+  // compiler-generated capture object before the scheduler can handle it.
+  lOwner._AddRef;
+  Move(lOwner, lProc, SizeOf(Pointer));
+  aEvent.OnScheduleProc := lProc;
+end;
+
+procedure AttachRemovalMatrixResources(const aEvent: IMaxCronEvent; const aProbe: PRemovalMatrixProbe;
+  const aBase, aFirst, aSecond: Integer);
+  function Raises(const aResource: TRemovedResource): Boolean;
+  begin
+    Result := (aBase + Ord(aResource) = aFirst) or (aBase + Ord(aResource) = aSecond);
+  end;
+begin
+  aEvent.OverlapMode := omSerialize;
+  Assert.IsTrue(aEvent.RunNow, 'Queue the nonthrowing main-thread head');
+  AttachRemovalMatrixClosure(aEvent, aProbe, aBase + Ord(rrFollower), Raises(rrFollower));
+  Assert.IsTrue(aEvent.RunNow, 'Queue a serialized follower');
+  AttachRemovalMatrixClosure(aEvent, aProbe, aBase + Ord(rrSchedule), Raises(rrSchedule));
+  aEvent.UserDataInterface := TRemovalMatrixValue.Create(aProbe, aBase + Ord(rrData), Raises(rrData));
+  aEvent.HolidayCalendar := TRemovalMatrixCalendar.Create(aProbe, aBase + Ord(rrHoliday), Raises(rrHoliday));
+end;
+
+type
+  TRemovalMatrixCase = class
+  private
+    fFixture: TTestSharedJobs;
+    fPath: TRemovalPath;
+    fEventCount, fTarget, fFirst, fSecond: Integer;
+    fEvents: array[1..3] of IMaxCronEvent;
+    fProbe: TRemovalMatrixProbe;
+    fDrain, fCaught: TEvent;
+    fWorker: TThread;
+    fErrorCount, fPublished, fPendingAtDrain: Integer;
+    fWasDrained, fEarlyError, fIdentity: Boolean;
+    fAddress: Pointer;
+    fExceptionClass: TClass;
+    fMessage: string;
+    function IsRemoved(const aIndex: Integer): Boolean;
+    procedure AtAdmission(const aEvent: IMaxCronEvent; const aPhase: Integer);
+    procedure Remove;
+    procedure HoldRecoveryWrite;
+    function Check: string;
+  public
+    constructor Create(const aFixture: TTestSharedJobs; const aPath: TRemovalPath;
+      const aEventCount, aTarget, aFirst, aSecond: Integer);
+    function Run: string;
+  end;
+
+constructor TRemovalMatrixCase.Create(const aFixture: TTestSharedJobs; const aPath: TRemovalPath;
+  const aEventCount, aTarget, aFirst, aSecond: Integer);
+begin
+  inherited Create;
+  fFixture := aFixture;
+  fPath := aPath;
+  fEventCount := aEventCount;
+  fTarget := aTarget;
+  fFirst := aFirst;
+  fSecond := aSecond;
+end;
+
+function TRemovalMatrixCase.IsRemoved(const aIndex: Integer): Boolean;
+begin
+  Result := (fTarget = 0) or (aIndex = fTarget);
+end;
+
+procedure TRemovalMatrixCase.AtAdmission(const aEvent: IMaxCronEvent; const aPhase: Integer);
+begin
+  if aPhase = cCronBeforePendingPublishForTests then Inc(fPublished);
+  if (aEvent = nil) and (aPhase = cCronRecoveryDrainWaitForTests) then
+  begin
+    fPendingAtDrain := GetMaxCronPendingFreeCountForTests(fFixture.fA);
+    fDrain.SetEvent;
+  end;
+end;
+
+procedure TRemovalMatrixCase.Remove;
+var
+  i: Integer;
+  lCron: TmaxCron;
+begin
+  lCron := fFixture.fA;
+  for i := 1 to fEventCount do
+    if IsRemoved(i) then
+      AttachRemovalMatrixResources(fEvents[i], @fProbe, (i - 1) * cResourcesPerRemovedEvent + 1, fFirst, fSecond);
+  try
+    case fPath of
+      rpClear: lCron.Clear;
+      rpDeleteId: lCron.Delete(fEvents[fTarget].Id);
+      rpDeleteName: lCron.Delete(fEvents[fTarget].Name);
+      rpDeleteEvent: lCron.Delete(fEvents[fTarget]);
+      rpReplace: lCron.RestoreScheduleState(True);
+    end;
+  except
+    on E: Exception do
+    begin
+      Inc(fErrorCount);
+      fExceptionClass := E.ClassType;
+      fMessage := E.Message;
+      fIdentity := Pointer(E) = fProbe.FirstError;
+      fAddress := ExceptAddr;
+      fCaught.SetEvent;
+    end;
+  end;
+end;
+
+procedure TRemovalMatrixCase.HoldRecoveryWrite;
+begin
+  fWorker := TThread.CreateAnonymousThread(procedure begin Remove; end);
+  fWorker.FreeOnTerminate := False;
+  fWorker.Start;
+  fWasDrained := fDrain.WaitFor(1500) = wrSignaled;
+  fEarlyError := fCaught.WaitFor(0) = wrSignaled;
+end;
+
+function TRemovalMatrixCase.Check: string;
+const
+  cRaiseSites: array[TRemovedResource] of Pointer = (
+    @RaiseScheduleReleaseError, @RaiseDataReleaseError,
+    @RaiseHolidayReleaseError, @RaiseFollowerReleaseError);
+var
+  lRemaining: TArray<IMaxCronEvent>;
+  lExpected, lFirstResource, i, j: Integer;
+  lOrder: Boolean;
+begin
+  Result := '';
+  if not fWasDrained or fEarlyError then Result := Result + ' drain';
+  AssertState(fFixture.fFake, cInstant - 5 * cSecond, cInstant - 5 * cSecond);
+  lExpected := 0;
+  lOrder := True;
+  for i := 1 to fEventCount do
+    if IsRemoved(i) then
+    begin
+      lFirstResource := (i - 1) * cResourcesPerRemovedEvent + 1;
+      for j := lFirstResource to lFirstResource + cResourcesPerRemovedEvent - 1 do
+      begin
+        Inc(lExpected);
+        lOrder := lOrder and (fProbe.ReleaseOrder[lExpected] = j);
+      end;
+    end;
+  if not lOrder or (fProbe.Released <> lExpected) then Result := Result + ' releases';
+  if fProbe.Invoked <> 0 then Result := Result + ' invocation';
+  if (fErrorCount <> 1) or not fIdentity or (fExceptionClass <> TRemovalMatrixError) or
+    (fMessage <> 'removed resource ' + IntToStr(fFirst)) then Result := Result + ' first';
+  if fAddress <> cRaiseSites[RemovalResourceKind(fFirst)] then Result := Result + ' address';
+  lExpected := 1 + Ord(fSecond <> 0);
+  if (fProbe.Raised <> lExpected) or (fProbe.ErrorsFreed <> lExpected) then Result := Result + ' errors';
+  // Only the writer can remain pinned when the drain begins. Its normal
+  // completion must empty the remaining pending-free entry.
+  if (fPendingAtDrain <> Ord(IsRemoved(1))) or
+    (GetMaxCronPendingFreeCountForTests(fFixture.fA) <> 0) then
+    Result := Result + ' flush';
+  lRemaining := fFixture.fA.Snapshot;
+  case fPath of
+    rpClear: if Length(lRemaining) <> 0 then Result := Result + ' registry';
+    rpReplace: if (Length(lRemaining) <> 1) or (lRemaining[0].Name <> 'replacement') then
+      Result := Result + ' registry';
+  else
+    if Length(lRemaining) <> fEventCount - 1 then Result := Result + ' registry';
+    for i := 0 to High(lRemaining) do
+      if lRemaining[i] = fEvents[fTarget] then Result := Result + ' deleted target';
+  end;
+end;
+
+function TRemovalMatrixCase.Run: string;
+var
+  lCron: TmaxCron;
+  lExpected, i: Integer;
+begin
+  fFixture.Start;
+  try
+    fPendingAtDrain := -1;
+    fDrain := TEvent.Create(nil, True, False, '');
+    fCaught := TEvent.Create(nil, True, False, '');
+    lCron := fFixture.fA;
+    if fPath = rpReplace then
+    begin
+      lCron.Add('replacement');
+      Assert.AreEqual(1, lCron.SaveScheduleState);
+      lCron.Clear;
+    end;
+    fEvents[1] := fFixture.AddEvent(lCron);
+    fEvents[1].CrashPolicy := cpSkip;
+    fEvents[1].Run;
+    for i := 2 to fEventCount do
+    begin
+      fEvents[i] := lCron.Add('removed ' + IntToStr(i));
+      fEvents[i].EventPlan := cPlan;
+      fEvents[i].InvokeMode := imMainThread;
+      fEvents[i].OnScheduleEvent := fFixture.RecordRun;
+      fEvents[i].Run;
+    end;
+    fFixture.fFake.Seed(cKey, cInstant - 5 * cSecond, 0);
+    SetMaxCronAdmissionHook(
+      procedure(const aEvent: IMaxCronEvent; const aPhase: Integer)
+      begin
+        AtAdmission(aEvent, aPhase);
+      end);
+    lCron.RunCoordinator := TBeforeClaimCoordinator.Create(fFixture.fFake, nil, 1,
+      procedure(const aState: TmaxCronRunState)
+      begin
+        HoldRecoveryWrite;
+      end);
+    fFixture.Tick(lCron, -1);
+    Assert.IsTrue(fWorker <> nil, 'Recovery must hold an active write');
+    fWorker.WaitFor;
+    if fWorker.FatalException <> nil then Assert.Fail(Exception(fWorker.FatalException).Message);
+    lExpected := fEventCount;
+    if fTarget <> 0 then lExpected := 1;
+    Assert.AreEqual(lExpected, fPublished, 'One follower must be queued for each removed event');
+    FreeAndNil(fWorker);
+    while CheckSynchronize(0) do
+    begin
+    end;
+    Result := Check;
+  finally
+    fProbe.Cleaning := True;
+    fWorker.Free;
+    fFixture.Finish;
+    for i := 1 to fEventCount do fEvents[i] := nil;
+    fCaught.Free;
+    fDrain.Free;
+  end;
+end;
+
+procedure TTestSharedJobs.GeneratedRemovalReleaseFailures;
+var
+  lPath: TRemovalPath;
+  lEventCount, lTarget, lFirst, lIndex, lCases, lFailures: Integer;
+  lLow, lHigh: Integer;
+  lFailureSummary: string;
+
+  procedure RunCase(const aSecond: Integer);
+  var
+    lCase: TRemovalMatrixCase;
+    lResult: string;
+  begin
+    Inc(lCases);
+    lCase := TRemovalMatrixCase.Create(Self, lPath, lEventCount, lTarget, lFirst, aSecond);
+    try
+      lResult := lCase.Run;
+    finally
+      lCase.Free;
+    end;
+    if lResult <> '' then
+    begin
+      Inc(lFailures);
+      lFailureSummary := lFailureSummary + Format('%d %d/%d/%d %d+%d:%s',
+        [lCases, Ord(lPath), lEventCount, lTarget, lFirst, aSecond, lResult]) + sLineBreak;
+    end;
+  end;
+
+begin
+  lCases := 0;
+  lFailures := 0;
+  lFailureSummary := '';
+  for lPath := Low(TRemovalPath) to High(TRemovalPath) do
+    for lEventCount := 2 to 3 do
+      for lTarget := 0 to lEventCount do
+      begin
+        if (lTarget = 0) <> (lPath in [rpClear, rpReplace]) then Continue;
+        if lTarget = 0 then
+        begin
+          lLow := 1;
+          lHigh := lEventCount * cResourcesPerRemovedEvent;
+        end else begin
+          lLow := (lTarget - 1) * cResourcesPerRemovedEvent + 1;
+          lHigh := lTarget * cResourcesPerRemovedEvent;
+        end;
+        for lFirst := lLow to lHigh do
+        begin
+          RunCase(0);
+          for lIndex := lFirst + 1 to lHigh do RunCase(lIndex);
+        end;
+      end;
+  Assert.AreEqual(378, lCases, 'Generated cleanup cases');
+  Assert.AreEqual(0, lFailures, lFailureSummary);
+end;
+
 
 procedure TTestSharedJobs.ExceptionDuringRemovalStillDrainsRecovery;
 var

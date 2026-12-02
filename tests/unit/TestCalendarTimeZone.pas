@@ -58,6 +58,9 @@ type
     procedure Exclusion_ExcludedDatesCsv_SkipsListedDays;
 
     [Test]
+    procedure Exclusion_ExcludedDatesCsv_MatchesReference;
+
+    [Test]
     procedure Exclusion_BlackoutWindow_SkipsBlockedHours;
 
     [Test]
@@ -98,6 +101,105 @@ end;
 procedure TTestCalendarTimeZone.ObserveExceptPlan(aSender: IMaxCronEvent);
 begin
   aSender.Tag := aSender.Tag + 1;
+end;
+
+procedure TTestCalendarTimeZone.Exclusion_ExcludedDatesCsv_MatchesReference;
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lSeed, lCase, lCount, lOffset, i: Integer;
+  lFirst: TDateTime;
+  lOffsets: TArray<Integer>;
+  lCsv: string;
+
+  procedure Check(const aCsv: string; const aOffsets: array of Integer);
+  var
+    lExpected, lActual: TArray<Integer>;
+    lOffset, lSerial, lPosition, lCount, i: Integer;
+  begin
+    SetLength(lExpected, Length(aOffsets));
+    lCount := 0;
+    for lOffset in aOffsets do
+    begin
+      lSerial := Trunc(lFirst) + lOffset;
+      // The scheduler's existing date conversion clamps nonpositive dates.
+      if lSerial < 0 then lSerial := 0;
+      lPosition := 0;
+      while (lPosition < lCount) and (lExpected[lPosition] < lSerial) do
+        Inc(lPosition);
+      if (lPosition < lCount) and (lExpected[lPosition] = lSerial) then
+        Continue;
+      for i := lCount downto lPosition + 1 do
+        lExpected[i] := lExpected[i - 1];
+      lExpected[lPosition] := lSerial;
+      Inc(lCount);
+    end;
+    lEvent.ExcludedDatesCsv := aCsv;
+    lActual := GetMaxCronExcludedDatesForTests(lEvent);
+    Assert.AreEqual(Trim(aCsv), lEvent.ExcludedDatesCsv);
+    Assert.AreEqual(lCount, Integer(Length(lActual)), 'Unique date count');
+    for i := 0 to lCount - 1 do
+      Assert.AreEqual(lExpected[i], lActual[i], 'Sorted date at index ' + IntToStr(i));
+  end;
+
+  procedure CheckInvalid(const aToken: string; const aError: TClass; const aMessage: string = '');
+  var
+    lActual: TArray<Integer>;
+    lRaised: Boolean;
+  begin
+    lRaised := False;
+    try
+      lEvent.ExcludedDatesCsv := '1900-01-01,' + aToken;
+    except
+      on E: Exception do
+      begin
+        lRaised := True;
+        Assert.IsTrue(E.ClassType = aError, 'Error class for ' + aToken);
+        if aMessage <> '' then Assert.AreEqual(aMessage, E.Message);
+      end;
+    end;
+    Assert.IsTrue(lRaised, 'Expected invalid date error for ' + aToken);
+    Assert.AreEqual('1900-01-02', lEvent.ExcludedDatesCsv);
+    lActual := GetMaxCronExcludedDatesForTests(lEvent);
+    Assert.AreEqual(1, Integer(Length(lActual)));
+    Assert.AreEqual(Integer(Trunc(lFirst)) + 1, lActual[0]);
+  end;
+
+begin
+  lCron := TmaxCron.Create(ctPortable);
+  try
+    lEvent := lCron.Add('Excluded date CSV reference');
+    lFirst := EncodeDate(1900, 1, 1);
+    Check('', []);
+    Check('  , , ', []);
+    Check(' 1900-01-01 ', [0]);
+    Check('1900-01-02,1900-01-02,,1900-01-02', [1, 1, 1]);
+    Check('1900-01-02,1899-12-29,1900-01-01,1899-12-30', [1, -3, 0, -2]);
+
+    lSeed := 24601;
+    for lCase := 1 to 64 do
+    begin
+      lCount := 48 + lCase;
+      SetLength(lOffsets, lCount);
+      lCsv := '';
+      for i := 0 to lCount - 1 do
+      begin
+        lSeed := (lSeed * 25173 + 13849) and $FFFF;
+        lOffset := (lSeed shr 8) mod 32 - 8;
+        lOffsets[i] := lOffset;
+        if i <> 0 then lCsv := lCsv + ',';
+        lCsv := lCsv + FormatDateTime('yyyy-mm-dd', lFirst + lOffset);
+      end;
+      Check(lCsv, lOffsets);
+    end;
+
+    Check('1900-01-02', [1]);
+    CheckInvalid('1900-1-01', Exception, 'Invalid excluded date; expected YYYY-MM-DD');
+    CheckInvalid('1900-0x-01', EConvertError);
+    CheckInvalid('1900-02-29', EConvertError);
+  finally
+    lCron.Free;
+  end;
 end;
 
 procedure TTestCalendarTimeZone.ExceptPlan_EventSkipsMatchedOccurrences;

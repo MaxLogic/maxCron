@@ -1214,7 +1214,11 @@ stores can implement `IMaxCronScheduleStore`.
 Only named events are persisted. `SaveScheduleState` omits unnamed events and
 returns the number of events saved. Both restore modes skip unnamed rows in
 older stores. A replacement restore validates the named rows before changing
-live events.
+live events. If a callback reference, user-data interface, or holiday calendar
+raises during release, the scheduler finishes releasing the removed events and
+waits for pending recovery commits. It then propagates the first exception at
+its original address. The restored events are already installed. `Clear` and
+`Delete` follow the same cleanup order.
 
 Restore validates and installs an enabled event's saved due before deciding
 whether it can run. An eligible overdue cron or interval occurrence follows its

@@ -750,6 +750,7 @@ function MaxCronIntervalSelectForTests(const aZone: ICronZoneRules; const aFromL
 function MaxCronIntervalFirstUtcMsForTests(const aZone: ICronZoneRules; const aFromLocalMs: Int64): Int64;
 function CurrentMaxCronOccurrenceForTests(out aUtcUs, aMonoDueUs: Int64): Boolean;
 function GetMaxCronPersistenceClockForTests(out aUtcUs, aMonoUs: Int64): Boolean;
+function GetMaxCronExcludedDatesForTests(const aEvent: IMaxCronEvent): TArray<Integer>;
 procedure SetMaxCronMonotonicClockHook(const aHook: TmaxCronClockHook);
 function OpenMaxCronSettleTicketForTests(const aEvent: IMaxCronEvent;
   const aThroughUs: Int64; const aThroughAtSettle: Boolean = False): UInt64;
@@ -786,6 +787,7 @@ procedure SetMaxCronAdmissionHook(const aHook: TmaxCronAdmissionHook);
 procedure ResetMaxCronExecutionCountsForTests;
 function GetMaxCronExecutionCountsForTests: TMaxCronExecutionCountsForTests;
 function GetMaxCronLiveExecutionsForTests(const aCron: TmaxCron): Integer;
+function GetMaxCronPendingFreeCountForTests(const aCron: TmaxCron): Integer;
 function GetMaxCronExecutionChargesForTests(const aEvent: IMaxCronEvent): UInt64;
 function GetMaxCronCompletedThroughForTests(const aEvent: IMaxCronEvent): Int64;
 procedure KeepMaxCronAsyncAliveForTests(const aCron: TmaxCron; const aReference: IInterface);
@@ -1110,7 +1112,15 @@ type
     fCalendar: IMaxCronHolidayCalendar;
   public
     constructor Create(const aCalendar: IMaxCronHolidayCalendar);
+    procedure FreeInstance; override;
     function GetCalendar: IMaxCronHolidayCalendar;
+  end;
+
+  TCronCleanupError = record
+    Error: TObject;
+    Address: Pointer;
+    procedure Capture;
+    procedure RaiseIfAny;
   end;
 
   TCronIntervalWindow = record
@@ -1832,6 +1842,29 @@ begin
   end;
 end;
 
+function GetMaxCronPendingFreeCountForTests(const aCron: TmaxCron): Integer;
+begin
+  aCron.fItemsLock.Acquire;
+  try
+    Result := aCron.fPendingFree.Count;
+  finally
+    aCron.fItemsLock.Release;
+  end;
+end;
+
+function GetMaxCronExcludedDatesForTests(const aEvent: IMaxCronEvent): TArray<Integer>;
+var
+  lEvent: TmaxCronEvent;
+begin
+  if not TryGetCronEvent(aEvent, lEvent) then raise Exception.Create('Expected maxCron event');
+  lEvent.fLock.Acquire;
+  try
+    Result := Copy(lEvent.fExcludedDateSerials);
+  finally
+    lEvent.fLock.Release;
+  end;
+end;
+
 function OpenMaxCronSettleTicketForTests(const aEvent: IMaxCronEvent;
   const aThroughUs: Int64; const aThroughAtSettle: Boolean): UInt64;
 var
@@ -2193,6 +2226,31 @@ end;
 function TCronHolidayReference.GetCalendar: IMaxCronHolidayCalendar;
 begin
   Result := fCalendar;
+end;
+
+procedure TCronHolidayReference.FreeInstance;
+var
+  lCalendar: IMaxCronHolidayCalendar;
+begin
+  // Transfer ownership without running user code until the wrapper is freed.
+  Pointer(lCalendar) := Pointer(fCalendar);
+  Pointer(fCalendar) := nil;
+  inherited;
+  Finalize(lCalendar);
+end;
+
+procedure TCronCleanupError.Capture;
+begin
+  if Error = nil then
+  begin
+    Error := TObject(AcquireExceptionObject);
+    Address := ExceptAddr;
+  end;
+end;
+
+procedure TCronCleanupError.RaiseIfAny;
+begin
+  if Error <> nil then raise Error at Address;
 end;
 
 constructor TmaxCronEvent.Create;
@@ -3922,26 +3980,32 @@ begin
 end;
 
 procedure TmaxCron.CompleteEventRemoval(const aRemoved: array of IMaxCronEvent);
-
-  procedure ReleaseAndFlush;
-  var
-    lEvent: IMaxCronEvent;
+var
+  lError: TCronCleanupError;
+  i: Integer;
+begin
+  lError := Default(TCronCleanupError);
+  // Finish all cleanup before propagating the first exception. Explicit
+  // handlers also keep a cleanup exception from masking an earlier one.
+  for i := 0 to High(aRemoved) do
   begin
     try
-      for lEvent in aRemoved do ReleaseRemovedEvent(lEvent);
-    finally
-      FlushPendingFree;
+      ReleaseRemovedEvent(aRemoved[i]);
+    except
+      lError.Capture;
     end;
   end;
-
-begin
-  // Keep the drain outside the cleanup frame. Delphi Linux64 can skip an
-  // outer finally in the same frame when inner cleanup raises on normal exit.
   try
-    ReleaseAndFlush;
-  finally
-    AwaitRecoveryCommits;
+    FlushPendingFree;
+  except
+    lError.Capture;
   end;
+  try
+    AwaitRecoveryCommits;
+  except
+    lError.Capture;
+  end;
+  lError.RaiseIfAny;
 end;
 
 procedure TmaxCron.Clear;
@@ -7770,54 +7834,105 @@ begin
   end;
 end;
 
+procedure SortExcludedDateSerials(var aDates: TArray<Integer>; const aCount: Integer);
+var
+  lLast, lLargest: Integer;
+
+  procedure SiftDown(const aRoot, aLength: Integer);
+  var
+    lRoot, lChild, lDate: Integer;
+  begin
+    lRoot := aRoot;
+    lDate := aDates[lRoot];
+    while lRoot < aLength div 2 do
+    begin
+      lChild := 2 * lRoot + 1;
+      if (lChild + 1 < aLength) and (aDates[lChild + 1] > aDates[lChild]) then
+        Inc(lChild);
+      if aDates[lChild] <= lDate then Break;
+      aDates[lRoot] := aDates[lChild];
+      lRoot := lChild;
+    end;
+    aDates[lRoot] := lDate;
+  end;
+
+begin
+  // The Delphi RTL quicksort can take quadratic time on user-supplied orderings.
+  for lLast := aCount div 2 - 1 downto 0 do
+    SiftDown(lLast, aCount);
+  for lLast := aCount - 1 downto 1 do
+  begin
+    lLargest := aDates[0];
+    aDates[0] := aDates[lLast];
+    aDates[lLast] := lLargest;
+    SiftDown(0, lLast);
+  end;
+end;
+
 procedure TmaxCronEvent.ParseExcludedDatesCsv(const aValue: string; out aDateSerials: TArray<Integer>);
 var
-  lItems: TArray<string>;
-  lDates: TList<Integer>;
-  lIndex: Integer;
-  lToken: string;
-  lYear: Integer;
-  lMonth: Integer;
-  lDay: Integer;
-  lDash1: Integer;
-  lDash2: Integer;
-  lDate: TDateTime;
-  lSerial: Integer;
+  lDates: TArray<Integer>;
+  lStart, lSeparator, lIndex, lCount, lUnique: Integer;
+
+  procedure AppendDate(const aText: string);
+  var
+    lToken: string;
+    lYear, lMonth, lDay, lDash1, lDash2: Integer;
+    lDate: TDateTime;
+  begin
+    lToken := Trim(aText);
+    if lToken = '' then Exit;
+    lDash1 := Pos('-', lToken);
+    lDash2 := LastDelimiter('-', lToken);
+    if (Length(lToken) <> 10) or (lDash1 <> 5) or (lDash2 <> 8) then
+      raise Exception.Create('Invalid excluded date; expected YYYY-MM-DD');
+    lYear := CronStrToInt(Copy(lToken, 1, 4));
+    lMonth := CronStrToInt(Copy(lToken, 6, 2));
+    lDay := CronStrToInt(Copy(lToken, 9, 2));
+    lDate := EncodeDate(lYear, lMonth, lDay);
+    if lCount = Length(lDates) then
+    begin
+      if lCount = 0 then
+        SetLength(lDates, 16)
+      else
+        SetLength(lDates, 2 * lCount);
+    end;
+    lDates[lCount] := CronFloorDiv(CronDateTimeToMs(lDate), cCronMsPerDay);
+    Inc(lCount);
+  end;
+
 begin
   SetLength(aDateSerials, 0);
-  if Trim(aValue) = '' then
-    Exit;
-
-  lItems := CronSplitChar(aValue, ',');
-  lDates := TList<Integer>.Create;
-  try
-    for lIndex := 0 to Length(lItems) - 1 do
+  lCount := 0;
+  lStart := 1;
+  while lStart <= Length(aValue) do
+  begin
+    lSeparator := Pos(',', aValue, lStart);
+    if lSeparator = 0 then
     begin
-      lToken := Trim(lItems[lIndex]);
-      if lToken = '' then
-        Continue;
-      lDash1 := Pos('-', lToken);
-      lDash2 := LastDelimiter('-', lToken);
-      if (Length(lToken) <> 10) or (lDash1 <> 5) or (lDash2 <> 8) then
-        raise Exception.Create('Invalid excluded date; expected YYYY-MM-DD');
-      lYear := CronStrToInt(Copy(lToken, 1, 4));
-      lMonth := CronStrToInt(Copy(lToken, 6, 2));
-      lDay := CronStrToInt(Copy(lToken, 9, 2));
-      lDate := EncodeDate(lYear, lMonth, lDay);
-      lSerial := CronFloorDiv(CronDateTimeToMs(lDate), cCronMsPerDay);
-      if lDates.IndexOf(lSerial) < 0 then
-        lDates.Add(lSerial);
+      AppendDate(Copy(aValue, lStart, MaxInt));
+      Break;
     end;
-    lDates.Sort;
-    SetLength(aDateSerials, lDates.Count);
-    for lIndex := 0 to lDates.Count - 1 do
-    begin
-      aDateSerials[lIndex] := lDates[lIndex];
-      if lIndex > 0 then Assert(aDateSerials[lIndex - 1] < aDateSerials[lIndex]);
-    end;
-  finally
-    lDates.Free;
+    AppendDate(Copy(aValue, lStart, lSeparator - lStart));
+    if lSeparator = Length(aValue) then Break;
+    lStart := lSeparator + 1;
   end;
+  if lCount = 0 then Exit;
+
+  SortExcludedDateSerials(lDates, lCount);
+  lUnique := 1;
+  for lIndex := 1 to lCount - 1 do
+    if lDates[lIndex] <> lDates[lUnique - 1] then
+    begin
+      lDates[lUnique] := lDates[lIndex];
+      Inc(lUnique);
+    end;
+  SetLength(lDates, lUnique);
+  aDateSerials := lDates;
+  {$IFOPT C+}
+  for lIndex := 1 to High(aDateSerials) do
+    Assert(aDateSerials[lIndex - 1] < aDateSerials[lIndex]);
+  {$ENDIF}
 end;
 
 
@@ -9257,10 +9372,12 @@ end;
 procedure TmaxCronEvent.ReleasePendingDestroy;
 var
   lPending: TArray<ICronExecution>;
-  lExecution: ICronExecution;
+  lExecution: TCronExecution;
   lScheduleProc: TmaxCronNotifyProc;
   lUserData: IInterface;
   lHoliday: ICronHolidayReference;
+  lError: TCronCleanupError;
+  i: Integer;
 begin
   fLock.Acquire;
   try
@@ -9278,15 +9395,49 @@ begin
     fLock.Release;
   end;
 
-  for lExecution in lPending do
+  lError := Default(TCronCleanupError);
+  for i := 0 to High(lPending) do
   begin
-    lExecution.AsObject.Finish(TCronExecutionState.cesPending, TCronExecutionState.cesDiscarded);
+    try
+      lPending[i].AsObject.Finish(TCronExecutionState.cesPending, TCronExecutionState.cesDiscarded);
+    except
+      lError.Capture;
+    end;
   end;
   // Clear each local before invoking its final release. FPC interface
   // assignment can leave the destination unchanged if _Release raises.
-  Finalize(lScheduleProc);
-  Finalize(lUserData);
-  Finalize(lHoliday);
+  try
+    Finalize(lScheduleProc);
+  except
+    lError.Capture;
+  end;
+  try
+    Finalize(lUserData);
+  except
+    lError.Capture;
+  end;
+  try
+    Finalize(lHoliday);
+  except
+    lError.Capture;
+  end;
+  for i := 0 to High(lPending) do
+  begin
+    // Discarded followers exclusively belong to this removal. Release their
+    // callbacks before destroying the execution wrappers.
+    lExecution := lPending[i].AsObject;
+    try
+      Finalize(lExecution.fOnProc);
+    except
+      lError.Capture;
+    end;
+    try
+      Finalize(lPending[i]);
+    except
+      lError.Capture;
+    end;
+  end;
+  lError.RaiseIfAny;
 end;
 
 function TmaxCronEvent.CanFreeNow: Boolean;
