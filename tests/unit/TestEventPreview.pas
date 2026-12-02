@@ -78,6 +78,10 @@ type
     [Test] procedure BlackoutStart_EditBeforeExecutionStart;
     [Test] procedure BlackoutEnd_EditBeforeExecutionStart;
     [Test] procedure ExceptPlan_EditKeepsEligibleShiftedDue;
+    [Test] procedure ScheduleClockHooksOutsideLocks;
+    [Test] procedure GeneratedScheduleClockInterleavings;
+    [Test] procedure SetterResamplesClockAfterInterveningEdit;
+    [Test] procedure RestoreClockRechecksDeletion;
     [Test] procedure ExceptPlan_ClockHookOutsideEventLock;
     [Test] procedure EqualExceptPlanDoesNotReadClock;
     [Test] procedure ExceptPlan_ResamplesClockAfterConcurrentEdit;
@@ -146,7 +150,7 @@ type
 implementation
 
 uses
-  {$IFDEF FPC}Generics.Collections, SysUtils,{$ELSE}System.Generics.Collections, System.SysUtils,{$ENDIF}
+  {$IFDEF FPC}Generics.Collections, SysUtils, TypInfo,{$ELSE}System.Generics.Collections, System.SysUtils, System.TypInfo,{$ENDIF}
   maxCron.Holidays, TestRunCoordinatorFakes, TestZoneFakes;
 
 const
@@ -1202,6 +1206,772 @@ begin
     begin
       aEvent.ExceptPlan := '30 2 29 * *';
     end, '30 2 * * * * 0 1', 'Europe/Warsaw', UtcUs(2027, 3, 28, 1, 0), UtcUs(2027, 3, 28, 1, 0), True);
+end;
+
+type
+  TScheduleClockEdit = (scePlan, sceEnable, sceValidFrom, sceValidTo, sceDayMatch, sceZone,
+    sceDstSpring, sceDstFall, sceWeekdays, sceExcludedDates, sceHoliday, sceBlackoutStart,
+    sceBlackoutEnd, sceDialect, sceRun, sceRestoreMerge, sceRestoreReplace, sceIntervalUtc,
+    sceIntervalMono, sceIntervalWall, sceIntervalRestore, sceFixedDelayCompletion, sceResume, sceDefaultDayMatch, sceIntervalLegacyRestore);
+
+procedure TTestEventPreview.ScheduleClockHooksOutsideLocks;
+const
+  cReadBoundMs = 1000;
+var
+  lEdit: TScheduleClockEdit;
+  lExpected, lActual: TDateTime;
+  lReport, lName: string;
+
+  function Exercise(const aEdit: TScheduleClockEdit; const aBlock: Boolean;
+    out aWait: TWaitResult; out aCalls: Integer): TDateTime;
+  var
+    lEvent: IMaxCronEvent;
+    lReader: TThread;
+    lRead, lReadDone: TEvent;
+    lClock: TmaxCronClockHook;
+    lWait: TWaitResult;
+    lCalls, lSnapshotCount: Integer;
+    lRow: TMaxCronPersistedEvent;
+    lStore: IMaxCronScheduleStore;
+    lEnabled: Boolean;
+
+    procedure ArmClock;
+    begin
+      case aEdit of
+        sceIntervalMono: SetMaxCronMonotonicClockHook(lClock);
+        sceIntervalWall: SetMaxCronWallClockHook(lClock);
+      else
+        SetMaxCronUtcClockHook(lClock);
+      end;
+    end;
+
+  begin
+    Start(UtcUs(2027, 3, 7, 8, 0));
+    try
+      lRead := TEvent.Create(nil, True, False, '');
+      lReadDone := TEvent.Create(nil, True, False, '');
+      lReader := nil;
+      try
+        lCalls := 0;
+        lWait := wrError;
+        lSnapshotCount := -1;
+        lEnabled := False;
+        if aBlock then
+        begin
+          lReader := TThread.CreateAnonymousThread(
+            procedure
+            begin
+              if lRead.WaitFor(cVirtualWatchdogMs) = wrSignaled then
+              begin
+                if lEvent <> nil then lEnabled := lEvent.Enabled;
+                lSnapshotCount := Length(fCron.Snapshot);
+                lReadDone.SetEvent;
+              end;
+            end);
+          lReader.FreeOnTerminate := False;
+          lReader.Start;
+        end;
+        lClock :=
+          function: Int64
+          begin
+            Inc(lCalls);
+            if aBlock and (lCalls = 1) then
+            begin
+              lRead.SetEvent;
+              lWait := lReadDone.WaitFor(cReadBoundMs);
+            end;
+            case aEdit of
+              sceIntervalMono: Result := fTimer.MonoUs;
+              sceIntervalWall: Result := CronDateTimeToInstantUs(Wall(fTimer.UtcUs));
+            else
+              Result := fTimer.UtcUs;
+            end;
+          end;
+        try
+          if aEdit in [sceRestoreMerge, sceRestoreReplace, sceIntervalRestore, sceIntervalLegacyRestore] then
+          begin
+            lRow := Default(TMaxCronPersistedEvent);
+            lRow.Name := 'clock restore';
+            lRow.Enabled := True;
+            lRow.TimeZoneId := 'UTC';
+            lRow.EventPlan := '0 9 * * *';
+            if aEdit in [sceIntervalRestore, sceIntervalLegacyRestore] then
+            begin
+              lRow.EventPlan := '@every 1000ms';
+              if aEdit = sceIntervalRestore then
+                lRow.CompletedThrough := CronInstantUsToDateTime(fTimer.UtcUs)
+              else
+                lRow.NextSchedule := Wall(fTimer.UtcUs + cSecondUs);
+            end;
+            lStore := TPreviewStore.Create;
+            lStore.Save([lRow]);
+            fCron.ScheduleStore := lStore;
+            Assert.AreEqual(1, fCron.RestoreScheduleState(aEdit = sceRestoreReplace,
+              procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+              begin
+                lEvent := aEvent;
+                Assert.AreEqual('clock restore', aState.Name);
+                SetMaxCronUtcClockHook(lClock);
+              end));
+          end else begin
+            if aEdit in [sceIntervalUtc, sceIntervalMono, sceIntervalWall, sceFixedDelayCompletion] then
+            begin
+              if aEdit = sceFixedDelayCompletion then
+                lEvent := fCron.AddInterval('clock interval', 1000, ivFixedDelay)
+              else
+                lEvent := fCron.AddInterval('clock interval', 1000);
+            end else
+              lEvent := AddEvent('0 9 * * *', 'UTC');
+            if not (aEdit in [sceEnable, sceRun, sceIntervalUtc, sceIntervalMono, sceIntervalWall]) then
+              lEvent.Run;
+            if aEdit = sceResume then Assert.IsTrue(lEvent.Pause);
+            if aEdit = sceFixedDelayCompletion then
+            begin
+              lEvent.InvokeMode := imMainThread;
+              lEvent.OnScheduleProc :=
+                procedure(aSender: IMaxCronEvent)
+                begin
+                  Assert.IsTrue(aSender.Enabled);
+                  SetMaxCronUtcClockHook(lClock);
+                end;
+            end else
+              ArmClock;
+            case aEdit of
+              scePlan: lEvent.EventPlan := '0 10 * * *';
+              sceEnable: lEvent.Enabled := True;
+              sceValidFrom: lEvent.ValidFrom := Wall(fTimer.UtcUs + 2 * cHourUs);
+              sceValidTo: lEvent.ValidTo := Wall(fTimer.UtcUs + 2 * cHourUs);
+              sceDayMatch: lEvent.DayMatchMode := dmOr;
+              sceDefaultDayMatch: fCron.DefaultDayMatchMode := dmOr;
+              sceZone: lEvent.TimeZoneId := 'UTC-01:00';
+              sceDstSpring: lEvent.DstSpringPolicy := dspRunAtNextValidTime;
+              sceDstFall: lEvent.DstFallPolicy := dfpRunTwice;
+              sceWeekdays: lEvent.WeekdaysOnly := True;
+              sceExcludedDates: lEvent.ExcludedDatesCsv := '2027-03-07';
+              sceHoliday: lEvent.HolidayCalendar := TMaxCronHolidays.FromRules('closure', [
+                TMaxCronHolidayRule.OneOff(2027, 3, 7, 'Closed')]);
+              sceBlackoutStart: lEvent.BlackoutStartTime := EncodeTime(8, 0, 0, 0);
+              sceBlackoutEnd: lEvent.BlackoutEndTime := EncodeTime(10, 0, 0, 0);
+              sceDialect: lEvent.Dialect := cdStandard;
+              sceRun, sceIntervalUtc, sceIntervalMono, sceIntervalWall: lEvent.Run;
+              sceFixedDelayCompletion:
+                begin
+                  fTimer.Start(fCron);
+                  fTimer.RunUntil(fTimer.MonoUs + cSecondUs);
+                end;
+              sceResume: Assert.IsTrue(lEvent.Resume);
+            end;
+          end;
+          aWait := lWait;
+          aCalls := lCalls;
+          case aEdit of
+            scePlan: lEvent.EventPlan := lEvent.EventPlan;
+            sceEnable: lEvent.Enabled := lEvent.Enabled;
+            sceZone: lEvent.TimeZoneId := lEvent.TimeZoneId;
+            sceDialect: lEvent.Dialect := lEvent.Dialect;
+          end;
+          Assert.AreEqual(aCalls, lCalls, 'equal assignment did not sample');
+        finally
+          SetMaxCronUtcClockHook(function: Int64 begin Result := fTimer.UtcUs; end);
+          SetMaxCronMonotonicClockHook(function: Int64 begin Result := fTimer.MonoUs; end);
+          SetMaxCronWallClockHook(function: Int64 begin Result := CronDateTimeToInstantUs(Wall(fTimer.UtcUs)); end);
+          lClock := nil;
+          if lReader <> nil then
+          begin
+            lRead.SetEvent;
+            lReader.WaitFor;
+          end;
+        end;
+        if aBlock then
+        begin
+          Assert.IsTrue(lSnapshotCount >= 0, 'reader finished');
+          if aWait = wrSignaled then
+            Assert.IsTrue(lEnabled = not (aEdit in [sceEnable, sceRun, sceRestoreMerge,
+              sceRestoreReplace, sceIntervalUtc, sceIntervalMono, sceIntervalWall, sceIntervalRestore,
+              sceIntervalLegacyRestore]),
+              'reader observed the state before mutation');
+        end;
+        Result := lEvent.NextSchedule;
+        Assert.IsTrue(Result > 0, 'operation produced a schedule');
+      finally
+        if (aEdit = sceFixedDelayCompletion) and (lEvent <> nil) then lEvent.OnScheduleProc := nil;
+        lEvent := nil;
+        lReader.Free;
+        lReadDone.Free;
+        lRead.Free;
+      end;
+    finally
+      Finish(nil);
+    end;
+  end;
+
+var
+  lWait: TWaitResult;
+  lCalls: Integer;
+begin
+  lReport := '';
+  for lEdit := Low(TScheduleClockEdit) to High(TScheduleClockEdit) do
+  begin
+    lName := string(GetEnumName(TypeInfo(TScheduleClockEdit), Ord(lEdit)));
+    try
+      lExpected := Exercise(lEdit, False, lWait, lCalls);
+      Assert.IsTrue(lCalls > 0, 'reference reached its clock');
+      lActual := Exercise(lEdit, True, lWait, lCalls);
+      if lEdit <> sceFixedDelayCompletion then Assert.AreEqual(1, lCalls, 'one clock read')
+      else Assert.IsTrue(lCalls > 0, 'completion reached the clock');
+      Assert.AreEqual<TDateTime>(lExpected, lActual, 'schedule agrees with the unblocked reference');
+      Assert.IsTrue(lWait = wrSignaled, 'reader timed out while the hook was blocked');
+      System.Writeln('SCHEDULE_CLOCK PASS ', lName, ' calls=', lCalls);
+    except
+      on E: Exception do
+      begin
+        System.Writeln('SCHEDULE_CLOCK FAIL ', lName, ' ', E.Message);
+        lReport := lReport + lName + ' ' + E.Message + sLineBreak;
+      end;
+    end;
+  end;
+  Assert.AreEqual('', lReport);
+end;
+
+type
+  TClockOperation = (coPlan, coInvalidPlan, coEnable, coValidFrom, coValidTo, coDayMatch, coZone,
+    coDstSpring, coDstFall, coWeekdays, coExcludedDates, coHoliday, coBlackoutStart, coBlackoutEnd,
+    coDialect, coExceptPlan, coDefaultDayMatch, coRun, coResume, coMerge, coReplace,
+    coMergeSaved, coReplaceSaved, coIntervalCheckpoint, coFixedDelayCompletion);
+  TClockInterference = (ciTick, ciDelete, ciEdit, ciPause, ciDisable, ciNone);
+  TClockOrder = (cordBefore, cordAfter, cordDuring);
+  TClockCase = (ccInterference, ccClockless, ccDetached, ccInapplicable, ccNoAction);
+
+  TClockInterleaving = class
+  private
+    fCron: TmaxCron;
+    fEvent: IMaxCronEvent;
+    fCalendar: IMaxCronHolidayCalendar;
+    fOperation: TClockOperation;
+    fAction: TClockInterference;
+    fOrder: TClockOrder;
+    fCase: TClockCase;
+    fActionEffect, fWindowVerified: Boolean;
+    fObservedCount: Integer;
+    fInterval, fRejectRead, fWindow, fEntered, fActionDone: Boolean;
+    fReads, fRestored: Integer;
+    fSampleReady, fReleaseSample: TEvent;
+    fWaiting: Boolean;
+    fNowUs: Int64;
+    fFires: array[0..4] of Integer;
+    fError, fActionError: string;
+    procedure Observe(aSender: IMaxCronEvent);
+    procedure BindRestore(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent);
+    procedure Interfere;
+    procedure Operate;
+    procedure RunOperation;
+    procedure RunInterleaved;
+    function SampleUtc: Int64;
+    function State: string;
+  public
+    constructor Create(const aOp: TClockOperation; const aAction: TClockInterference;
+      const aOrder: TClockOrder; const aCase: TClockCase; const aInterval, aRejectRead, aQuiet: Boolean);
+    destructor Destroy; override;
+    function Execute(out aReads: Integer; out aWindowVerified: Boolean): string;
+  end;
+
+function ClockCaseFor(const aOp: TClockOperation; const aAction: TClockInterference;
+  const aInterval: Boolean): TClockCase;
+begin
+  if (aOp = coInvalidPlan) or (not aInterval and (aOp in [coMergeSaved, coReplaceSaved])) or
+    (aInterval and (aOp in [coDayMatch..coDefaultDayMatch])) then Exit(ccClockless);
+  if aAction = ciNone then Exit(ccNoAction);
+  if (aOp in [coReplace, coReplaceSaved]) and (aAction <> ciEdit) then Exit(ccDetached);
+  if ((aOp in [coEnable, coMergeSaved, coIntervalCheckpoint]) and (aAction in [ciTick, ciPause, ciDisable])) or
+    ((aOp = coResume) and (aAction in [ciTick, ciPause])) or
+    ((aOp = coFixedDelayCompletion) and (aAction = ciTick)) then Exit(ccInapplicable);
+  Result := ccInterference;
+end;
+
+function ClockMatrixStartUs: Int64;
+begin
+  Result := UtcUs(2027, 3, 7, 8, 0) + 59 * cSecondUs;
+end;
+
+constructor TClockInterleaving.Create(const aOp: TClockOperation; const aAction: TClockInterference;
+  const aOrder: TClockOrder; const aCase: TClockCase; const aInterval, aRejectRead, aQuiet: Boolean);
+var
+  lPlan: string;
+begin
+  inherited Create;
+  fOperation := aOp;
+  fAction := aAction;
+  fOrder := aOrder;
+  fCase := aCase;
+  fInterval := aInterval;
+  fRejectRead := aRejectRead;
+  fNowUs := ClockMatrixStartUs;
+  fCron := TmaxCron.Create(ctPortable);
+  SetMaxCronUtcClockHook(SampleUtc);
+  SetMaxCronMonotonicClockHook(
+    function: Int64
+    begin
+      Result := cVirtualStartMonoUs + fNowUs - ClockMatrixStartUs;
+    end);
+  SetMaxCronWallClockHook(
+    function: Int64
+    begin
+      Result := CronDateTimeToInstantUs(Wall(fNowUs));
+    end);
+  fCalendar := TMaxCronHolidays.FromRules('matrix', [TMaxCronHolidayRule.OneOff(2027, 3, 8, 'Closed')]);
+  if aOp in [coMerge, coReplace, coMergeSaved, coReplaceSaved, coIntervalCheckpoint] then Exit;
+
+  if aInterval then
+  begin
+    lPlan := '@every 1000ms';
+    if aOp = coFixedDelayCompletion then
+      fEvent := fCron.AddInterval('matrix', 1000, ivFixedDelay)
+    else
+      fEvent := fCron.AddInterval('matrix', 1000);
+  end else begin
+    lPlan := cEachSecond;
+    if aOp in [coDialect, coPlan] then lPlan := '* * * * *';
+    fEvent := fCron.Add('matrix');
+    fEvent.EventPlan := lPlan;
+  end;
+  fEvent.TimeZoneId := 'UTC';
+  fEvent.InvokeMode := imMainThread;
+  fEvent.OnScheduleEvent := Observe;
+  fEvent.MisfirePolicy := mpCatchUpAll;
+  if (aOp <> coEnable) and not aQuiet then fEvent.Run;
+  if aOp = coResume then
+    fEvent.Pause;
+  if not aQuiet then Exit;
+
+  case aOp of
+    coPlan: if aInterval then fEvent.EventPlan := '@every 2000ms' else fEvent.EventPlan := '*/2 * * * * * *';
+    coEnable: fEvent.Run;
+    coZone: fEvent.TimeZoneId := 'UTC+01:00';
+    coDialect: fEvent.Dialect := cdStandard;
+    coExceptPlan: if not fInterval then fEvent.ExceptPlan := '0 12 * * *';
+  end;
+end;
+
+destructor TClockInterleaving.Destroy;
+begin
+  SetMaxCronUtcClockHook(nil);
+  SetMaxCronMonotonicClockHook(nil);
+  SetMaxCronWallClockHook(nil);
+  if fEvent <> nil then fEvent.OnScheduleEvent := nil;
+  fEvent := nil;
+  fCron.Free;
+  inherited;
+end;
+
+procedure TClockInterleaving.Observe(aSender: IMaxCronEvent);
+var
+  lInfo: TMaxCronRunInfo;
+  lOffset: Int64;
+begin
+  if not TryGetCurrentCronRun(lInfo) then raise Exception.Create('missing run info');
+  Inc(fObservedCount);
+  lOffset := lInfo.ScheduledUtcUs - ClockMatrixStartUs;
+  if (lOffset >= 0) and (lOffset mod cSecondUs = 0) and (lOffset div cSecondUs < High(fFires)) then
+    Inc(fFires[lOffset div cSecondUs])
+  else
+    Inc(fFires[High(fFires)]);
+  if (fOperation = coFixedDelayCompletion) and not fActionDone then
+  begin
+    if fOrder = cordBefore then Interfere
+    else fWindow := True;
+  end;
+end;
+
+procedure TClockInterleaving.BindRestore(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent);
+begin
+  Assert.AreEqual('matrix', aState.Name);
+  fEvent := aEvent;
+  fEvent.OnScheduleEvent := Observe;
+  if (fOperation = coMerge) and (fAction <> ciNone) then fEvent.Run;
+  if fOrder = cordBefore then Interfere;
+  fWindow := True;
+end;
+
+procedure TClockInterleaving.Interfere;
+var
+  lFires: Integer;
+  lWasEnabled: Boolean;
+  lOldFrom: TDateTime;
+  lOldDialect: TmaxCronDialect;
+begin
+  fActionDone := True;
+  case fAction of
+    ciTick:
+      begin
+        // A paused or disabled event has no slot to fire. Still deliver a
+        // tick, keeping virtual time unchanged for that control case.
+        if (fOperation <> coFixedDelayCompletion) and (fEvent <> nil) and fEvent.Enabled and not fEvent.Paused and
+          (fEvent.NextSchedule > 0) then
+          Inc(fNowUs, cSecondUs);
+        lFires := fObservedCount;
+        fCron.TickAtUtcUs(fNowUs);
+        fActionEffect := fObservedCount > lFires;
+      end;
+    ciDelete: fActionEffect := fCron.Delete(fEvent);
+    ciEdit:
+      try
+        if (fOperation = coPlan) and not fInterval then
+        begin
+          lOldDialect := fEvent.Dialect;
+          fEvent.Dialect := cdStandard;
+          fActionEffect := (lOldDialect <> cdStandard) and (fEvent.Dialect = cdStandard);
+        end else begin
+          lOldFrom := fEvent.ValidFrom;
+          fEvent.ValidFrom := Wall(ClockMatrixStartUs + 2 * cSecondUs);
+          fActionEffect := lOldFrom <> fEvent.ValidFrom;
+        end;
+      except
+        on E: Exception do fActionError := string(E.ClassName) + ': ' + E.Message;
+      end;
+    ciPause: fActionEffect := fEvent.Pause and fEvent.Paused;
+    ciDisable:
+      begin
+        lWasEnabled := fEvent.Enabled;
+        fEvent.Enabled := False;
+        fActionEffect := lWasEnabled and not fEvent.Enabled;
+      end;
+    ciNone: fActionEffect := False;
+  end;
+end;
+
+function TClockInterleaving.SampleUtc: Int64;
+begin
+  Result := fNowUs;
+  if not fWindow or fEntered then Exit;
+  Inc(fReads);
+  if fRejectRead then raise Exception.Create('clock sentinel');
+  if (fOrder = cordDuring) and not fActionDone then
+  begin
+    // Keep the captured time while the intervening action uses the live clock.
+    fEntered := True;
+    try
+      if fSampleReady <> nil then
+      begin
+        fWaiting := True;
+        fSampleReady.SetEvent;
+        if fReleaseSample.WaitFor(cVirtualWatchdogMs) <> wrSignaled then
+          raise Exception.Create('clock matrix sample release timed out');
+      end else
+        // Fixed-delay completion is driven by the main-thread callback.
+        Interfere;
+      // This witness must be observed before the sampled instant is returned.
+      Assert.IsTrue(fActionDone, 'competing action completed before the clock returned');
+      if fCase = ccDetached then
+        Assert.AreEqual<Integer>(0, Length(fCron.Snapshot), 'replace event remains detached during sampling');
+      Assert.IsTrue(fActionEffect = (fCase = ccInterference), 'competing action matched its expected effect');
+      fWindowVerified := True;
+    finally
+      fEntered := False;
+    end;
+  end;
+end;
+
+procedure TClockInterleaving.Operate;
+var
+  lRow: TMaxCronPersistedEvent;
+  lStore: IMaxCronScheduleStore;
+begin
+  if fOperation in [coMerge, coReplace, coMergeSaved, coReplaceSaved, coIntervalCheckpoint] then
+  begin
+    lRow := Default(TMaxCronPersistedEvent);
+    lRow.Name := 'matrix';
+    lRow.EventPlan := cEachSecond;
+    lRow.Dialect := cdMaxCron;
+    if fInterval then lRow.EventPlan := '@every 1000ms';
+    lRow.TimeZoneId := 'UTC';
+    lRow.InvokeMode := imMainThread;
+    lRow.MisfirePolicy := mpCatchUpAll;
+    lRow.Enabled := True;
+    if fOperation in [coMergeSaved, coReplaceSaved] then
+      lRow.NextSchedule := Wall(fNowUs + 2 * cSecondUs);
+    if fOperation = coIntervalCheckpoint then lRow.CompletedThrough := CronInstantUsToDateTime(fNowUs);
+    lStore := TPreviewStore.Create;
+    lStore.Save([lRow]);
+    fCron.ScheduleStore := lStore;
+    fRestored := fCron.RestoreScheduleState(fOperation in [coReplace, coReplaceSaved],
+      procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+      begin
+        BindRestore(aEvent, aState);
+      end);
+    Exit;
+  end;
+
+  if (fOrder = cordBefore) and (fOperation <> coFixedDelayCompletion) then Interfere;
+  fWindow := fOperation <> coFixedDelayCompletion;
+  case fOperation of
+    coPlan: if fInterval then fEvent.EventPlan := '@every 2000ms' else fEvent.EventPlan := '*/2 * * * * * *';
+    coInvalidPlan: fEvent.EventPlan := 'invalid plan';
+    coEnable: fEvent.Enabled := True;
+    coValidFrom: fEvent.ValidFrom := Wall(ClockMatrixStartUs + 3 * cSecondUs);
+    coValidTo: fEvent.ValidTo := Wall(ClockMatrixStartUs + 3 * cSecondUs);
+    coDayMatch: fEvent.DayMatchMode := dmOr;
+    coZone: fEvent.TimeZoneId := 'UTC+01:00';
+    coDstSpring: fEvent.DstSpringPolicy := dspRunAtNextValidTime;
+    coDstFall: fEvent.DstFallPolicy := dfpRunTwice;
+    coWeekdays: fEvent.WeekdaysOnly := True;
+    coExcludedDates: fEvent.ExcludedDatesCsv := '2027-03-08';
+    coHoliday: fEvent.HolidayCalendar := fCalendar;
+    coBlackoutStart: fEvent.BlackoutStartTime := EncodeTime(12, 0, 0, 0);
+    coBlackoutEnd: fEvent.BlackoutEndTime := EncodeTime(13, 0, 0, 0);
+    coDialect: fEvent.Dialect := cdStandard;
+    coExceptPlan: if not fInterval then fEvent.ExceptPlan := '0 12 * * *' else fEvent.ExceptPlan := 'x';
+    coDefaultDayMatch: fCron.DefaultDayMatchMode := dmOr;
+    coRun: fEvent.Run;
+    coResume: fEvent.Resume;
+    coFixedDelayCompletion:
+      begin
+        Inc(fNowUs, cSecondUs);
+        fCron.TickAtUtcUs(fNowUs);
+      end;
+  else
+    raise Exception.Create('unknown matrix operation');
+  end;
+end;
+
+function TClockInterleaving.State: string;
+var
+  i: Integer;
+begin
+  if fEvent = nil then Exit('binder failed: ' + fError);
+  Result := Format('%d,%s,%s,%d,%d;%s;%s', [CronDateTimeToInstantUs(fEvent.NextSchedule),
+    BoolToStr(fEvent.Enabled, True), BoolToStr(fEvent.Paused, True), Integer(Length(fCron.Snapshot)),
+    fRestored, fError, fActionError]);
+  for i := Low(fFires) to High(fFires) do Result := Result + ',' + IntToStr(fFires[i]);
+end;
+
+procedure TClockInterleaving.RunOperation;
+begin
+  try
+    Operate;
+  except
+    on E: Exception do fError := string(E.ClassName) + ': ' + E.Message;
+  end;
+end;
+
+procedure TClockInterleaving.RunInterleaved;
+var
+  lWorker: TThread;
+begin
+  fSampleReady := TEvent.Create(nil, True, False, '');
+  try
+    fReleaseSample := TEvent.Create(nil, True, False, '');
+    try
+      lWorker := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            RunOperation;
+          finally
+            fSampleReady.SetEvent;
+          end;
+        end);
+      lWorker.FreeOnTerminate := False;
+      try
+        lWorker.Start;
+        try
+          Assert.IsTrue(fSampleReady.WaitFor(cVirtualWatchdogMs) = wrSignaled, 'operation reached the sample or returned');
+          if fWaiting then Interfere;
+        finally
+          fReleaseSample.SetEvent;
+          lWorker.WaitFor;
+        end;
+        Assert.IsTrue(lWorker.FatalException = nil, 'interleaved operation worker finished');
+      finally
+        lWorker.Free;
+      end;
+    finally
+      FreeAndNil(fReleaseSample);
+    end;
+  finally
+    FreeAndNil(fSampleReady);
+  end;
+end;
+
+function TClockInterleaving.Execute(out aReads: Integer; out aWindowVerified: Boolean): string;
+begin
+  if (fOrder = cordDuring) and not fRejectRead and (fOperation <> coFixedDelayCompletion) then
+    RunInterleaved
+  else
+    RunOperation;
+  fWindow := False;
+  if not fActionDone then Interfere;
+  aReads := fReads;
+  aWindowVerified := fWindowVerified;
+  Result := State;
+  Inc(fNowUs, cSecondUs);
+  fCron.TickAtUtcUs(fNowUs);
+  Result := Result + ' / ' + State;
+end;
+
+procedure TTestEventPreview.GeneratedScheduleClockInterleavings;
+var
+  lOp: TClockOperation;
+  lAction: TClockInterference;
+  lInterval: Boolean;
+  lCase: TClockCase;
+  lInterferenceCount: Integer;
+  lClassCounts: array[TClockCase] of Integer;
+  lCases, lFailures, lReads, lUnused: Integer;
+  lWindowVerified, lUnusedWindow: Boolean;
+  lActual, lBefore, lAfter, lLabel, lFirst, lEntry: string;
+
+  function Execute(const aOrder: TClockOrder; const aRejectRead, aQuiet: Boolean;
+    out aReads: Integer; out aWindowVerified: Boolean): string;
+  var
+    lProbe: TClockInterleaving;
+  begin
+    lProbe := TClockInterleaving.Create(lOp, lAction, aOrder, lCase, lInterval, aRejectRead, aQuiet);
+    try
+      Result := lProbe.Execute(aReads, aWindowVerified);
+    finally
+      lProbe.Free;
+    end;
+  end;
+
+  procedure CheckCase(const aPassed: Boolean);
+  begin
+    Inc(lCases);
+    if aPassed then Exit;
+    Inc(lFailures);
+    if lFirst = '' then lFirst := lLabel;
+    System.Writeln('CLOCK_MATRIX FAIL ', lLabel, ' reads=', lReads, ' verified=', lWindowVerified, ' actual=', lActual,
+      ' before=', lBefore, ' after=', lAfter);
+  end;
+
+begin
+  lCases := 0;
+  lFailures := 0;
+  for lCase := Low(TClockCase) to High(TClockCase) do lClassCounts[lCase] := 0;
+  for lInterval := False to True do
+    for lOp := Low(TClockOperation) to High(TClockOperation) do
+    begin
+      if not lInterval and (lOp in [coIntervalCheckpoint, coFixedDelayCompletion]) then Continue;
+      lEntry := string(GetEnumName(TypeInfo(TClockOperation), Ord(lOp))) + '/' + BoolToStr(lInterval, True);
+      lInterferenceCount := 0;
+      for lAction := Low(TClockInterference) to High(TClockInterference) do
+      begin
+        lCase := ClockCaseFor(lOp, lAction, lInterval);
+        Inc(lClassCounts[lCase]);
+        lLabel := lEntry + '/' + string(GetEnumName(TypeInfo(TClockInterference), Ord(lAction))) +
+          '/' + string(GetEnumName(TypeInfo(TClockCase), Ord(lCase)));
+        lBefore := Execute(cordBefore, False, False, lUnused, lUnusedWindow);
+        lAfter := Execute(cordAfter, False, False, lUnused, lUnusedWindow);
+        lActual := Execute(cordDuring, False, False, lReads, lWindowVerified);
+        if lCase = ccClockless then
+          // The action is delivered after the operation returns when there is no sample.
+          CheckCase((lReads = 0) and not lWindowVerified and (lActual = lAfter))
+        else begin
+          // The sample is taken before publication. Tick, Delete, edit,
+          // Pause and disable therefore take effect before the operation.
+          // An inapplicable or detached action must have no effect in this
+          // window even if the same action after publication would succeed.
+          if (lCase = ccInterference) and lWindowVerified then Inc(lInterferenceCount);
+          CheckCase((lReads > 0) and lWindowVerified and (lActual = lBefore) and
+            (not ((lAction = ciDelete) and (lOp in [coEnable, coRun])) or
+              (Pos(',False,False,0,', lActual) > 0)));
+        end;
+      end;
+      System.Writeln('CLOCK_MATRIX INTERFERENCE ', lEntry, ' rows=', lInterferenceCount);
+      if (lOp in [coRun, coMerge, coReplace, coIntervalCheckpoint, coFixedDelayCompletion]) or
+        (lInterval and (lOp in [coMergeSaved, coReplaceSaved])) then Continue;
+      lAction := ciNone;
+      lLabel := string(GetEnumName(TypeInfo(TClockOperation), Ord(lOp))) + '/raising/' + BoolToStr(lInterval, True);
+      lCase := ccClockless;
+      Inc(lClassCounts[lCase]);
+      lBefore := Execute(cordBefore, False, True, lUnused, lUnusedWindow);
+      lAfter := lBefore;
+      lActual := Execute(cordDuring, True, True, lReads, lWindowVerified);
+      CheckCase((lReads = 0) and not lWindowVerified and (lActual = lBefore));
+    end;
+  for lCase := Low(TClockCase) to High(TClockCase) do
+    System.Writeln('CLOCK_MATRIX CLASS ', string(GetEnumName(TypeInfo(TClockCase), Ord(lCase))),
+      ' rows=', lClassCounts[lCase]);
+  System.Writeln('CLOCK_MATRIX cases=', lCases, ' mismatches=', lFailures);
+  Assert.AreEqual(0, lFailures, lFirst);
+end;
+
+procedure TTestEventPreview.SetterResamplesClockAfterInterveningEdit;
+var
+  lEvent: IMaxCronEvent;
+  lCalls: Integer;
+  lStartUs: Int64;
+begin
+  lStartUs := UtcUs(2027, 3, 7, 8, 0);
+  Start(lStartUs);
+  try
+    lEvent := AddEvent('0 9 * * *', 'UTC');
+    lEvent.Run;
+    lCalls := 0;
+    SetMaxCronUtcClockHook(
+      function: Int64
+      begin
+        Inc(lCalls);
+        Result := fTimer.UtcUs;
+        if lCalls = 1 then
+        begin
+          fTimer.JumpWall(3 * cDayUs);
+          lEvent.DayMatchMode := dmOr;
+        end;
+      end);
+    try
+      lEvent.WeekdaysOnly := True;
+    finally
+      SetMaxCronUtcClockHook(nil);
+    end;
+    Assert.AreEqual(3, lCalls, 'first sample, intervening setter sample, fresh sample');
+    Assert.AreEqual<TDateTime>(Wall(lStartUs + 3 * cDayUs + cHourUs), lEvent.NextSchedule);
+    Assert.IsTrue(lEvent.WeekdaysOnly);
+    Assert.IsTrue(lEvent.DayMatchMode = dmOr);
+  finally
+    Finish(nil);
+  end;
+end;
+
+procedure TTestEventPreview.RestoreClockRechecksDeletion;
+var
+  lEvent: IMaxCronEvent;
+  lRow: TMaxCronPersistedEvent;
+  lStore: IMaxCronScheduleStore;
+  lClockCalls: Integer;
+begin
+  Start(UtcUs(2027, 3, 7, 8, 0));
+  try
+    lRow := Default(TMaxCronPersistedEvent);
+    lRow.Name := 'clock deletion';
+    lRow.Enabled := True;
+    lRow.EventPlan := '0 9 * * *';
+    lStore := TPreviewStore.Create;
+    lStore.Save([lRow]);
+    fCron.ScheduleStore := lStore;
+    lClockCalls := 0;
+    try
+      Assert.AreEqual(0, fCron.RestoreScheduleState(False,
+        procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+        begin
+          lEvent := aEvent;
+          Assert.AreEqual('clock deletion', aState.Name);
+          SetMaxCronUtcClockHook(
+            function: Int64
+            begin
+              Inc(lClockCalls);
+              fCron.Delete(lEvent);
+              Result := fTimer.UtcUs;
+            end);
+        end));
+    finally
+      SetMaxCronUtcClockHook(nil);
+    end;
+    Assert.AreEqual(1, lClockCalls);
+    Assert.AreEqual<Integer>(0, Length(fCron.Snapshot));
+    Assert.IsFalse(lEvent.Enabled);
+  finally
+    Finish(nil);
+  end;
 end;
 
 procedure TTestEventPreview.ExceptPlan_ClockHookOutsideEventLock;
