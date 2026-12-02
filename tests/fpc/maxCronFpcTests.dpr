@@ -46,6 +46,7 @@ uses
   TestRunContext in '..\unit\TestRunContext.pas',
   TestRunCoordination in '..\unit\TestRunCoordination.pas',
   TestSharedJobs in '..\unit\TestSharedJobs.pas',
+  TestSharedJobsMultiProcess in '..\unit\TestSharedJobsMultiProcess.pas',
   TestScheduleNext in '..\unit\TestScheduleNext.pas',
   TestTimeBoundaries in '..\unit\TestTimeBoundaries.pas',
   TestTimeZoneRules in '..\unit\TestTimeZoneRules.pas',
@@ -60,14 +61,14 @@ uses
 {$I maxCronFpcRegistry.inc}
 
 begin
-  if ParamStr(1) = cRunContextChildMode then
-  begin
-    ExitCode := RunContextChild;
-    Exit;
-  end;
   if IsTestChildMode then
   begin
     ExitCode := RunTestChild;
+    Exit;
+  end;
+  if ParamStr(1) = cRunContextChildMode then
+  begin
+    ExitCode := RunContextChild;
     Exit;
   end;
   try

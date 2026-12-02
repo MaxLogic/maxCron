@@ -14,6 +14,7 @@ Homepage: https://maxlogic.eu/portfolio/maxcron-scheduler-for-delphi/
 - Multiple cron dialects (standard 5-field, maxCron 5-8 field, Quartz seconds-first)
 - Quartz-style DOM/DOW modifiers and cron macros
 - Per-event overlap, invoke, and misfire policies
+- Optional coordination of shared cron jobs across processes on one host
 - Execution limits and ValidFrom/ValidTo ranges
 - Per-event time zones (LOCAL, UTC, fixed offsets, IANA names) with DST policies
 - Business calendar controls (weekdays-only, holiday list, blackout windows)
@@ -1359,6 +1360,120 @@ conservative legacy deadlines. If a coherent sample has no positive safe
 checkpoint, the store receives 0 and the earliest unfinished saved deadline.
 These fallbacks can replay additional work.
 
+### Shared jobs across processes (one host)
+
+Set a cron event's `Scope` to `esShared` to coordinate its scheduled runs with
+other processes on the same host. At most one process holds the coordinated
+claim for a key at a time. The default `esInstance` runs the event
+independently in each scheduler.
+
+```delphi
+uses maxCron, maxCron.Coordination.FileLock;
+
+procedure ConfigureNightlyReport(const aCron: TmaxCron; const aLockFolder: string;
+  const aCallback: TmaxCronNotifyProc);
+var
+  lEvent: IMaxCronEvent;
+begin
+  aCron.RunCoordinator := TmaxCronFileRunCoordinator.Create(aLockFolder);
+  aCron.OnCoordinationError :=
+    procedure(const aEvent: IMaxCronEvent; const aFailure: TmaxCronCoordinationFailure;
+      const aScheduledUtc: TDateTime; const aErrorText: string)
+    begin
+      WriteLn(aEvent.Name, ' ', Ord(aFailure), ' ', aScheduledUtc:0:8, ' ', aErrorText);
+    end;
+  lEvent := aCron.Add('nightly-report', '0 2 * * *', aCallback);
+  lEvent.TimeZoneId := 'UTC';
+  lEvent.Scope := esShared;
+  lEvent.Run;
+end;
+```
+
+In every participating process, use the same event name (the case-sensitive
+key), cron plan, time zone, crash policy and absolute lock folder path.
+Different plans under the same name can suppress each other's runs. Mixing
+crash policies for a key is a configuration error that maxCron leaves to the
+application to prevent. Shared scope is available for cron events only.
+
+Use a short path on a local file system, such as
+`C:\ProgramData\MyApp\cron-locks` on Windows or `/var/lib/myapp/cron-locks`
+on Linux. Network shares, NFS, SMB and WSL-mounted Windows drives are
+unsupported. The coordinator creates the folder if needed and keeps a
+`.lock` file with a diagnostic PID, a `.state` file and a temporary
+`.state.tmp` name per key. It leaves the folder and committed files in place.
+Keep them intact while any participating process runs. Set folder permissions
+so every participating account can read and write it.
+On Windows, if another process maps `.state.tmp`, the coordinator attempts
+to recreate the temporary file under the key lock. The committed `.state`
+stays intact until a flushed replacement is published.
+
+A process that loses the claim skips the occurrence silently. It adds no
+execution and fires no failure or dead-letter hook. `LastExecution` and
+`NextSchedule` describe the local scheduler. `ExecutionLimit` applies per
+process. A fire that finds the key held is skipped, including when a run
+holds the key past the next due time. Releasing the key does not replay a
+skipped fire. `omSerialize` can still queue work in the holder's own scheduler.
+
+A paused event does not claim runs. `Resume` skips the instants missed during
+the pause. `RunNow` runs locally, without claiming a key or recording shared
+state. `GetUpcomingRuns` and `GetRunsBetween` preview the schedule without
+checking coordination.
+
+With `cpRerun` (the default), a process that finds an unfinished run can
+rerun it before its own next run, at startup, or during a recovery check
+about every 30 seconds. `TryGetCurrentCronRun` reports the original instant.
+`cpSkip` marks the unfinished run as settled and skips its callback. Startup,
+periodic and off-target recoveries use neither `ExecutionLimit` nor
+`NumOfExecutionsPerformed`. A scheduled ticket that claims its own instant
+counts normally. Retries stay inside the claim. A holder that hangs keeps
+the key until it releases the lock or its process ends. A completion write
+that fails can cause a rerun, so make the callback safe to repeat.
+
+`OnCoordinationError` reports `cfStateCorrupt` when it detects invalid state,
+before attempting to reset it. If the reset write fails, `cfClaimFailed`
+follows for the same instant, the state bytes remain unchanged, and the callback
+is skipped. Other claim errors also report `cfClaimFailed` and skip the run in
+that process. A recovery probe that fails before identifying an occurrence
+reports a scheduled instant of zero. `cfCompletionNotRecorded` means the
+callback finished but the coordinator could not record completion. The hook
+runs on the thread doing the coordination work, including the scheduler's
+tick thread for recovery probes. Claim and completion writes run on the
+execution thread, which is the main thread with `imMainThread`. A normal run
+writes and flushes state at both start and completion.
+
+Schedule stores should persist `TMaxCronPersistedEvent.Scope` and
+`CrashPolicy`. Configure `RunCoordinator` before restoring an enabled shared
+event. Restoration raises if it needs a coordinator and none is set.
+
+The file coordinator supports a single host. Several hosts and mixed
+operating systems are up to the application, which can supply an
+`IMaxCronRunCoordinator` implementation. The file coordinator has no
+heartbeats or lease expiry.
+
+For a custom coordinator, make `TryLock` thread-safe and nonblocking. It
+returns an exclusive lock for the key, returns `nil` for a held key, and
+raises on error. Keep the key locked until the last lock reference is
+released. Under that lock, `ReadState` distinguishes missing, valid and
+corrupt state and raises on I/O failure. `WriteState` replaces state
+all-or-nothing or raises with the previous state intact. Store UTC
+microseconds since 1899-12-30, with zero meaning no instant and completed
+never later than started.
+
+The scheduler's internal `ICronRecoveryGate` admits a recovery write under
+the key lock after `ReadState`. A declined admission leaves the unfinished
+run untouched. The scheduler rechecks eligibility after the write. If Pause,
+Delete, replacement restore or coordinator replacement invalidates the event
+during a `cpRerun` write, the scheduler suppresses the callback and leaves the
+occurrence unfinished for a later recovery check. `TryLock`, `ReadState` and
+`WriteState` must return without calling scheduler APIs, synchronizing with
+the main thread or waiting for callbacks. Pause, Stop, disabling the event,
+changing its shared settings, Delete, Clear, replacement restore and
+coordinator replacement wait for in-flight recovery writes across the scheduler.
+Stopping or changing one event can wait for another event's recovery write.
+Shutdown can also wait for a coordinator write, including `spForce` and `spCancel`
+with a zero timeout. The coordinator call itself has no scheduler timeout.
+A write that never returns can block these operations.
+
 ## Timers and precision
 
 ### Timer backend selection
@@ -1661,10 +1776,12 @@ lEvent := lCron.Add('job', '* * * * *', lCallback);
 
 Rebuild consumers against the updated library. Custom `IMaxCronEvent`
 implementations need to add `Pause`, `Resume`, `RunNow`, `GetPaused`,
-`GetUpcomingRuns`, `GetRunsBetween`, `GetExceptPlan` and `SetExceptPlan`.
+`GetUpcomingRuns`, `GetRunsBetween`, `GetExceptPlan`, `SetExceptPlan`, and the
+getters and setters for `Scope` and `CrashPolicy`.
 `TMaxCronPersistedEvent` has a new record layout. Update custom stores to read
 and write the two pause fields, using a 64-bit integer for `PausedRemainingMs`
-and defaults for older rows.
+and defaults for older rows. Save `Scope` and `CrashPolicy`, using
+`esInstance` and `cpRerun` for older rows.
 
 ### From 2.3.x
 

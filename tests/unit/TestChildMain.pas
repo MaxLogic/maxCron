@@ -5,6 +5,7 @@ interface
 
 const
   cCoordChildMode = '--maxcron-coord-child';
+  cSharedChildMode = '--maxcron-shared-child';
   cSleeperChildMode = '--maxcron-coord-sleeper';
   cSleeperLifeKey = 'sleeper-life';
 
@@ -22,7 +23,8 @@ uses
   {$IFDEF MSWINDOWS}
     {$IFDEF FPC}Windows,{$ELSE}Winapi.Windows,{$ENDIF}
   {$ENDIF}
-  maxCron.Coordination, maxCron.Coordination.FileLock, TestChildProcess;
+  maxCron, maxCron.Coordination, maxCron.Coordination.FileLock, maxCron.Internal.TimeZone,
+  TestChildProcess, TestZoneFakes;
 
 type
   TCoordChild = class
@@ -35,7 +37,6 @@ type
     fReport: string;
     procedure Report(const aFailure: TmaxCronCoordinationFailure;
       const aScheduledUtcUs: Int64; const aErrorText: string);
-    procedure AwaitFree(const aKey: string);
     function Claim(const aKey, aPolicy: string; aInstant: Int64): string;
     function Execute(const aCommand: string): string;
     function SpawnSleeper(const aReportedPid: string): string;
@@ -45,12 +46,35 @@ type
     function Run(aLifetimeMs: Integer; aSleeper: Boolean): Integer;
   end;
 
+  TSharedChild = class
+  private
+    fDirectory: string;
+    fCoordinator: IMaxCronRunCoordinator;
+    fCron: TmaxCron;
+    fEvent: IMaxCronEvent;
+    fUtcUs, fMonoUs: Int64;
+    fDeadline: UInt64;
+    fSequence: Integer;
+    fBlocked, fArmBlock: Boolean;
+    fErrors, fDeadLetters: Integer;
+    fCallbackError: string;
+    procedure Configure(const aWords: TStringList);
+    procedure RecordRun(aSender: IMaxCronEvent);
+    procedure RecordDeadLetter(aSender: IMaxCronEvent; const aError: string; const aAttempts: Integer);
+    function Execute(const aCommand: string): string;
+  public
+    constructor Create(const aDirectory, aLockFolder: string);
+    destructor Destroy; override;
+    function Run(aLifetimeMs: Integer): Integer;
+  end;
+
 const
   cAwaitFreeTimeoutMs = 20000;
 
 function IsTestChildMode: Boolean;
 begin
-  Result := (ParamStr(1) = cCoordChildMode) or (ParamStr(1) = cSleeperChildMode);
+  Result := (ParamStr(1) = cCoordChildMode) or (ParamStr(1) = cSleeperChildMode) or
+    (ParamStr(1) = cSharedChildMode);
 end;
 
 constructor TCoordChild.Create(const aDirectory, aLockFolder: string);
@@ -77,14 +101,14 @@ begin
     ' ' + IntToStr(aScheduledUtcUs);
 end;
 
-procedure TCoordChild.AwaitFree(const aKey: string);
+procedure AwaitFree(const aCoordinator: IMaxCronRunCoordinator; const aKey: string);
 var
   lDeadline: UInt64;
   lLock: IMaxCronRunLock;
 begin
   lDeadline := TestChildClockMs + cAwaitFreeTimeoutMs;
   repeat
-    lLock := fCoordinator.TryLock(aKey);
+    lLock := aCoordinator.TryLock(aKey);
     if lLock <> nil then
       Exit;
     if TestChildClockMs >= lDeadline then
@@ -199,7 +223,7 @@ begin
     end;
     if (lWords.Count = 2) and (lWords[0] = 'await-free') then
     begin
-      AwaitFree(lWords[1]);
+      AwaitFree(fCoordinator, lWords[1]);
       Exit('free');
     end;
     if (aCommand = 'spawn-sleeper') or (aCommand = 'spawn-sleeper-without-ack') then
@@ -287,12 +311,188 @@ begin
   raise Exception.Create('Child lifetime expired');
 end;
 
+constructor TSharedChild.Create(const aDirectory, aLockFolder: string);
+begin
+  inherited Create;
+  fDirectory := aDirectory;
+  fCoordinator := TmaxCronFileRunCoordinator.Create(aLockFolder);
+end;
+
+destructor TSharedChild.Destroy;
+begin
+  try
+    fEvent := nil;
+    fCron.Free;
+  finally
+    SetMaxCronMonotonicClockHook(nil);
+    SetMaxCronWallClockHook(nil);
+    SetMaxCronUtcClockHook(nil);
+    SetCronSystemTimeZoneForTests(nil);
+    inherited Destroy;
+  end;
+end;
+
+procedure TSharedChild.Configure(const aWords: TStringList);
+begin
+  if fCron <> nil then
+    raise Exception.Create('Shared scheduler is already configured');
+  fUtcUs := StrToInt64(aWords[4]);
+  fMonoUs := StrToInt64(aWords[5]);
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+    CreateCronZone('shared child UTC', TCronFixedZoneSource.Create(0))));
+  SetMaxCronUtcClockHook(function: Int64 begin Result := fUtcUs; end);
+  SetMaxCronWallClockHook(function: Int64 begin Result := fUtcUs; end);
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := fMonoUs; end);
+  fCron := TmaxCron.Create(ctPortable);
+  fCron.RunCoordinator := fCoordinator;
+  fCron.OnCoordinationError :=
+    procedure(const aEvent: IMaxCronEvent; const aFailure: TmaxCronCoordinationFailure;
+      const aScheduledUtc: TDateTime; const aErrorText: string)
+    begin
+      Inc(fErrors);
+      WriteChildLog(fDirectory, 'coord-error ' + GetEnumName(TypeInfo(TMaxCronCoordinationFailure),
+        Ord(aFailure)) + ' ' + IntToStr(CronDateTimeToInstantUs(aScheduledUtc)));
+      WriteChildLog(fDirectory, 'coord-detail ' + aEvent.Name + ' ' + aErrorText);
+    end;
+  fEvent := fCron.Add(aWords[1]);
+  fEvent.TimeZoneId := 'UTC';
+  fEvent.EventPlan := aWords[2];
+  fEvent.InvokeMode := imMainThread;
+  fEvent.OnScheduleEvent := RecordRun;
+  fEvent.OnDeadLetterEvent := RecordDeadLetter;
+  fEvent.Scope := esShared;
+  if aWords[3] = 'skip' then
+    fEvent.CrashPolicy := cpSkip
+  else if aWords[3] <> 'rerun' then
+    raise Exception.Create('Unknown crash policy: ' + aWords[3]);
+  fEvent.Run;
+end;
+
+procedure TSharedChild.RecordRun(aSender: IMaxCronEvent);
+var
+  lCommand: string;
+  lRun: TMaxCronRunInfo;
+begin
+  try
+    if not TryGetCurrentCronRun(lRun) then
+      raise Exception.Create('Shared run is missing its scheduler context');
+    WriteChildLog(fDirectory, 'run ' + IntToStr(lRun.ScheduledUtcUs) + ' ' + IntToStr(lRun.Attempt));
+    if not fArmBlock then
+      Exit;
+    fArmBlock := False;
+    PublishChildAck(fDirectory, fSequence, 'blocked');
+    fBlocked := True;
+    // The test may kill this process while the callback still owns its claim.
+    while TestChildClockMs < fDeadline do
+    begin
+      if ReadChildCommand(fDirectory, fSequence + 1, lCommand) then
+      begin
+        if lCommand <> 'release' then
+          raise Exception.Create('Expected release while shared callback was blocked');
+        Exit;
+      end;
+      Sleep(cChildPollMs);
+    end;
+    raise Exception.Create('Shared callback release timed out');
+  except
+    on E: Exception do
+    begin
+      fCallbackError := E.ClassName + ': ' + E.Message;
+      raise;
+    end;
+  end;
+end;
+
+procedure TSharedChild.RecordDeadLetter(aSender: IMaxCronEvent; const aError: string;
+  const aAttempts: Integer);
+begin
+  Inc(fDeadLetters);
+end;
+
+function TSharedChild.Execute(const aCommand: string): string;
+var
+  lWords: TStringList;
+begin
+  lWords := TStringList.Create;
+  try
+    lWords.Delimiter := ' ';
+    lWords.StrictDelimiter := True;
+    lWords.DelimitedText := aCommand;
+    if (lWords.Count = 6) and (lWords[0] = 'setup') then
+    begin
+      Configure(lWords);
+      Exit('configured');
+    end;
+    if fEvent = nil then
+      raise Exception.Create('Configure the shared scheduler before sending a command');
+    if (lWords.Count = 3) and (lWords[0] = 'tick') then
+    begin
+      fUtcUs := StrToInt64(lWords[1]);
+      fMonoUs := StrToInt64(lWords[2]);
+      fCron.TickAtUtcUs(fUtcUs);
+      // The scheduler can catch callback exceptions. Surface them to the parent.
+      if fCallbackError <> '' then
+        raise Exception.Create(fCallbackError);
+      Exit('ticked');
+    end;
+    if aCommand = 'arm-block' then
+    begin
+      fArmBlock := True;
+      Exit('armed');
+    end;
+    if aCommand = 'stats' then
+      Exit('stats executions=' + UIntToStr(fEvent.NumOfExecutionsPerformed) +
+        ' deadletters=' + IntToStr(fDeadLetters) + ' errors=' + IntToStr(fErrors));
+    if aCommand = 'await-free' then
+    begin
+      AwaitFree(fCoordinator, fEvent.Name);
+      Exit('free');
+    end;
+    raise Exception.Create('Unknown shared child command: ' + aCommand);
+  finally
+    lWords.Free;
+  end;
+end;
+
+function TSharedChild.Run(aLifetimeMs: Integer): Integer;
+var
+  lCommand, lReply: string;
+begin
+  fDeadline := TestChildClockMs + UInt64(aLifetimeMs);
+  PublishChildAck(fDirectory, 0, 'ready');
+  fSequence := 1;
+  while TestChildClockMs < fDeadline do
+  begin
+    if not ReadChildCommand(fDirectory, fSequence, lCommand) then
+    begin
+      Sleep(cChildPollMs);
+      Continue;
+    end;
+    if lCommand = 'exit' then
+    begin
+      PublishChildAck(fDirectory, fSequence, 'exiting');
+      Exit(0);
+    end;
+    lReply := Execute(lCommand);
+    if fBlocked then
+    begin
+      fBlocked := False;
+      Inc(fSequence);
+      lReply := 'released';
+    end;
+    PublishChildAck(fDirectory, fSequence, lReply);
+    Inc(fSequence);
+  end;
+  raise Exception.Create('Shared child lifetime expired');
+end;
+
 function RunTestChild: Integer;
 var
   {$IFDEF MSWINDOWS}
   lSentinel: UInt64;
   {$ENDIF}
   lChild: TCoordChild;
+  lShared: TSharedChild;
   lDirectory: string;
   lLifetime: Integer;
 begin
@@ -312,6 +512,15 @@ begin
       (ParamStr(6) <> '--max-life-ms') or not TryStrToInt(ParamStr(7), lLifetime) or
       (lLifetime <= 0) or (lLifetime > cChildMaxLifeMs) or not DirectoryExists(lDirectory) then
       raise Exception.Create('Invalid test child arguments');
+    if ParamStr(1) = cSharedChildMode then
+    begin
+      lShared := TSharedChild.Create(lDirectory, ParamStr(5));
+      try
+        Exit(lShared.Run(lLifetime));
+      finally
+        lShared.Free;
+      end;
+    end;
     lChild := TCoordChild.Create(lDirectory, ParamStr(5));
     try
       Result := lChild.Run(lLifetime, ParamStr(1) = cSleeperChildMode);

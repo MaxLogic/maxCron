@@ -63,6 +63,7 @@ uses
   TestRunCoordination in 'unit\TestRunCoordination.pas',
   TestRunCoordinatorFakes in 'unit\TestRunCoordinatorFakes.pas',
   TestSharedJobs in 'unit\TestSharedJobs.pas',
+  TestSharedJobsMultiProcess in 'unit\TestSharedJobsMultiProcess.pas',
   TestCalendarTimeZone in 'unit\TestCalendarTimeZone.pas',
   TestChaosFaultInjection in 'unit\TestChaosFaultInjection.pas',
   TestCronFuzzOracle in 'unit\TestCronFuzzOracle.pas',
@@ -145,6 +146,7 @@ begin
     TDUnitX.RegisterTestFixture(TTestRunContext);
     TDUnitX.RegisterTestFixture(TTestRunCoordination);
     TDUnitX.RegisterTestFixture(TTestSharedJobs);
+    TDUnitX.RegisterTestFixture(TTestSharedJobsMultiProcess);
     TDUnitX.RegisterTestFixture(TTestCalendarTimeZone);
     TDUnitX.RegisterTestFixture(TTestChaosFaultInjection);
     TDUnitX.RegisterTestFixture(TTestCronFuzzOracle);

@@ -249,6 +249,7 @@
         <DCCReference Include="unit\TestRunContext.pas"/>
         <DCCReference Include="unit\TestRunCoordination.pas"/>
         <DCCReference Include="unit\TestSharedJobs.pas"/>
+        <DCCReference Include="unit\TestSharedJobsMultiProcess.pas"/>
         <DCCReference Include="unit\TestRunCoordinatorFakes.pas"/>
         <DCCReference Include="unit\TestExecutionLimit.pas"/>
         <DCCReference Include="unit\TestInvokeModes.pas"/>
