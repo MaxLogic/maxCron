@@ -7,6 +7,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'RosterManifest.ps1')
+. (Join-Path $PSScriptRoot 'RosterOrdering.ps1')
 $fpc = Get-FpcToolchain -Compiler $FpcCompiler
 Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
 $repository = Split-Path -Parent $PSScriptRoot
@@ -34,14 +35,15 @@ Get-ChildItem -LiteralPath $repository -File | Where-Object { $_.Name -like 'bui
 function Write-TestRoster {
     param([string]$File, [string[]]$Sources, [string[]]$Names,
         [string]$Header = '# Native test roster; regenerate explicitly with tests/Export-TestRosters.ps1.')
-    if ($Names.Count -le 0 -or @($Names | Sort-Object -Unique).Count -ne $Names.Count) { throw ('Invalid discovery names: ' + $File) }
-    $stamps = @($Sources | Sort-Object -Unique | ForEach-Object {
+    $orderedNames = @(Get-OrdinalRosterValue -Values $Names -Unique)
+    if ($Names.Count -le 0 -or $orderedNames.Count -ne $Names.Count) { throw ('Invalid discovery names: ' + $File) }
+    $stamps = @(Get-OrdinalRosterValue -Values $Sources -Unique | ForEach-Object {
         $path = [IO.Path]::GetFullPath((Join-Path $repository $_))
         if (-not $initial.ContainsKey($path)) { throw ('Unbound test source: ' + $_) }
         if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $initial[$path]) { throw ('Test source changed during discovery: ' + $_) }
         '# SHA256 ' + $_ + ' ' + $initial[$path]
     })
-    [IO.File]::WriteAllLines($File, @($Header) + $stamps + @($Names | Sort-Object), [Text.UTF8Encoding]::new($true))
+    [IO.File]::WriteAllLines($File, @($Header) + $stamps + $orderedNames, [Text.UTF8Encoding]::new($true))
     Write-Output ('ROSTER {0} {1}' -f ([IO.Path]::GetFileName($File)), $Names.Count)
 }
 
@@ -144,7 +146,8 @@ $fpcSources += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'fpc') -Fil
 $fpcSources += @(Get-Content -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'fpc/DelphiSharedTests.txt') | Where-Object { $_.StartsWith('# SHA256 ') } | ForEach-Object { ($_ -split ' ')[2] })
 $fpcSources += @('tests/unit/TestZoneFakes.pas')
 $fpcSources += $unitSources
-$onlySources = @($only | ForEach-Object { ($_ -split '\.')[0] } | Sort-Object -Unique | ForEach-Object {
+$onlyUnits = @($only | ForEach-Object { ($_ -split '\.')[0] })
+$onlySources = @(Get-OrdinalRosterValue -Values $onlyUnits -Unique | ForEach-Object {
     $unit = $_
     $paths = @(('tests/fpc/' + $unit + '.pas'), ('tests/unit/' + $unit + '.pas'))
     $path = @($paths | Where-Object { Test-Path -LiteralPath (Join-Path $repository $_) })
@@ -163,7 +166,7 @@ function Get-SmokeDiscoveryError {
         [regex]::Matches($stream, "(?m)^FAIL  ($smokeIdentityPattern)\r?$") | ForEach-Object { $_.Groups[1].Value }
     })
     $check = if ($failed.Count -gt 0) {
-        'failing check: ' + (($failed | Sort-Object -Unique) -join ', ')
+        'failing check: ' + ((Get-OrdinalRosterValue -Values $failed -Unique) -join ', ')
     } else {
         'failing check could not be determined'
     }

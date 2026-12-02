@@ -163,7 +163,8 @@ def write_registry_units(generator, units):
     names = ', '.join(f"'{unit}'" for unit in units)
     declaration = f'cUnits: array[0..{len(units) - 1}] of string = ({names});'
     body = generator.read_text(encoding='utf-8-sig')
-    original = re.search(r'(?is)\bcUnits\s*:\s*array\s*\[.*?\)\s*;', mask_pascal_comments(body))
+    original = re.search(r'(?is)\bcUnits\s*:\s*array(?:\s*\[[^\]]+\])?\s+of\s+string\s*=\s*'
+                         r'(?:\[[^\]]*\]|\([^)]*\))\s*;', mask_pascal_comments(body))
     if original is None:
         raise MatrixInfrastructureError('Cannot locate registry generator cUnits: ' + str(generator))
     write(generator, body[:original.start()] + declaration + body[original.end():])
@@ -263,9 +264,10 @@ def main():
     parser.add_argument('--inject-compiler-failure', action='store_true')
     parser.add_argument('--controls-only', action='store_true')
     parser.add_argument('--check-stale-linux-exclusion', action='store_true')
+    parser.add_argument('--check-ordinal-rosters', action='store_true')
     parser.add_argument('--check-smoke-export-failure', nargs='?', const='all',
                         choices=('all', *SMOKE_EXPORT_CASES))
-    parser.add_argument('--smoke-export-host', default='powershell.exe')
+    parser.add_argument('--export-host', '--smoke-export-host', dest='export_host', default='powershell.exe')
     parser.add_argument('--setup-only', action='store_true', help='Discover, validate controls and compile all distinct fixture variants without running negative cases')
     parser.add_argument('--contract-variant', choices=['enabled', 'disabled'], default='enabled', help='Disabled is a negative-case-only guard-removal mutation; setup and positive controls stay enabled')
     parser.add_argument('--inject-phase', choices=['generator','parity'])
@@ -337,7 +339,15 @@ begin
 end;
 end.
 """
-    write(template / 'tests/unit/TestSharedRoster.pas', fixture.replace('UNITNAME', 'TestSharedRoster').replace('CLASSNAME', 'TTestSharedRoster'))
+    shared_fixture = fixture.replace('UNITNAME', 'TestSharedRoster').replace('CLASSNAME', 'TTestSharedRoster')
+    ordinal_methods = ('ZetaOrder', 'alphaOrder')
+    if args.check_ordinal_rosters:
+        for method in ordinal_methods:
+            shared_fixture = shared_fixture.replace('    [Test] procedure Plain;',
+                                                    f'    [Test] procedure {method};\n    [Test] procedure Plain;')
+            shared_fixture = shared_fixture.replace('implementation\n', 'implementation\n'
+                                                    f'procedure TTestSharedRoster.{method};\nbegin\nend;\n')
+    write(template / 'tests/unit/TestSharedRoster.pas', shared_fixture)
     # Same fixture identity is used in the Delphi control only; the FPC route
     # retains the actual TestFpcShims implementation from the product tree.
     write(template / 'tests/unit/TestFpcShims.pas', fixture.replace('UNITNAME', 'TestFpcShims').replace('CLASSNAME', 'TTestFpcShims'))
@@ -417,7 +427,7 @@ end;
             for config in ('Release', 'Debug'):
                 (path.parent / 'matrix-dcu' / platform / config / path.stem).mkdir(parents=True, exist_ok=True)
     instrument_builds(template)
-    export = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', template / 'tests/Export-TestRosters.ps1',
+    export = [args.export_host, '-NoProfile', '-NonInteractive', '-File', template / 'tests/Export-TestRosters.ps1',
               '-Compiler', args.compiler, '-DUnitXSource', args.dunitx, '-OutputRoot', scratch / 'discovery']
     if args.check_smoke_export_failure:
         cases = SMOKE_EXPORT_CASES if args.check_smoke_export_failure == 'all' else (args.check_smoke_export_failure,)
@@ -441,7 +451,7 @@ end;
                 timeout = "if ($Name -like 'smoke*') { return 600000 }"
                 assert source.count(timeout) == 1
                 write(helper, source.replace(timeout, timeout.replace('600000', '750')))
-            code, text, log = run('smoke-export-' + case, [args.smoke_export_host, *export[1:]], template)
+            code, text, log = run('smoke-export-' + case, export, template)
             changed = [path.name for path, data in pristine.items() if not path.is_file() or path.read_bytes() != data]
             if changed:
                 errors.append(f'{case} rewrote smoke rosters {changed}: {log}')
@@ -460,9 +470,48 @@ end;
             raise MatrixInfrastructureError('\n'.join(errors))
         return 0
 
+    if args.check_ordinal_rosters:
+        prefix = 'tests/data/ordinal/'
+        paths = ('B-z.txt', 'a-a.txt', 'a.txt', 'a/a.txt', 'b/a.txt')
+        expected = [prefix + path for path in paths]
+        for path in expected:
+            write(template / path, 'ordinal source fixture\n')
     code, _, log = run('manifest-export', export, template)
     if code:
         raise RuntimeError('Native control discovery failed: ' + log)
+    if args.check_ordinal_rosters:
+        standalone = scratch / 'DelphiSharedTests.txt'
+        shared_export = template / 'tests/fpc/Export-DelphiTestNames.ps1'
+        shared = [args.export_host, '-NoProfile', '-NonInteractive', '-File', shared_export,
+                  '-Compiler', args.compiler, '-DUnitXSource', args.dunitx,
+                  '-OutputRoot', scratch / 'discovery-shared', '-Destination', standalone]
+        shared_exit, _, shared_log = run('standalone-shared-export', shared, template)
+        if shared_exit:
+            raise MatrixInfrastructureError('Standalone shared discovery failed: ' + shared_log)
+
+        errors = []
+        probes = {f'TestSharedRoster.TTestSharedRoster.{method}' for method in ordinal_methods}
+        for label, manifest in [('DelphiUnit', template / 'tests/rosters/DelphiUnit.txt'),
+                                ('standalone DelphiSharedTests', standalone)]:
+            lines = manifest.read_text(encoding='utf-8-sig').splitlines()
+            stamps = [line for line in lines if line.startswith('# SHA256 ')]
+            names = [line for line in lines if line and not line.startswith('#')]
+            if stamps != sorted(stamps, key=lambda value: value.encode('utf-16-be')):
+                errors.append(f'Expected ordinal source stamps in {label}')
+            if label == 'DelphiUnit':
+                actual = [line.split()[2] for line in stamps if line.startswith('# SHA256 ' + prefix)]
+                if actual != expected:
+                    errors.append(f'Expected ordinal source stamps {expected}, got {actual}')
+            if not probes.issubset(names):
+                errors.append(f'Missing test-name order probes in {label}')
+            if names != sorted(names, key=lambda value: value.encode('utf-16-be')):
+                errors.append(f'Expected ordinal test names in {label}, got {names}')
+        if standalone.read_bytes() != (template / 'tests/fpc/DelphiSharedTests.txt').read_bytes():
+            errors.append('Standalone DelphiSharedTests differs from the roster exporter snapshot')
+        if errors:
+            raise MatrixInfrastructureError('\n'.join(errors) + f'\nExporter logs: {log}, {shared_log}')
+        print('MATRIX_ORDINAL_ROSTERS_VERIFIED', flush=True)
+        return 0
     if args.check_stale_linux_exclusion:
         stale = 'TestLocalZoneOs.TTestLocalZoneOs.Removed'
         write(excluded_path, synthetic_exclusions + stale + ' | Stale synthetic exclusion\n')

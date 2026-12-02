@@ -20,6 +20,15 @@ Describe 'Roster matrix cannot use encoding corruption or build failure as proof
         ($lines -join "`n") | Should -Match '(?m)^MATRIX_STALE_LINUX_EXCLUSION_REJECTED native_exit=1 identity=TestLocalZoneOs\.TTestLocalZoneOs\.Removed$'
     }
 
+    It 'orders exported source stamps and test names ordinally' {
+        $scratch = Join-Path $ScratchRoot 'ordinal-rosters'
+        $shell = (Get-Process -Id $PID).Path
+        $lines = @(& python -X utf8=0 (Join-Path $Repository 'tests/roster_contract_regression.py') --repository $Repository --scratch $scratch --compiler $Compiler --dunitx $DUnitXSource --check-ordinal-rosters --export-host $shell 2>&1)
+        $nativeExit = $LASTEXITCODE
+        $nativeExit | Should -Be 0 -Because ($lines -join "`n")
+        ($lines -join "`n") | Should -Match '(?m)^MATRIX_ORDINAL_ROSTERS_VERIFIED$'
+    }
+
     It 'rejects invalid smoke discovery runs and preserves both smoke rosters' {
         $scratch = Join-Path $ScratchRoot 'smoke-export'
         $shell = (Get-Process -Id $PID).Path
