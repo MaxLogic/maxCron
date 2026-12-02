@@ -59,6 +59,8 @@ All notable user-visible changes to this project will be documented in this file
 
 ### Fixed
 - `Clear`, `Delete`, and replacement restore finish releasing removed events and drain pending recovery work when a callback reference, user-data interface, or holiday calendar raises during release. The first exception is propagated at its original address.
+- Failed replacement binding releases every unpublished candidate, prevents discarded handles from reacquiring callback, user-data or calendar references, keeps the incumbent schedules, and propagates the binder exception at its original address even if candidate cleanup raises.
+- Shared cron events using `cpRerun` recover a peer's unfinished final occurrence after local schedule expiry. Pause, Stop, explicit disable, leaving shared scope and Delete suppress recovery. After an exclusion edit, an exhausted schedule stays disabled with `NextSchedule = 0` while its bounded search continues. It can activate when the search finds a future occurrence.
 - On Windows, shared-job state writes can recover from error 1224 when a reader has a mapped view of a stale temporary state file. Failed writes preserve the last committed state.
 - `Free` reports a drain timeout when scheduler work outlasts its grace period. Calling `Free` from one of the scheduler's own callbacks still raises immediately.
 - An edit inside an interval expiry callback now rechecks the remaining batch. Explicit disable cancels its outstanding tickets, and changed validity bounds suppress slots outside the revised window.

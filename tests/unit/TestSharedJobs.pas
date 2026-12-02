@@ -41,6 +41,12 @@ type
     procedure RunRecoverySequence(const aScenario: Integer; const aPolicy: TmaxCronCrashPolicy);
     procedure RunInlineRateSequence(const aOrphan: Int64;
       const aPolicy: TmaxCronCrashPolicy = cpRerun);
+    procedure CheckRearmedRecoveryIdentity(const aName: string);
+    function BeginContinuation(const aProvenance, aOutcome: Integer; const aZone, aDates: string;
+      out aKey: string; const aUseStandardPlan: Boolean = False): IMaxCronEvent;
+    procedure CheckContinuationRow(const aProvenance, aOutcome, aEdit: Integer;
+      const aChange: Boolean; const aZone, aDates: string; const aDue: Int64;
+      const aRoute: string = '');
     procedure Finish;
     procedure Tick(const aCron: TmaxCron; const aSecond: Integer; const aMonoSecond: Integer = Low(Integer));
     function AddEvent(const aCron: TmaxCron; const aPlan: string = '0 2 * * *';
@@ -63,6 +69,16 @@ type
     [Test] procedure SiblingSkipsWhileHolderRuns;
     [Test] procedure FastFinishSiblingSkips;
     [Test] procedure CrashedHolderRerunAtCheck;
+    [Test] procedure ExhaustedRecoveryRequiresSharedActivation;
+    [Test] procedure ExhaustedEditsKeepDormantSchedulesDormant;
+    [Test] procedure ExhaustedEditsPreserveSharedRecovery;
+    [Test] procedure ExclusionSearchCanRearm;
+    [Test] procedure UnnamedRearmedScheduleDoesNotProbeRecovery;
+    [Test] procedure ExhaustedContinuationRespectsSharedActivation;
+    [Test] procedure ContinuationPendingEditsAndInvalidations;
+    [Test] procedure ContinuationEngineAndSearchVariantParity;
+    [Test] procedure ContinuationSaveRestoreAndHostRefresh;
+    [Test] procedure PauseResumeKeepsOnlyCommittedRecovery;
     [Test] procedure StartupRecoverySurvivesRestoreAtLimitOne;
     [Test] procedure OwnPreviouslyOrphanedInstantCountsOnce;
     [Test] procedure CrashedHolderSkipPolicy;
@@ -90,6 +106,7 @@ type
     [Test] procedure PeriodicRecoveryKeepsOneQueuedTicket;
     [Test] procedure InlineRecoveryAndTargetUseSeparateRatePermits;
     [Test] procedure GeneratedRecoverySequences;
+    [Test] procedure GeneratedRecoveryAfterDueSelection;
     [Test] procedure InlinePauseDeclinesUnfinishedRun;
     [Test] procedure RecoveryPauseOrdering;
     [Test] procedure RecoveryReplacementOrdering;
@@ -111,6 +128,8 @@ type
     [Test] procedure ClearReleasesAllAfterDestructorFailure;
     [Test] procedure ReplaceReleasesAllAfterDestructorFailure;
     [Test] procedure GeneratedRemovalReleaseFailures;
+    [Test] procedure DiscardedReplacementRejectsOwningReferences;
+    [Test] procedure GeneratedReplacementRollbackReleaseFailures;
   end;
 
 implementation
@@ -122,7 +141,7 @@ uses
   System.Classes, System.IOUtils, System.SyncObjs, System.SysUtils,
   {$IFDEF LINUX}Posix.Unistd,{$ENDIF}
   {$ENDIF}
-  maxCron.Coordination.FileLock, maxCron.Holidays, maxCron.Internal.TimeZone, TestZoneFakes;
+  maxCron.Coordination.FileLock, maxCron.Holidays, maxCron.Internal.TimeZone, TestEnvironment, TestZoneFakes;
 
 const
   cKey = 'nightly';
@@ -526,6 +545,1405 @@ begin
   finally
     Finish;
   end;
+end;
+
+procedure TTestSharedJobs.GeneratedRecoveryAfterDueSelection;
+const
+  cPlans: array[0..2] of string = (cPlan, '0 2 30 11 * 2026', '0 2 30 11 * 2026 0 1');
+type
+  TCancellation = (caNone, caPause, caStop, caDisable, caDelete);
+var
+  lPlan, lSeed, lCases, lFailures: Integer;
+  lCancel: TCancellation;
+  lBeforeDue: Boolean;
+  lSummary: string;
+
+  procedure CheckCase;
+  var
+    lEvent: IMaxCronEvent;
+    lHeld: IMaxCronRunLock;
+    lOffset: Integer;
+
+    procedure CancelRecovery;
+    begin
+      case lCancel of
+        caPause: Assert.IsTrue(lEvent.Pause, 'Pause must suppress recovery');
+        caStop: lEvent.Stop;
+        caDisable: lEvent.Enabled := False;
+        caDelete: Assert.IsTrue(fA.Delete(lEvent));
+      end;
+    end;
+
+  begin
+    Start;
+    try
+      Inc(lCases);
+      lSeed := (lSeed * 73 + 19) mod 997;
+      lOffset := 31 + lSeed mod 25;
+      lEvent := AddEvent(fA, cPlans[lPlan]).Run;
+      Assert.IsTrue(lEvent.Enabled, 'scheduled before due');
+      fFake.Seed(cKey, cInstant, 0);
+      lHeld := fFake.TryLock(cKey);
+      Assert.IsTrue(lHeld <> nil, 'holder acquired key');
+      if lBeforeDue then CancelRecovery;
+      Tick(fA, 0);
+      Assert.AreEqual(0, Integer(Length(fRuns)), 'held claim cannot run');
+      if not lBeforeDue then
+      begin
+        Assert.IsTrue(lEvent.Enabled = (lPlan = 0), 'only finite plans exhaust at due');
+        CancelRecovery;
+      end;
+      lHeld := nil;
+      AssertState(fFake, cInstant, 0);
+      Tick(fA, lOffset);
+      Tick(fA, lOffset + 31);
+      Assert.AreEqual<Integer>(Ord(lCancel = caNone), Integer(Length(fRuns)), 'recovery callback count');
+      if lCancel = caNone then
+      begin
+        AssertRun(0, lEvent, cInstant, 1);
+        AssertState(fFake, cInstant, cInstant);
+        Assert.AreEqual<UInt64>(0, lEvent.NumOfExecutionsPerformed, 'periodic recovery uses no local slot');
+      end else
+        AssertState(fFake, cInstant, 0);
+      Assert.AreEqual(0, fErrors);
+    finally
+      lHeld := nil;
+      Finish;
+    end;
+  end;
+
+begin
+  lSeed := 143;
+  lCases := 0;
+  lFailures := 0;
+  lSummary := '';
+  for lPlan := Low(cPlans) to High(cPlans) do
+    for lCancel := Low(TCancellation) to High(TCancellation) do
+      for lBeforeDue := False to True do
+      begin
+        if lBeforeDue and (lCancel = caNone) then Continue;
+        try
+          CheckCase;
+        except
+          on E: Exception do
+          begin
+            Inc(lFailures);
+            lSummary := lSummary + Format('plan %d cancel %d before due %d seed %d: %s',
+              [lPlan, Ord(lCancel), Ord(lBeforeDue), lSeed, string(E.Message)]) + sLineBreak;
+          end;
+        end;
+      end;
+  Assert.AreEqual(3 * 9, lCases, 'generated recovery cases');
+  Assert.AreEqual(0, lFailures, lSummary);
+end;
+
+procedure TTestSharedJobs.ExhaustedRecoveryRequiresSharedActivation;
+const
+  cFinalPlan = '0 2 30 11 * 2026 0 1';
+type
+  TScopePath = (spInstanceExpiry, spSharedExpiry, spInlineRoundTrip);
+var
+  lPath: TScopePath;
+  lUseRun: Boolean;
+  lFailures: string;
+  lCases: Integer;
+
+  procedure CheckCase;
+  var
+    lEvent: IMaxCronEvent;
+    lHeld: IMaxCronRunLock;
+    lScope: TmaxCronEventScope;
+    lInitialRuns, lWrites, lLocks: Integer;
+    lChanged: Boolean;
+
+  begin
+    Inc(lCases);
+    Start;
+    try
+      lWrites := 0;
+      lChanged := False;
+      lInitialRuns := Ord(lPath = spInstanceExpiry);
+      lScope := esShared;
+      if lPath = spInstanceExpiry then lScope := esInstance;
+      fA.RunCoordinator := TBeforeClaimCoordinator.Create(fFake, nil, 1,
+        procedure(const aState: TmaxCronRunState)
+        begin
+          Inc(lWrites);
+        end);
+      lEvent := AddEvent(fA, cFinalPlan, lScope).Run;
+      Assert.IsTrue(lEvent.Enabled, 'finite plan must begin active');
+      if lPath <> spInstanceExpiry then
+      begin
+        fFake.Seed(cKey, cInstant, 0);
+        if lPath = spSharedExpiry then
+        begin
+          lHeld := fFake.TryLock(cKey);
+          Assert.IsTrue(lHeld <> nil, 'peer holds the final occurrence');
+        end else begin
+          SetMaxCronAdmissionHook(
+            procedure(const aEvent: IMaxCronEvent; const aPhase: Integer)
+            begin
+              if not lChanged and (aEvent = lEvent) and (aPhase = cCronRecoveryGateForTests) then
+              begin
+                lChanged := True;
+                aEvent.Scope := esInstance;
+                aEvent.Scope := esShared;
+              end;
+            end);
+        end;
+      end;
+      Tick(fA, 0);
+      Assert.IsFalse(lEvent.Enabled, 'finite plan must expire at due');
+      if lPath = spInstanceExpiry then fFake.Seed(cKey, cInstant, 0);
+      if lPath <> spInlineRoundTrip then
+      begin
+        lChanged := True;
+        lEvent.Scope := esInstance;
+        lEvent.Scope := esShared;
+      end;
+      lHeld := nil;
+      Assert.IsTrue(lChanged and (lEvent.Scope = esShared), 'scope edit executed');
+      Assert.AreEqual(lInitialRuns, Integer(Length(fRuns)), 'scope edit admitted a callback at due');
+      Assert.AreEqual<UInt64>(UInt64(lInitialRuns), lEvent.NumOfExecutionsPerformed, 'local count at due');
+      Assert.AreEqual(0, lWrites, 'scope edit wrote the orphan at due');
+      lLocks := fFake.TryLockCalls;
+      Tick(fA, 31);
+      Assert.AreEqual(lLocks, fFake.TryLockCalls, 'dormant schedule probed after scope edit');
+      Assert.AreEqual(lInitialRuns, Integer(Length(fRuns)), 'dormant schedule ran after scope edit');
+      Assert.AreEqual(0, lWrites, 'dormant schedule wrote the orphan');
+      AssertState(fFake, cInstant, 0);
+      if lUseRun then lEvent.Run
+      else lEvent.Enabled := True;
+      Tick(fA, 32);
+      Tick(fA, 63);
+      Assert.AreEqual(lInitialRuns + 1, Integer(Length(fRuns)), 'activation must recover the orphan once');
+      AssertRun(lInitialRuns, lEvent, cInstant, 1);
+      Assert.AreEqual(2, lWrites, 'one recovery start and completion after activation');
+      AssertState(fFake, cInstant, cInstant);
+      Assert.AreEqual<UInt64>(0, lEvent.NumOfExecutionsPerformed, 'late recovery uses no local slot');
+      Assert.AreEqual(0, fErrors);
+    finally
+      lHeld := nil;
+      Finish;
+    end;
+  end;
+
+begin
+  lFailures := '';
+  lCases := 0;
+  for lPath := Low(TScopePath) to High(TScopePath) do
+    for lUseRun := False to True do
+      try
+        CheckCase;
+      except
+        on E: Exception do
+          lFailures := lFailures + Format('scope path %d Run %d: %s',
+            [Ord(lPath), Ord(lUseRun), string(E.Message)]) + sLineBreak;
+      end;
+  Assert.AreEqual(6, lCases, 'scope and activation combinations');
+  Assert.AreEqual('', lFailures);
+end;
+
+type
+  TExhaustedEdit = (eeNone, eeWeekdays, eeBlackoutStart, eeBlackoutEnd, eeDates, eeHoliday,
+    eeValidFrom, eeValidTo, eePlan, eeExceptPlan, eeDialect, eeTimeZone, eeCrashPolicy);
+
+  TRecoveryObservations = class(TInterfacedObject, IMaxCronRunCoordinator)
+  private
+    fCoordinator: IMaxCronRunCoordinator;
+  public
+    Keys: TArray<string>;
+    Writes: TArray<TMaxCronRunState>;
+    constructor Create(const aCoordinator: IMaxCronRunCoordinator);
+    function TryLock(const aKey: string): IMaxCronRunLock;
+    procedure Reset;
+  end;
+
+constructor TRecoveryObservations.Create(const aCoordinator: IMaxCronRunCoordinator);
+begin
+  inherited Create;
+  fCoordinator := TBeforeClaimCoordinator.Create(aCoordinator, nil, 1,
+    procedure(const aState: TmaxCronRunState)
+    begin
+      SetLength(Writes, Length(Writes) + 1);
+      Writes[High(Writes)] := aState;
+    end);
+end;
+
+function TRecoveryObservations.TryLock(const aKey: string): IMaxCronRunLock;
+begin
+  SetLength(Keys, Length(Keys) + 1);
+  Keys[High(Keys)] := aKey;
+  Result := fCoordinator.TryLock(aKey);
+end;
+
+procedure TRecoveryObservations.Reset;
+begin
+  Keys := nil;
+  Writes := nil;
+end;
+
+procedure EditExhaustedEvent(const aEvent: IMaxCronEvent; const aEdit: TExhaustedEdit;
+  const aChange: Boolean);
+begin
+  if aChange then
+  begin
+    case aEdit of
+      eeWeekdays: aEvent.WeekdaysOnly := True;
+      eeBlackoutStart: aEvent.BlackoutStartTime := 1 / 24;
+      eeBlackoutEnd: aEvent.BlackoutEndTime := 1 / 24;
+      eeDates: aEvent.ExcludedDatesCsv := '2026-11-30';
+      eeHoliday: aEvent.HolidayCalendar := TMaxCronHolidays.FromRules('expiry fixture',
+        [TMaxCronHolidayRule.OneOff(2026, 11, 30, 'First due')]);
+      eeValidFrom: aEvent.ValidFrom := CronInstantUsToDateTime(cInstant);
+      eeValidTo: aEvent.ValidTo := CronInstantUsToDateTime(cInstant - cSecond);
+      eePlan: aEvent.EventPlan := '5 2 29 11 * 2026';
+      eeExceptPlan: aEvent.ExceptPlan := '0 2 * * *';
+      eeDialect: aEvent.Dialect := cdStandard;
+      eeTimeZone: aEvent.TimeZoneId := 'UTC+01';
+      eeCrashPolicy:
+        begin
+          aEvent.CrashPolicy := cpSkip;
+          aEvent.CrashPolicy := cpRerun;
+        end;
+    end;
+  end else begin
+    case aEdit of
+      eeWeekdays: aEvent.WeekdaysOnly := aEvent.WeekdaysOnly;
+      eeBlackoutStart: aEvent.BlackoutStartTime := aEvent.BlackoutStartTime;
+      eeBlackoutEnd: aEvent.BlackoutEndTime := aEvent.BlackoutEndTime;
+      eeDates: aEvent.ExcludedDatesCsv := aEvent.ExcludedDatesCsv;
+      eeHoliday: aEvent.HolidayCalendar := aEvent.HolidayCalendar;
+      eeValidFrom: aEvent.ValidFrom := aEvent.ValidFrom;
+      eeValidTo: aEvent.ValidTo := aEvent.ValidTo;
+      eePlan: aEvent.EventPlan := aEvent.EventPlan;
+      eeExceptPlan: aEvent.ExceptPlan := aEvent.ExceptPlan;
+      eeDialect: aEvent.Dialect := aEvent.Dialect;
+      eeTimeZone: aEvent.TimeZoneId := aEvent.TimeZoneId;
+      eeCrashPolicy: aEvent.CrashPolicy := aEvent.CrashPolicy;
+    end;
+  end;
+end;
+
+procedure TTestSharedJobs.ExhaustedEditsKeepDormantSchedulesDormant;
+type
+  TProvenance = (epInstanceExpiry, epScopeExit, epScopeRoundTrip, epHeldLimitRoundTrip,
+    epUsedInstanceLimit, epUsedSharedLimitRoundTrip, epStopped, epDisabled, epUnnamed);
+const
+  cProvenanceNames: array[TProvenance] of string = ('instance expiry', 'scope exit', 'scope round trip',
+    'held and refunded limit', 'used instance limit', 'used shared limit round trip', 'Stop',
+    'explicit disable', 'unnamed');
+  cEditNames: array[TExhaustedEdit] of string = ('none', 'weekdays', 'blackout start', 'blackout end',
+    'excluded dates', 'holiday calendar', 'valid from', 'valid to', 'plan', 'except plan',
+    'dialect', 'time zone', 'crash policy');
+var
+  lProvenance: TProvenance;
+  lEdit: TExhaustedEdit;
+  lChange: Boolean;
+  lFailures: string;
+
+  procedure CheckCase;
+  var
+    lEvent: IMaxCronEvent;
+    lHeld, lStateLock: IMaxCronRunLock;
+    lObserved: TRecoveryObservations;
+    lState: TmaxCronRunState;
+    lKey, lPlan, lObservedKey: string;
+    lExpectedRuns, lExpireAt: Integer;
+    lExpectedStarted, lCallbackUtc: Int64;
+    lScope: TmaxCronEventScope;
+  begin
+    Start;
+    try
+      lObserved := TRecoveryObservations.Create(fFake);
+      fA.RunCoordinator := lObserved;
+      lKey := cKey;
+      if lProvenance = epUnnamed then lKey := '';
+      lPlan := '0 2 30 11 * 2026 0 0';
+      if lProvenance = epHeldLimitRoundTrip then lPlan := '0 2 30 11 * 2026 0 1';
+      lExpireAt := 0;
+      if lProvenance in [epUsedInstanceLimit, epUsedSharedLimitRoundTrip] then
+      begin
+        lPlan := '0 2 * * * 2026 0 1';
+        lExpireAt := cDay;
+      end;
+      if lEdit = eeDialect then lPlan := cPlan;
+      lScope := esShared;
+      if lProvenance in [epInstanceExpiry, epUsedInstanceLimit, epUnnamed] then lScope := esInstance;
+      lEvent := fA.Add(lKey);
+      lEvent.TimeZoneId := 'UTC';
+      lEvent.EventPlan := lPlan;
+      if lEdit = eeDialect then lEvent.ValidTo := CronInstantUsToDateTime(cInstant + cSecond);
+      lEvent.InvokeMode := imMainThread;
+      lEvent.Scope := lScope;
+      lEvent.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          lCallbackUtc := fUtcUs;
+          RecordRun(aSender);
+        end;
+      lEvent.Run;
+      Assert.IsTrue(lEvent.Enabled, 'fixture begins active');
+      Tick(fA, -1);
+
+      lExpectedRuns := 1;
+      lCallbackUtc := 0;
+      if lProvenance in [epHeldLimitRoundTrip, epStopped, epDisabled] then
+      begin
+        lExpectedRuns := 0;
+        fFake.Seed(lKey, cInstant, 0);
+        lHeld := fFake.TryLock(lKey);
+        Assert.IsTrue(lHeld <> nil, 'peer holds the scheduled instant');
+      end;
+      Tick(fA, 0);
+      if lExpireAt <> 0 then Tick(fA, lExpireAt);
+      Assert.IsFalse(lEvent.Enabled, 'fixture reaches expiry');
+      Assert.AreEqual(lExpectedRuns, Integer(Length(fRuns)), 'callback count at expiry');
+      Assert.AreEqual<UInt64>(UInt64(lExpectedRuns), lEvent.NumOfExecutionsPerformed, 'local count at expiry');
+      Assert.AreEqual<Int64>(Int64(lExpectedRuns) * cInstant, lCallbackUtc, 'callback clock at expiry');
+      if lExpectedRuns <> 0 then AssertRun(0, lEvent, cInstant, 1);
+
+      if lProvenance in [epScopeExit, epScopeRoundTrip, epHeldLimitRoundTrip, epUsedSharedLimitRoundTrip] then
+        lEvent.Scope := esInstance;
+      if lProvenance <> epScopeExit then lEvent.Scope := esShared;
+      if lProvenance = epStopped then lEvent.Stop;
+      if lProvenance = epDisabled then lEvent.Enabled := False;
+      lHeld := nil;
+      lExpectedStarted := cInstant + Int64(lExpireAt) * cSecond;
+      fFake.Seed(lKey, lExpectedStarted, 0);
+      lObserved.Reset;
+      EditExhaustedEvent(lEvent, lEdit, lChange);
+      // Exercise exclusion retry after the previous configuration changed eligibility inputs.
+      if lEdit > eeHoliday then
+        lEvent.WeekdaysOnly := lEvent.WeekdaysOnly;
+      Assert.IsFalse(lEvent.Enabled, 'edit finds no future due');
+      Tick(fA, lExpireAt + 31);
+
+      lStateLock := fFake.TryLock(lKey);
+      Assert.IsTrue(lStateLock <> nil, 'peer state available for observation');
+      Assert.IsTrue(lStateLock.ReadState(lState) = srValid, 'peer state remains valid');
+      Assert.IsFalse(lEvent.Enabled, 'schedule remains dormant after the recovery check');
+      lObservedKey := '';
+      if Length(lObserved.Keys) > 0 then lObservedKey := lObserved.Keys[0];
+      Assert.AreEqual(0, Integer(Length(lObserved.Keys)), Format(
+        'dormant recovery lock calls, first key "%s", writes %d, started %d, completed %d, callbacks %d, clock %d, local count %d',
+        [lObservedKey, Length(lObserved.Writes),
+         lState.StartedUtcUs, lState.CompletedUtcUs, Length(fRuns), lCallbackUtc, lEvent.NumOfExecutionsPerformed]));
+      Assert.AreEqual(0, Integer(Length(lObserved.Writes)), 'dormant edits never write peer state');
+      Assert.AreEqual<Int64>(lExpectedStarted, lState.StartedUtcUs, 'peer started unchanged');
+      Assert.AreEqual<Int64>(0, lState.CompletedUtcUs, 'orphan stays unfinished');
+      Assert.AreEqual(lExpectedRuns, Integer(Length(fRuns)), 'edit and recovery check admit no callback');
+      Assert.AreEqual<Int64>(Int64(lExpectedRuns) * cInstant, lCallbackUtc, 'callback clock unchanged');
+      Assert.AreEqual<UInt64>(UInt64(lExpectedRuns), lEvent.NumOfExecutionsPerformed, 'local count unchanged');
+      Assert.AreEqual(0, fErrors, 'no coordination errors');
+    finally
+      lHeld := nil;
+      lStateLock := nil;
+      Finish;
+    end;
+  end;
+
+begin
+  lFailures := '';
+  for lProvenance := Low(TProvenance) to High(TProvenance) do
+    for lEdit := Low(TExhaustedEdit) to High(TExhaustedEdit) do
+      for lChange := False to True do
+      begin
+        // The standard dialect has no execution-limit field.
+        if (lEdit = eeDialect) and
+          (lProvenance in [epHeldLimitRoundTrip, epUsedInstanceLimit, epUsedSharedLimitRoundTrip]) then Continue;
+        if (lEdit = eeNone) and lChange then Continue;
+        try
+          CheckCase;
+        except
+          on E: Exception do
+            lFailures := lFailures + Format('%s / %s / changed %d: %s',
+              [cProvenanceNames[lProvenance], cEditNames[lEdit], Ord(lChange), string(E.Message)]) + sLineBreak;
+        end;
+      end;
+  Assert.AreEqual('', lFailures);
+end;
+
+procedure TTestSharedJobs.ExhaustedEditsPreserveSharedRecovery;
+type
+  TRecoveryPath = (erOwnInstant, erHeldUnlimited, erHeldLimit, erRun, erEnable, erPause, erSkip);
+const
+  cPaths: array[TRecoveryPath] of string = ('own instant', 'held unlimited', 'held limit 1',
+    'explicit Run', 'explicit enable', 'paused then resumed', 'cpSkip then cpRerun');
+var
+  lPath: TRecoveryPath;
+  lFailures: string;
+
+  procedure CheckCase;
+  var
+    lEvent: IMaxCronEvent;
+    lHeld: IMaxCronRunLock;
+    lObserved: TRecoveryObservations;
+    lPlan, lKey: string;
+    lCallbackUtc: Int64;
+    lWakeAt: Integer;
+  begin
+    Start;
+    try
+      lObserved := TRecoveryObservations.Create(fFake);
+      fA.RunCoordinator := lObserved;
+      lPlan := '0 2 30 11 * 2026 0 0';
+      if lPath = erHeldLimit then lPlan := '0 2 30 11 * 2026 0 1';
+      lEvent := AddEvent(fA, lPlan);
+      lEvent.OnScheduleEvent := nil;
+      lCallbackUtc := 0;
+      lEvent.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          lCallbackUtc := fUtcUs;
+          RecordRun(aSender);
+        end;
+      lEvent.Run;
+      Assert.IsTrue(lEvent.Enabled);
+      Tick(fA, -1);
+      lObserved.Reset;
+      fFake.Seed(cKey, cInstant, 0);
+      lWakeAt := 0;
+      if lPath <> erOwnInstant then
+      begin
+        lHeld := fFake.TryLock(cKey);
+        Assert.IsTrue(lHeld <> nil);
+        Tick(fA, 0);
+        Assert.IsFalse(lEvent.Enabled, 'peer-held final occurrence exhausts plan');
+        Assert.AreEqual(0, Integer(Length(fRuns)));
+        Assert.AreEqual<UInt64>(0, lEvent.NumOfExecutionsPerformed, 'peer-held slot is refunded');
+        lHeld := nil;
+        lObserved.Reset;
+        if lPath in [erRun, erEnable] then
+        begin
+          lEvent.Scope := esInstance;
+          lEvent.Scope := esShared;
+        end;
+        lEvent.BlackoutEndTime := 1 / 24;
+        Assert.IsFalse(lEvent.Enabled, 'changed exclusion finds no future due');
+        if lPath = erPause then Assert.IsTrue(lEvent.Pause);
+        if lPath = erSkip then lEvent.CrashPolicy := cpSkip;
+        lWakeAt := 31;
+        if lPath in [erRun, erEnable, erPause, erSkip] then
+        begin
+          Tick(fA, lWakeAt);
+          Assert.AreEqual(0, Integer(Length(lObserved.Keys)), 'gated check leaves the peer alone');
+          Assert.AreEqual(0, Integer(Length(lObserved.Writes)));
+          Assert.AreEqual(0, Integer(Length(fRuns)));
+          Assert.AreEqual<Int64>(0, lCallbackUtc);
+          AssertState(fFake, cInstant, 0);
+          case lPath of
+            erRun: lEvent.Run;
+            erEnable: lEvent.Enabled := True;
+            erPause: Assert.IsTrue(lEvent.Resume);
+            erSkip: lEvent.CrashPolicy := cpRerun;
+          end;
+          lWakeAt := 62;
+        end;
+      end;
+
+      Tick(fA, lWakeAt);
+      Assert.IsFalse(lEvent.Enabled);
+      Assert.AreEqual(2 - Ord(lPath = erOwnInstant), Integer(Length(lObserved.Keys)), 'recovery claim and optional probe');
+      for lKey in lObserved.Keys do
+        Assert.AreEqual(cKey, lKey, 'every recovery lock uses the event key');
+      Assert.AreEqual(2, Integer(Length(lObserved.Writes)), 'exactly one start and completion');
+      Assert.AreEqual<Int64>(cInstant, lObserved.Writes[0].StartedUtcUs);
+      Assert.AreEqual<Int64>(0, lObserved.Writes[0].CompletedUtcUs);
+      Assert.AreEqual<Int64>(cInstant, lObserved.Writes[1].StartedUtcUs);
+      Assert.AreEqual<Int64>(cInstant, lObserved.Writes[1].CompletedUtcUs);
+      AssertState(fFake, cInstant, cInstant);
+      Assert.AreEqual(1, Integer(Length(fRuns)));
+      AssertRun(0, lEvent, cInstant, 1);
+      Assert.AreEqual<Int64>(cInstant + Int64(lWakeAt) * cSecond, lCallbackUtc, 'callback clock');
+      Assert.AreEqual<UInt64>(UInt64(Ord(lPath = erOwnInstant)), lEvent.NumOfExecutionsPerformed,
+        'only recovery at its own scheduled instant consumes a local slot');
+      Assert.AreEqual(0, fErrors);
+    finally
+      lHeld := nil;
+      Finish;
+    end;
+  end;
+
+begin
+  lFailures := '';
+  for lPath := Low(TRecoveryPath) to High(TRecoveryPath) do
+    try
+      CheckCase;
+    except
+      on E: Exception do
+        lFailures := lFailures + cPaths[lPath] + ': ' + string(E.Message) + sLineBreak;
+    end;
+  Assert.AreEqual('', lFailures);
+end;
+
+procedure TTestSharedJobs.CheckRearmedRecoveryIdentity(const aName: string);
+var
+  lEvent: IMaxCronEvent;
+  lObserved: TRecoveryObservations;
+  lCallbackUtc: Int64;
+  lExpectedProbes: Integer;
+begin
+  Start;
+  try
+    lObserved := TRecoveryObservations.Create(fFake);
+    fA.RunCoordinator := lObserved;
+    lEvent := fA.Add(aName);
+    lEvent.EventPlan := '0,1 2 30 11 * 2026';
+    lEvent.TimeZoneId := 'UTC';
+    lEvent.InvokeMode := imMainThread;
+    lEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        lCallbackUtc := fUtcUs;
+        RecordRun(aSender);
+      end;
+    lEvent.BlackoutStartTime := (2 * 60 + 1) / 1440;
+    lEvent.BlackoutEndTime := (2 * 60 + 2) / 1440;
+    lEvent.Run;
+    Tick(fA, -1);
+    Tick(fA, 0);
+    Assert.IsFalse(lEvent.Enabled, 'blackout excludes the remaining finite due');
+    Assert.AreEqual(1, Integer(Length(fRuns)));
+    AssertRun(0, lEvent, cInstant, 1);
+    Assert.AreEqual<Int64>(cInstant, lCallbackUtc);
+    lEvent.Scope := esShared;
+    lObserved.Reset;
+    lEvent.BlackoutEndTime := lEvent.BlackoutStartTime;
+    Assert.IsTrue(lEvent.Enabled, 'a real future due rearms the schedule');
+
+    Tick(fA, 31);
+    lExpectedProbes := Ord(aName <> '');
+    Assert.AreEqual(lExpectedProbes, Integer(Length(lObserved.Keys)), 'periodic recovery requires a nonempty key');
+    if lExpectedProbes <> 0 then Assert.AreEqual(aName, lObserved.Keys[0]);
+    Assert.AreEqual(0, Integer(Length(lObserved.Writes)));
+    Assert.AreEqual(1, Integer(Length(fRuns)));
+    Assert.AreEqual<UInt64>(1, lEvent.NumOfExecutionsPerformed);
+    Assert.AreEqual(0, fErrors);
+
+    if aName <> '' then
+    begin
+      lObserved.Reset;
+      Tick(fA, 60);
+      Assert.IsFalse(lEvent.Enabled);
+      Assert.AreEqual(1, Integer(Length(lObserved.Keys)), 'rearmed due is claimed once');
+      Assert.AreEqual(aName, lObserved.Keys[0]);
+      Assert.AreEqual(2, Integer(Length(lObserved.Writes)));
+      AssertState(fFake, cInstant + 60 * cSecond, cInstant + 60 * cSecond);
+      Assert.AreEqual(2, Integer(Length(fRuns)));
+      AssertRun(1, lEvent, cInstant + 60 * cSecond, 1);
+      Assert.AreEqual<Int64>(cInstant + 60 * cSecond, lCallbackUtc);
+      Assert.AreEqual<UInt64>(2, lEvent.NumOfExecutionsPerformed);
+      Assert.AreEqual(0, fErrors);
+    end;
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestSharedJobs.ExclusionSearchCanRearm;
+begin
+  CheckRearmedRecoveryIdentity(cKey);
+end;
+
+procedure TTestSharedJobs.UnnamedRearmedScheduleDoesNotProbeRecovery;
+begin
+  CheckRearmedRecoveryIdentity('');
+end;
+
+
+type
+  TContinuationProvenance = (bpInstance, bpExit, bpRoundTrip, bpRefunded, bpUsedInstance,
+    bpUsedShared, bpStopped, bpDisabled, bpUnnamed, bpShared, bpSkip);
+  TContinuationOutcome = (boOneMissing, boTwoMissing, boOneFound, boTwoFound);
+  TContinuationEdit = (beWeekdays, beDates, beHoliday, beStart, beEnd);
+  TContinuationAction = (baPause, baScope, baNoCoordinator, baLoseCoordinator, baEditAgain,
+    baFrom, baTo, baZone, baSpring, baFall, baDayMatch, baPlan, baExcept, baDialect, baRun,
+    baEnable, baDisable, baStop, baDelete, baClear, baSkip, baPreview);
+
+function ContinuationDue(const aDay: TDateTime): Int64;
+begin
+  Result := CronDateTimeToInstantUs(aDay + EncodeTime(2, 0, 0, 0));
+end;
+
+function ContinuationDates(const aCount: Integer; out aDue: Int64): string;
+var
+  lDates: TStringBuilder;
+  lDay: TDateTime;
+  i: Integer;
+begin
+  lDates := TStringBuilder.Create;
+  try
+    // Monday and Wednesday are separated even when weekends are excluded.
+    lDay := EncodeDate(2026, 12, 2);
+    for i := 1 to aCount do
+    begin
+      if i <> 1 then lDates.Append(',');
+      lDates.Append(FormatDateTime('yyyy-mm-dd', lDay));
+      if Odd(i) then lDay := lDay + 5
+      else lDay := lDay + 2;
+    end;
+    aDue := ContinuationDue(lDay);
+    Result := lDates.ToString;
+  finally
+    lDates.Free;
+  end;
+end;
+
+procedure ApplyContinuationEdit(const aEvent: IMaxCronEvent; const aEdit: Integer; const aChange: Boolean);
+begin
+  if not aChange then
+  begin
+    case TContinuationEdit(aEdit) of
+      beWeekdays: aEvent.WeekdaysOnly := aEvent.WeekdaysOnly;
+      beDates: aEvent.ExcludedDatesCsv := aEvent.ExcludedDatesCsv;
+      beHoliday: aEvent.HolidayCalendar := aEvent.HolidayCalendar;
+      beStart: aEvent.BlackoutStartTime := aEvent.BlackoutStartTime;
+      beEnd: aEvent.BlackoutEndTime := aEvent.BlackoutEndTime;
+    end;
+    Exit;
+  end;
+  case TContinuationEdit(aEdit) of
+    beWeekdays: aEvent.WeekdaysOnly := True;
+    beDates:
+      if aEvent.ExcludedDatesCsv = '' then aEvent.ExcludedDatesCsv := '2026-12-01'
+      else aEvent.ExcludedDatesCsv := aEvent.ExcludedDatesCsv + ',2026-12-01';
+    beHoliday: aEvent.HolidayCalendar := TMaxCronHolidays.FromRules('continuation edit',
+      [TMaxCronHolidayRule.OneOff(2026, 12, 1, 'Excluded Tuesday')]);
+    beStart: aEvent.BlackoutStartTime := 0.5 / 24;
+    beEnd:
+      if aEvent.BlackoutEndTime > 2 / 24 then aEvent.BlackoutEndTime := 3.5 / 24
+      else aEvent.BlackoutEndTime := 1.5 / 24;
+  end;
+end;
+
+function TTestSharedJobs.BeginContinuation(const aProvenance, aOutcome: Integer; const aZone, aDates: string;
+  out aKey: string; const aUseStandardPlan: Boolean): IMaxCronEvent;
+var
+  lPlan: string;
+  lHeld: IMaxCronRunLock;
+  lProvenance: TContinuationProvenance;
+  lOutcome: TContinuationOutcome;
+  lHour: Integer;
+begin
+  lProvenance := TContinuationProvenance(aProvenance);
+  lOutcome := TContinuationOutcome(aOutcome);
+  aKey := cKey;
+  if lProvenance = bpUnnamed then aKey := '';
+  lHour := 2;
+  if (aZone = 'UTC+01') or (aZone = 'Europe/Warsaw') then lHour := 3;
+  case lOutcome of
+    boOneMissing: lPlan := Format('0 %d * * * 2026-2039', [lHour]);
+    boTwoMissing: lPlan := Format('0 %d * * * 2026-2055', [lHour]);
+  else
+    lPlan := Format('0 %d * * 1,3 2026-2120', [lHour]);
+  end;
+  if aUseStandardPlan then lPlan := Format('0 %d * * 1,3', [lHour]);
+  if lProvenance in [bpRefunded, bpUsedInstance, bpUsedShared] then lPlan := lPlan + ' 0 1';
+  Result := fA.Add(aKey);
+  Result.TimeZoneId := aZone;
+  Result.EventPlan := lPlan;
+  Result.ValidTo := CronInstantUsToDateTime(cInstant);
+  Result.OnScheduleEvent := RecordRun;
+  Result.InvokeMode := imMainThread;
+  if lProvenance = bpSkip then Result.CrashPolicy := cpSkip;
+  if not (lProvenance in [bpInstance, bpUsedInstance, bpUnnamed]) then Result.Scope := esShared;
+  if lProvenance in [bpExit, bpRoundTrip, bpRefunded, bpStopped, bpDisabled, bpShared, bpSkip] then
+  begin
+    fFake.Seed(aKey, cInstant, 0);
+    lHeld := fFake.TryLock(aKey);
+    Assert.IsTrue(lHeld <> nil, 'peer holds initial due');
+  end;
+  Result.Run;
+  Tick(fA, -1);
+  Tick(fA, 0);
+  Assert.IsFalse(Result.Enabled, 'fixture exhausted at the initial due');
+  Result.BlackoutStartTime := 1 / 24;
+  Result.BlackoutEndTime := 1 / 24;
+  if lOutcome in [boOneMissing, boTwoMissing] then Result.BlackoutEndTime := 5 / 24
+  else Result.ExcludedDatesCsv := aDates;
+  Result.ValidTo := 0;
+  if lProvenance in [bpExit, bpRoundTrip, bpRefunded, bpUsedShared] then Result.Scope := esInstance;
+  if lProvenance <> bpExit then Result.Scope := esShared;
+  if lProvenance = bpStopped then Result.Stop;
+  if lProvenance = bpDisabled then Result.Enabled := False;
+  lHeld := nil;
+  fFake.Seed(aKey, cInstant, 0);
+end;
+
+procedure TraceContinuation(const aText: string);
+var
+  lPath: string;
+  lTrace: TextFile;
+begin
+  lPath := GetTestEnvironmentVariable('MAXCRON_CRON143_TRACE');
+  if lPath = '' then Exit;
+  AssignFile(lTrace, lPath);
+  if FileExists(lPath) then Append(lTrace)
+  else Rewrite(lTrace);
+  try
+    Writeln(lTrace, aText);
+  finally
+    CloseFile(lTrace);
+  end;
+end;
+
+function ContinuationSnapshot(const aEvent: IMaxCronEvent): string;
+begin
+  Result := Format('%d,%d,%d', [Ord(aEvent.Enabled), CronDateTimeToInstantUs(aEvent.NextSchedule),
+    aEvent.NumOfExecutionsPerformed]);
+end;
+
+function ContinuationObservation(const aKeys: TArray<string>; const aWrites: TArray<TMaxCronRunState>;
+  const aRuns: TArray<TMaxCronRunInfo>): string;
+var
+  lKey: string;
+  lRun: TMaxCronRunInfo;
+  lWrite: TMaxCronRunState;
+begin
+  Result := Format('%d/%d/%d', [Length(aKeys), Length(aWrites), Length(aRuns)]);
+  for lKey in aKeys do Result := Result + '/"' + lKey + '"';
+  for lWrite in aWrites do Result := Result + Format('/%d,%d', [lWrite.StartedUtcUs, lWrite.CompletedUtcUs]);
+  for lRun in aRuns do Result := Result + Format('/%d,%d,%d',
+    [CronDateTimeToInstantUs(lRun.ScheduledUtc), lRun.Attempt, Ord(lRun.Kind)]);
+end;
+
+procedure TTestSharedJobs.CheckContinuationRow(const aProvenance, aOutcome, aEdit: Integer;
+  const aChange: Boolean; const aZone, aDates: string; const aDue: Int64; const aRoute: string);
+var
+  lEvent: IMaxCronEvent;
+  lObserved: TRecoveryObservations;
+  lKey, lEdit, lMid, lResolve, lBeforeDue, lBeforeObservations: string;
+  lStarted, lCompleted: Int64;
+  lState: TmaxCronRunState;
+  lLock: IMaxCronRunLock;
+  lLocal, lRecovery, lOrdinary, lBeforeLocks, lBeforeWrites, lExpectedLocks: Integer;
+  lPendingDue, lRealDue: Boolean;
+  lOutcome: TContinuationOutcome;
+  lProvenance: TContinuationProvenance;
+  lEditEnabled, lMidEnabled, lResolved: Boolean;
+  lEditNext, lMidNext, lResolvedNext, lCheckpoint, lAfterEdit, lAfterMid: TDateTime;
+begin
+  Start;
+  try
+    lOutcome := TContinuationOutcome(aOutcome);
+    lProvenance := TContinuationProvenance(aProvenance);
+    lObserved := TRecoveryObservations.Create(fFake);
+    fA.RunCoordinator := lObserved;
+    lEvent := BeginContinuation(aProvenance, aOutcome, aZone, aDates, lKey);
+    lLocal := Length(fRuns);
+    lPendingDue := (lOutcome in [boOneFound, boTwoFound]) and
+      not (lProvenance in [bpUsedInstance, bpUsedShared, bpStopped, bpDisabled]);
+    lRecovery := Ord(lProvenance = bpShared);
+    lObserved.Reset;
+    lCheckpoint := 0;
+    lAfterEdit := 0;
+    lAfterMid := 0;
+    if lKey <> '' then lCheckpoint := Save(fA).CompletedThrough;
+    ApplyContinuationEdit(lEvent, aEdit, aChange);
+    lEdit := ContinuationSnapshot(lEvent);
+    lEditEnabled := lEvent.Enabled;
+    lEditNext := lEvent.NextSchedule;
+    if lKey <> '' then lAfterEdit := Save(fA).CompletedThrough;
+    // The full recovery cadence elapses while the second chunk is still pending.
+    if (lOutcome = boOneFound) and (lRecovery = 0) then Tick(fA, 5)
+    else Tick(fA, 35);
+    lMid := ContinuationSnapshot(lEvent);
+    lMidEnabled := lEvent.Enabled;
+    lMidNext := lEvent.NextSchedule;
+    if lKey <> '' then lAfterMid := Save(fA).CompletedThrough;
+    if lOutcome = boOneFound then
+    begin
+      if lRecovery = 0 then Tick(fA, 6);
+    end else begin
+      Tick(fA, 36);
+      Tick(fA, 37);
+    end;
+    if (lKey = '') and lPendingDue then Tick(fA, 68);
+    lResolve := ContinuationSnapshot(lEvent);
+    lResolved := lEvent.Enabled;
+    lResolvedNext := lEvent.NextSchedule;
+    lExpectedLocks := 2 * lRecovery;
+    lBeforeLocks := Length(lObserved.Keys);
+    lBeforeWrites := Length(lObserved.Writes);
+    lOrdinary := 0;
+    lRealDue := lPendingDue and (aDue > 0) and (lKey <> '');
+    lBeforeDue := Format('%d,%d,%d', [Length(lObserved.Keys), Length(lObserved.Writes), Length(fRuns)]);
+    lBeforeObservations := ContinuationObservation(lObserved.Keys, lObserved.Writes, fRuns);
+    lLock := fFake.TryLock(lKey);
+    Assert.IsTrue(lLock <> nil, 'shared lock released');
+    Assert.AreEqual(Ord(srValid), Ord(lLock.ReadState(lState)));
+    lStarted := lState.StartedUtcUs;
+    lCompleted := lState.CompletedUtcUs;
+    lLock := nil;
+    if lRealDue then
+    begin
+      // Simulate the peer settling its orphan before the new scheduled occurrence.
+      if lRecovery = 0 then fFake.Seed(lKey, cInstant, cInstant);
+      if lResolved then
+      begin
+        fUtcUs := aDue;
+        fMonoUs := cMonoBase + aDue - cInstant;
+        fA.TickAtUtcUs(fUtcUs);
+      end;
+      lOrdinary := 1;
+    end;
+
+      TraceContinuation(Format('CRON143 ROW %d/%d/%d/%d/%s%s edit=%s mid=%s resolve=%s before=%s ' +
+        'beforeTrace=%s final=%s observed=%s state=%d,%d errors=%d',
+        [aProvenance, aOutcome, aEdit, Ord(aChange), aZone, aRoute, lEdit, lMid, lResolve,
+        lBeforeDue, lBeforeObservations, ContinuationSnapshot(lEvent),
+        ContinuationObservation(lObserved.Keys, lObserved.Writes, fRuns), lStarted, lCompleted, fErrors]));
+    Assert.IsFalse(lEditEnabled, 'exclusion edit must not activate a retry cursor');
+    Assert.AreEqual<TDateTime>(lCheckpoint, lAfterEdit, 'unresolved edit must not advance the checkpoint');
+    if not lMidEnabled then
+      Assert.AreEqual<TDateTime>(lCheckpoint, lAfterMid, 'unresolved retry must not advance the checkpoint');
+    if not (lProvenance in [bpUsedInstance, bpUsedShared, bpStopped, bpDisabled]) then
+      Assert.AreEqual<TDateTime>(0, lEditNext, 'a private retry has no public marker');
+    if lOutcome = boTwoFound then
+    begin
+      Assert.IsFalse(lMidEnabled, 'the first retry is still speculative');
+      if lPendingDue then Assert.AreEqual<TDateTime>(0, lMidNext);
+    end;
+    Assert.AreEqual(lPendingDue, lResolved, 'resolution installs only a concrete due');
+    if lPendingDue then Assert.AreEqual<TDateTime>(CronInstantUsToDateTime(aDue), lResolvedNext);
+    Assert.AreEqual<Int64>(cInstant, lStarted, 'speculative edit leaves durable started instant');
+    Assert.AreEqual<Int64>(lRecovery * cInstant, lCompleted, 'orphan completion before real due');
+    Assert.AreEqual(lExpectedLocks, lBeforeLocks, 'lock count before real due');
+    Assert.AreEqual(2 * lRecovery, lBeforeWrites, 'write count before real due');
+    if lRecovery <> 0 then
+    begin
+      Assert.AreEqual(cKey, lObserved.Keys[0]);
+      Assert.AreEqual(cKey, lObserved.Keys[1]);
+    end;
+    Assert.AreEqual(2 * (lRecovery + lOrdinary * Ord(lEvent.Scope = esShared)),
+      Integer(Length(lObserved.Writes)), 'only recovery and an ordinary due may write');
+    Assert.AreEqual(lLocal + lRecovery + lOrdinary, Integer(Length(fRuns)), 'callback count');
+    if lRecovery <> 0 then AssertRun(lLocal, lEvent, cInstant, 1);
+    if lOrdinary <> 0 then AssertRun(lLocal + lRecovery, lEvent, aDue, 1);
+    Assert.AreEqual<UInt64>(UInt64(lLocal + lOrdinary), lEvent.NumOfExecutionsPerformed, 'local count');
+    Assert.AreEqual(0, fErrors);
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestSharedJobs.ExhaustedContinuationRespectsSharedActivation;
+var
+  lProvenance: TContinuationProvenance;
+  lOutcome: TContinuationOutcome;
+  lEdit: TContinuationEdit;
+  lChange: Boolean;
+  lDates, lFailures: string;
+  lDue: Int64;
+begin
+  for lOutcome := Low(TContinuationOutcome) to High(TContinuationOutcome) do
+  begin
+    lDates := '';
+    lDue := 0;
+    if lOutcome = boOneFound then lDates := ContinuationDates(4290, lDue);
+    if lOutcome = boTwoFound then lDates := ContinuationDates(8260, lDue);
+    for lProvenance := Low(TContinuationProvenance) to High(TContinuationProvenance) do
+      for lEdit := Low(TContinuationEdit) to High(TContinuationEdit) do
+        for lChange := False to True do
+          try
+            CheckContinuationRow(Ord(lProvenance), Ord(lOutcome), Ord(lEdit), lChange, 'UTC', lDates, lDue);
+          except
+            on E: Exception do lFailures := lFailures +
+              Format('%d/%d/%d/%d %s', [Ord(lProvenance), Ord(lOutcome), Ord(lEdit), Ord(lChange),
+                string(E.Message)]) + sLineBreak;
+          end;
+  end;
+  Assert.AreEqual('', lFailures);
+end;
+
+procedure TTestSharedJobs.ContinuationEngineAndSearchVariantParity;
+const
+  cEngines: array[0..3] of string = ('scan', 'heap', 'shadow', 'auto');
+  cZones: array[0..3] of string = ('UTC', 'LOCAL', 'UTC+01', 'Europe/Warsaw');
+var
+  lEngine, lZone, lDates, lFailures: string;
+  lEnvironment: TTestEnvSnapshot;
+  lFastPath: Boolean;
+  lOutcome: TContinuationOutcome;
+  lProvenance: TContinuationProvenance;
+  lDue: Int64;
+begin
+  lEnvironment := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  try
+    for lEngine in cEngines do
+    begin
+      SetTestEnvironmentVariable('MAXCRON_ENGINE', lEngine);
+      for lFastPath := False to True do
+      begin
+        SetMaxCronNamedFastPathForTests(lFastPath);
+        for lZone in cZones do
+          for lOutcome := Low(TContinuationOutcome) to High(TContinuationOutcome) do
+          begin
+            lDates := '';
+            lDue := 0;
+            if lOutcome = boOneFound then lDates := ContinuationDates(4290, lDue);
+            if lOutcome = boTwoFound then lDates := ContinuationDates(8260, lDue);
+            for lProvenance := bpExit to bpShared do
+              if lProvenance in [bpExit, bpShared] then
+                try
+                  CheckContinuationRow(Ord(lProvenance), Ord(lOutcome), Ord(beWeekdays), False,
+                    lZone, lDates, lDue, Format('/%s/%d', [lEngine, Ord(lFastPath)]));
+                except
+                  on E: Exception do lFailures := lFailures + Format('%s/%d/%s/%d/%d %s',
+                    [lEngine, Ord(lFastPath), lZone, Ord(lOutcome), Ord(lProvenance),
+                      string(E.Message)]) + sLineBreak;
+                end;
+          end;
+      end;
+    end;
+  finally
+    RestoreTestEnvironmentVariable(lEnvironment);
+    SetMaxCronNamedFastPathForTests(True);
+  end;
+  Assert.AreEqual('', lFailures);
+end;
+
+procedure TTestSharedJobs.ContinuationPendingEditsAndInvalidations;
+var
+  lAction: TContinuationAction;
+  lProvenance: TContinuationProvenance;
+  lFailures: string;
+  lUseRun: Boolean;
+
+  procedure CheckActivePause;
+  var
+    lEvent: IMaxCronEvent;
+    lKey, lDates, lBefore, lPaused, lAfter: string;
+    lDue: Int64;
+  begin
+    Start;
+    try
+      lDates := ContinuationDates(8260, lDue);
+      lEvent := BeginContinuation(Ord(bpExit), Ord(boTwoFound), 'UTC', lDates, lKey);
+      if lUseRun then lEvent.Run
+      else lEvent.Enabled := True;
+      lBefore := ContinuationSnapshot(lEvent);
+      Assert.IsTrue(lEvent.Enabled);
+      Assert.AreEqual<TDateTime>(CronInstantUsToDateTime(cInstant + cSecond), lEvent.NextSchedule);
+      Assert.IsTrue(lEvent.Pause);
+      Tick(fA, 5);
+      lPaused := ContinuationSnapshot(lEvent);
+      Assert.AreEqual<TDateTime>(0, lEvent.NextSchedule);
+      Assert.IsTrue(lEvent.Resume);
+      lAfter := ContinuationSnapshot(lEvent);
+      Assert.AreEqual<TDateTime>(CronInstantUsToDateTime(cInstant + 6 * cSecond), lEvent.NextSchedule);
+      Tick(fA, 6);
+      Tick(fA, 7);
+      TraceContinuation(Format('CRON143 ACTIVE %d edit=%s paused=%s resumed=%s final=%s errors=%d',
+        [Ord(lUseRun), lBefore, lPaused, lAfter, ContinuationSnapshot(lEvent), fErrors]));
+      Assert.AreEqual<TDateTime>(CronInstantUsToDateTime(lDue), lEvent.NextSchedule);
+      Assert.AreEqual(0, Integer(Length(fRuns)));
+    finally
+      Finish;
+    end;
+  end;
+
+  procedure CheckCase;
+  var
+    lEvent: IMaxCronEvent;
+    lObserved: TRecoveryObservations;
+    lCoordinator: IMaxCronRunCoordinator;
+    lKey, lDates, lEdit, lResult: string;
+    lDue: Int64;
+    lPause, lResume, lExpectedEnabled: Boolean;
+    lExpectedWrites: Integer;
+  begin
+    Start;
+    try
+      lDates := ContinuationDates(8260, lDue);
+      lObserved := TRecoveryObservations.Create(fFake);
+      lCoordinator := lObserved;
+      fA.RunCoordinator := lCoordinator;
+      lEvent := BeginContinuation(Ord(lProvenance), Ord(boTwoFound), 'UTC', lDates, lKey, lAction = baDialect);
+      lEvent.WeekdaysOnly := lEvent.WeekdaysOnly;
+      lEdit := ContinuationSnapshot(lEvent);
+      lObserved.Reset;
+      lExpectedEnabled := False;
+      lPause := False;
+      lResume := False;
+      lResult := '';
+      case lAction of
+        baPause:
+          begin
+            lPause := lEvent.Pause;
+            Tick(fA, 35);
+            if lPause then
+            begin
+              Assert.AreEqual(0, Integer(Length(lObserved.Keys)), 'pause suppresses shared recovery');
+            end;
+            lResume := lEvent.Resume;
+            lExpectedEnabled := True;
+          end;
+        baScope:
+          begin
+            lEvent.Scope := esInstance;
+            lEvent.Scope := esShared;
+            lExpectedEnabled := True;
+          end;
+        baNoCoordinator:
+          begin
+            lEvent.Scope := esInstance;
+            fA.RunCoordinator := nil;
+            lEvent.Scope := esShared;
+          end;
+        baLoseCoordinator: fA.RunCoordinator := nil;
+        baEditAgain:
+          begin
+            lEvent.ExcludedDatesCsv := '';
+            lExpectedEnabled := True;
+          end;
+        baFrom: lEvent.ValidFrom := CronInstantUsToDateTime(cInstant + cSecond);
+        baTo: lEvent.ValidTo := CronInstantUsToDateTime(lDue + cSecond);
+        baZone: lEvent.TimeZoneId := 'UTC+01';
+        baSpring: lEvent.DstSpringPolicy := dspRunAtNextValidTime;
+        baFall: lEvent.DstFallPolicy := dfpRunTwice;
+        baDayMatch: lEvent.DayMatchMode := dmAnd;
+        baPlan: lEvent.EventPlan := '0 2 * * *';
+        baExcept: lEvent.ExceptPlan := '0 1 * * *';
+        baDialect: lEvent.Dialect := cdStandard;
+        baRun:
+          begin
+            lEvent.Run;
+            lExpectedEnabled := True;
+          end;
+        baEnable:
+          begin
+            lEvent.Enabled := True;
+            lExpectedEnabled := True;
+          end;
+        baDisable: lEvent.Enabled := False;
+        baStop: lEvent.Stop;
+        baDelete: fA.Delete(lEvent);
+        baClear: fA.Clear;
+        baSkip:
+          begin
+            lEvent.CrashPolicy := cpSkip;
+            Tick(fA, 35);
+            Assert.AreEqual(0, Integer(Length(lObserved.Writes)), 'cpSkip suppresses pending recovery');
+            lEvent.CrashPolicy := cpRerun;
+            lExpectedEnabled := True;
+          end;
+        baPreview:
+          begin
+            lResult := Format('%d/%d', [Ord(lEvent.RunNow), Length(lEvent.GetUpcomingRuns(1))]);
+            lExpectedEnabled := True;
+          end;
+      end;
+      Tick(fA, 37);
+      Tick(fA, 38);
+      Tick(fA, 39);
+      Tick(fA, 40);
+      lExpectedWrites := 0;
+
+        TraceContinuation(Format('CRON143 EDIT %d/%d edit=%s pause=%d resume=%d immediate=%s final=%s observed=%s errors=%d',
+          [Ord(lProvenance), Ord(lAction), lEdit, Ord(lPause), Ord(lResume), lResult,
+            ContinuationSnapshot(lEvent), ContinuationObservation(lObserved.Keys, lObserved.Writes, fRuns), fErrors]));
+      if lAction = baPause then
+      begin
+        Assert.AreEqual(lProvenance = bpShared, lPause, 'pause requires actual activation');
+        Assert.AreEqual(lPause, lResume);
+      end;
+      if lAction = baPreview then Assert.AreEqual('0/0', lResult);
+      Assert.AreEqual(lExpectedEnabled, lEvent.Enabled, 'invalidated cursor cannot activate');
+      if not lExpectedEnabled and (lAction <> baPlan) then
+        Assert.AreEqual<TDateTime>(0, lEvent.NextSchedule);
+      if (lProvenance = bpInstance) and
+        (lAction in [baNoCoordinator, baLoseCoordinator, baFrom, baTo, baZone, baSpring, baFall,
+          baDayMatch, baPlan, baExcept, baDialect, baDisable, baStop, baDelete, baClear]) then
+      begin
+        Assert.AreEqual(0, Integer(Length(lObserved.Keys)));
+        Assert.AreEqual(lExpectedWrites, Integer(Length(lObserved.Writes)));
+      end;
+      Assert.AreEqual(0, fErrors);
+    finally
+      Finish;
+    end;
+  end;
+
+begin
+  for lProvenance := bpInstance to bpShared do
+    if lProvenance in [bpInstance, bpShared] then
+      for lAction := Low(TContinuationAction) to High(TContinuationAction) do
+        try
+          CheckCase;
+        except
+          on E: Exception do lFailures := lFailures +
+            Format('%d/%d %s', [Ord(lProvenance), Ord(lAction), string(E.Message)]) + sLineBreak;
+        end;
+  for lUseRun := False to True do
+    try
+      CheckActivePause;
+    except
+      on E: Exception do lFailures := lFailures + Format('active pause %d %s',
+        [Ord(lUseRun), string(E.Message)]) + sLineBreak;
+    end;
+  Assert.AreEqual('', lFailures);
+end;
+
+procedure TTestSharedJobs.ContinuationSaveRestoreAndHostRefresh;
+var
+  lEvent, lRestored: IMaxCronEvent;
+  lObserved: TRecoveryObservations;
+  lSaved: TMaxCronPersistedEvent;
+  lKey, lDates, lFailures, lBefore: string;
+  lDue: Int64;
+  lReplace, lActive, lIncoherent: Boolean;
+  lOutcome: TContinuationOutcome;
+
+  procedure CheckHostRefreshCanFindEarlierDue;
+  var
+    lWallDue: Int64;
+  begin
+    Start;
+    try
+      lEvent := AddEvent(fA, '0 2 * * 1,3 2026-2120 0,1 0', esInstance);
+      lEvent.ValidTo := CronInstantUsToDateTime(cInstant);
+      lEvent.Run;
+      Tick(fA, 0);
+      Assert.IsFalse(lEvent.Enabled);
+      lEvent.ValidTo := 0;
+      lEvent.ValidFrom := CronInstantUsToDateTime(cInstant + Int64(1800) * cSecond);
+      lEvent.ExcludedDatesCsv := lDates;
+      Assert.IsFalse(lEvent.Enabled, 'early nominal due is outside the initial host validity window');
+      SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+        CreateCronZone('continuation earlier due', TCronFixedZoneSource.Create(3600 * 1000))));
+      Tick(fA, 0);
+      lWallDue := cInstant + Int64(3601) * cSecond;
+      TraceContinuation(Format('CRON143 HOST earlier final=%s errors=%d', [ContinuationSnapshot(lEvent), fErrors]));
+      Assert.IsTrue(lEvent.Enabled, 'host refresh must revisit an earlier candidate before the retry wakes');
+      Assert.AreEqual<Int64>(lWallDue, CronDateTimeToInstantUs(lEvent.NextSchedule));
+      Tick(fA, 1);
+      Assert.AreEqual(2, Integer(Length(fRuns)));
+      AssertRun(1, lEvent, cInstant + cSecond, 1);
+    finally
+      Finish;
+    end;
+  end;
+
+  procedure CheckUnsettledSave;
+  var
+    lClockReads: Integer;
+    lCaptured: Boolean;
+    lUnsettled: TMaxCronPersistedEvent;
+  begin
+    Start;
+    try
+      lEvent := AddEvent(fA, '0 2 * * 1,3 2026-2120', esInstance);
+      lEvent.ValidTo := CronInstantUsToDateTime(cInstant);
+      lEvent.MisfirePolicy := mpCatchUpAll;
+      lEvent.Run;
+      lCaptured := False;
+      SetMaxCronBeforeDispatchHook(
+        procedure(const aMode: TmaxCronInvokeMode)
+        begin
+          lEvent.ValidTo := 0;
+          lEvent.ExcludedDatesCsv := lDates;
+          if lIncoherent then
+          begin
+            lClockReads := 0;
+            SetMaxCronUtcClockHook(
+              function: Int64
+              begin
+                Inc(lClockReads);
+                Result := fUtcUs + Ord(Odd(lClockReads)) * cSecond;
+              end);
+          end;
+          try
+            lUnsettled := Save(fA);
+            lCaptured := True;
+          finally
+            SetMaxCronUtcClockHook(function: Int64 begin Result := fUtcUs; end);
+          end;
+        end);
+      Tick(fA, 0);
+      SetMaxCronBeforeDispatchHook(nil);
+      Assert.IsTrue(lCaptured, 'save captured the open execution ticket');
+      TraceContinuation(Format('CRON143 TICKET %d saved=%d,%d,%d,%d,%d', [
+        Ord(lIncoherent), Ord(lUnsettled.Enabled), Ord(lUnsettled.NextScheduleNeedsResolve),
+        CronDateTimeToInstantUs(lUnsettled.NextSchedule), CronDateTimeToInstantUs(lUnsettled.CompletedThrough),
+        lUnsettled.NumOfExecutionsPerformed]));
+      Assert.IsTrue(lUnsettled.Enabled, 'unsettled execution retains enabled intent');
+      Assert.IsFalse(lUnsettled.NextScheduleNeedsResolve, 'restart must replay the ticket before the private cursor');
+      Assert.AreEqual<UInt64>(0, lUnsettled.NumOfExecutionsPerformed, 'save excludes the unsettled ticket');
+      if lIncoherent then
+      begin
+        Assert.AreEqual<TDateTime>(0, lUnsettled.CompletedThrough);
+        Assert.AreEqual<Int64>(cInstant, CronDateTimeToInstantUs(lUnsettled.NextSchedule), 'legacy fallback due');
+      end else
+        Assert.AreEqual<Int64>(cInstant - cSecond, CronDateTimeToInstantUs(lUnsettled.CompletedThrough),
+          'coherent checkpoint precedes the unfinished occurrence');
+      lRestored := Restore(fB, lUnsettled);
+      fRuns := nil;
+      Tick(fB, 0);
+      Assert.AreEqual(1, Integer(Length(fRuns)), 'restart replays the unsettled ticket');
+      AssertRun(0, lRestored, cInstant, 1);
+      Assert.AreEqual<UInt64>(1, lRestored.NumOfExecutionsPerformed);
+    finally
+      lRestored := nil;
+      Finish;
+    end;
+  end;
+
+begin
+  lDates := ContinuationDates(8260, lDue);
+  for lOutcome := boTwoMissing to boTwoFound do
+    if lOutcome <> boOneFound then
+      for lActive := False to True do
+        for lReplace := False to True do
+        begin
+          Start;
+          try
+            try
+              lObserved := TRecoveryObservations.Create(fFake);
+              fA.RunCoordinator := lObserved;
+              lEvent := BeginContinuation(Ord(bpExit), Ord(lOutcome), 'UTC', lDates, lKey);
+              lObserved.Reset;
+              if lActive then lEvent.Run else lEvent.WeekdaysOnly := False;
+              lBefore := ContinuationSnapshot(lEvent);
+              lSaved := Save(fA);
+              lRestored := Restore(fB, lSaved, lReplace);
+              Tick(fB, 5);
+              SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+                CreateCronZone('continuation host changed', TCronFixedZoneSource.Create(3600 * 1000))));
+              Tick(fA, 5);
+              Tick(fA, 6);
+              Tick(fA, 7);
+
+                TraceContinuation(Format('CRON143 SAVE %d/%d/%d edit=%s saved=%d,%d,%d,%d restored=%s final=%s',
+                  [Ord(lOutcome), Ord(lActive), Ord(lReplace), lBefore, Ord(lSaved.Enabled),
+                   Ord(lSaved.NextScheduleNeedsResolve), CronDateTimeToInstantUs(lSaved.NextSchedule),
+                   CronDateTimeToInstantUs(lSaved.CompletedThrough), ContinuationSnapshot(lRestored),
+                   ContinuationSnapshot(lEvent)]));
+              Assert.AreEqual(lActive, lSaved.Enabled, 'save preserves actual activation');
+              Assert.AreEqual(lActive, lSaved.NextScheduleNeedsResolve, 'save preserves only an active retry');
+              if not lActive then
+              begin
+                Assert.AreEqual<TDateTime>(0, lSaved.NextSchedule);
+                Assert.IsFalse(lRestored.Enabled, 'restore must not promote a speculative retry');
+              end;
+              Assert.AreEqual(lOutcome = boTwoFound, lEvent.Enabled, 'host refresh completes the pending search');
+              if lOutcome = boTwoFound then
+                Assert.AreEqual<TDateTime>(CronInstantUsToDateTime(lDue + Int64(3600) * cSecond), lEvent.NextSchedule)
+              else Assert.AreEqual<TDateTime>(0, lEvent.NextSchedule);
+              Assert.AreEqual(0, Integer(Length(lObserved.Keys)));
+              Assert.AreEqual(0, Integer(Length(lObserved.Writes)));
+              Assert.AreEqual(0, fErrors);
+            except
+              on E: Exception do lFailures := lFailures + Format('%d/%d/%d %s',
+                [Ord(lOutcome), Ord(lActive), Ord(lReplace), string(E.Message)]) + sLineBreak;
+            end;
+          finally
+            lRestored := nil;
+            Finish;
+          end;
+        end;
+  try
+    CheckHostRefreshCanFindEarlierDue;
+  except
+    on E: Exception do lFailures := lFailures + 'host finds earlier due: ' + string(E.Message) + sLineBreak;
+  end;
+  for lIncoherent := False to True do
+    try
+      CheckUnsettledSave;
+    except
+      on E: Exception do lFailures := lFailures +
+        Format('unsettled %d: %s', [Ord(lIncoherent), string(E.Message)]) + sLineBreak;
+    end;
+  Assert.AreEqual('', lFailures);
+end;
+
+
+procedure TTestSharedJobs.PauseResumeKeepsOnlyCommittedRecovery;
+const
+  cPlans: array[0..1] of string = (cPlan, '0 2 30 11 * 2026 0 1');
+var
+  lPlan: Integer;
+  lInline, lResume: Boolean;
+
+  procedure CheckCase;
+  var
+    lEvent: IMaxCronEvent;
+    lHeld: IMaxCronRunLock;
+    lPauseOk, lResumeOk: Boolean;
+    lAdmissions, lWrites, lImmediate, lNextCheck: Integer;
+  begin
+    Start;
+    try
+      lPauseOk := False;
+      lResumeOk := False;
+      lAdmissions := 0;
+      lWrites := 0;
+      fA.RunCoordinator := TBeforeClaimCoordinator.Create(fFake, nil, 1,
+        procedure(const aState: TmaxCronRunState)
+        begin
+          Inc(lWrites);
+        end);
+      lEvent := AddEvent(fA, cPlans[lPlan]).Run;
+      fFake.Seed(cKey, cInstant, 0);
+      lHeld := fFake.TryLock(cKey);
+      Assert.IsTrue(lHeld <> nil);
+      Tick(fA, -1);
+      if lInline then lHeld := nil
+      else begin
+        Tick(fA, 0);
+        Assert.AreEqual(0, Integer(Length(fRuns)), 'peer still holds the due occurrence');
+        lHeld := nil;
+      end;
+      SetMaxCronAdmissionHook(
+        procedure(const aEvent: IMaxCronEvent; const aPhase: Integer)
+        begin
+          if (aEvent = lEvent) and (aPhase = cCronRecoveryGateForTests) then
+          begin
+            Inc(lAdmissions);
+            if lAdmissions = 1 then
+            begin
+              lPauseOk := aEvent.Pause;
+              if lResume then lResumeOk := aEvent.Resume;
+            end;
+          end;
+        end);
+      if lInline then Tick(fA, 0)
+      else Tick(fA, 31);
+      Assert.AreEqual(1, lAdmissions, 'first recovery gate reached once');
+      Assert.IsTrue(lPauseOk and (lResumeOk = lResume), 'requested admission transition completed');
+      lImmediate := Ord(lInline and lResume);
+      Assert.AreEqual(lImmediate, Integer(Length(fRuns)), 'only the resumed inline ticket can recover');
+      Assert.AreEqual(2 * lImmediate, lWrites, 'immediate recovery writes');
+      Assert.AreEqual<UInt64>(UInt64(lImmediate), lEvent.NumOfExecutionsPerformed, 'local count');
+      if lImmediate = 0 then AssertState(fFake, cInstant, 0);
+      lNextCheck := 62;
+      if not lResume then
+      begin
+        Tick(fA, lNextCheck);
+        Assert.AreEqual(1, lAdmissions, 'paused check must not reach admission');
+        Assert.AreEqual(0, lWrites, 'paused check must not write');
+        Assert.IsTrue(lEvent.Resume);
+        Inc(lNextCheck, 31);
+      end;
+      Tick(fA, lNextCheck);
+      Assert.AreEqual(1, Integer(Length(fRuns)), 'a fresh check recovers at most once');
+      Assert.AreEqual(2, lWrites);
+      AssertRun(0, lEvent, cInstant, 1);
+      AssertState(fFake, cInstant, cInstant);
+      Assert.AreEqual<UInt64>(UInt64(lImmediate), lEvent.NumOfExecutionsPerformed, 'late recovery uses no slot');
+      Assert.AreEqual(0, fErrors);
+    finally
+      lHeld := nil;
+      Finish;
+    end;
+  end;
+
+begin
+  for lPlan := Low(cPlans) to High(cPlans) do
+    for lInline := False to True do
+      for lResume := False to True do
+        CheckCase;
 end;
 
 procedure TTestSharedJobs.StartupRecoverySurvivesRestoreAtLimitOne;
@@ -3208,6 +4626,474 @@ begin
   Assert.AreEqual(0, lFailures, lFailureSummary);
 end;
 
+
+type
+  ERollbackBinderError = class(TRemovalMatrixError);
+
+  IRollbackDeadLetter = interface(IInterface)
+    procedure Invoke(aSender: IMaxCronEvent; const aError: string; const aAttempts: Integer);
+  end;
+
+  TRollbackDeadLetter = class(TRemovalMatrixValue, IRollbackDeadLetter)
+    procedure Invoke(aSender: IMaxCronEvent; const aError: string; const aAttempts: Integer);
+  end;
+
+procedure TRollbackDeadLetter.Invoke(aSender: IMaxCronEvent; const aError: string; const aAttempts: Integer);
+begin
+  Inc(fProbe^.Invoked);
+end;
+
+procedure AttachRollbackDeadLetter(const aEvent: IMaxCronEvent; const aProbe: PRemovalMatrixProbe;
+  const aNumber: Integer; const aRaises: Boolean);
+var
+  lOwner: IRollbackDeadLetter;
+  lProc: TmaxCronDeadLetterProc;
+begin
+  lOwner := TRollbackDeadLetter.Create(aProbe, aNumber, aRaises);
+  lOwner._AddRef;
+  Move(lOwner, lProc, SizeOf(Pointer));
+  aEvent.OnDeadLetterProc := lProc;
+end;
+
+procedure RaiseRollbackBinderError(const aError: ERollbackBinderError);
+begin
+  raise aError at @RaiseRollbackBinderError;
+end;
+
+type
+  TRollbackReentryProbe = class
+  private
+    fTarget: IMaxCronEvent;
+    fAttempts, fDestroyed, fCalendarReads, fInvoked, fCleanupRaised, fUnreleased: Integer;
+    fAttached: Boolean;
+    procedure Attempt;
+  end;
+
+  TRollbackReattachment = class(TInterfacedObject, IInterface, IRemovalMatrixClosure, IRollbackDeadLetter,
+    IMaxCronHolidayCalendar)
+  private
+    fProbe: TRollbackReentryProbe;
+    fTarget: IMaxCronEvent;
+  public
+    constructor Create(const aProbe: TRollbackReentryProbe);
+    destructor Destroy; override;
+    procedure Invoke(aSender: IMaxCronEvent); overload;
+    procedure Invoke(aSender: IMaxCronEvent; const aError: string; const aAttempts: Integer); overload;
+    function GetId: string;
+    function IsHoliday(const aDate: TDateTime): Boolean;
+    function GetHolidays(const aFirstDate, aLastDate: TDateTime): TArray<TMaxCronHoliday>;
+  end;
+
+  TRollbackReentryTrigger = class(TInterfacedObject, IInterface, IRollbackDeadLetter)
+  private
+    fProbe: TRollbackReentryProbe;
+    fRaises: Boolean;
+  public
+    constructor Create(const aProbe: TRollbackReentryProbe; const aRaises: Boolean);
+    procedure FreeInstance; override;
+    procedure Invoke(aSender: IMaxCronEvent; const aError: string; const aAttempts: Integer);
+  end;
+
+constructor TRollbackReattachment.Create(const aProbe: TRollbackReentryProbe);
+begin
+  inherited Create;
+  fProbe := aProbe;
+  fTarget := aProbe.fTarget;
+end;
+
+destructor TRollbackReattachment.Destroy;
+begin
+  Inc(fProbe.fDestroyed);
+  inherited;
+end;
+
+procedure TRollbackReattachment.Invoke(aSender: IMaxCronEvent);
+begin
+  Inc(fProbe.fInvoked);
+end;
+
+procedure TRollbackReattachment.Invoke(aSender: IMaxCronEvent; const aError: string; const aAttempts: Integer);
+begin
+  Inc(fProbe.fInvoked);
+end;
+
+function TRollbackReattachment.GetId: string;
+begin
+  Inc(fProbe.fCalendarReads);
+  Result := 'rollback reattachment';
+end;
+
+function TRollbackReattachment.IsHoliday(const aDate: TDateTime): Boolean;
+begin
+  Result := False;
+end;
+
+function TRollbackReattachment.GetHolidays(const aFirstDate, aLastDate: TDateTime): TArray<TMaxCronHoliday>;
+begin
+  Result := nil;
+end;
+
+procedure TRollbackReentryProbe.Attempt;
+var
+  lValue: TRollbackReattachment;
+  lOwner: IInterface;
+  lScheduleOwner: IRemovalMatrixClosure;
+  lDeadLetterOwner: IRollbackDeadLetter;
+  lScheduleProc: TmaxCronNotifyProc;
+  lDeadLetterProc: TmaxCronDeadLetterProc;
+  lCalendar: IMaxCronHolidayCalendar;
+  lBefore: Integer;
+begin
+  Inc(fAttempts);
+  lValue := TRollbackReattachment.Create(Self);
+  lOwner := lValue;
+  lScheduleOwner := lValue;
+  lScheduleOwner._AddRef;
+  Move(lScheduleOwner, lScheduleProc, SizeOf(Pointer));
+  lDeadLetterOwner := lValue;
+  lDeadLetterOwner._AddRef;
+  Move(lDeadLetterOwner, lDeadLetterProc, SizeOf(Pointer));
+  lCalendar := lValue;
+  fTarget.OnScheduleProc := lScheduleProc;
+  fTarget.OnDeadLetterProc := lDeadLetterProc;
+  fTarget.UserDataInterface := lOwner;
+  fTarget.HolidayCalendar := lCalendar;
+  fAttached := fAttached or Assigned(fTarget.OnScheduleProc) or Assigned(fTarget.OnDeadLetterProc) or
+    (fTarget.UserDataInterface <> nil) or (fTarget.HolidayCalendar <> nil);
+
+  // A class passed directly to a const interface setter can arrive with no owner.
+  lBefore := fDestroyed;
+  lValue := TRollbackReattachment.Create(Self);
+  fTarget.UserDataInterface := lValue;
+  if fDestroyed = lBefore then
+  begin
+    Inc(fUnreleased);
+    if fTarget.UserDataInterface = nil then lValue.Free;
+  end;
+  lBefore := fDestroyed;
+  lValue := TRollbackReattachment.Create(Self);
+  fTarget.HolidayCalendar := lValue;
+  if fDestroyed = lBefore then
+  begin
+    Inc(fUnreleased);
+    if fTarget.HolidayCalendar = nil then lValue.Free;
+  end;
+end;
+
+constructor TRollbackReentryTrigger.Create(const aProbe: TRollbackReentryProbe; const aRaises: Boolean);
+begin
+  inherited Create;
+  fProbe := aProbe;
+  fRaises := aRaises;
+end;
+
+procedure TRollbackReentryTrigger.FreeInstance;
+var
+  lProbe: TRollbackReentryProbe;
+  lRaises: Boolean;
+begin
+  lProbe := fProbe;
+  lRaises := fRaises;
+  inherited;
+  lProbe.Attempt;
+  if lRaises then
+  begin
+    Inc(lProbe.fCleanupRaised);
+    raise EManagedRemovalFailure.Create('reentrant rollback release');
+  end;
+end;
+
+procedure TRollbackReentryTrigger.Invoke(aSender: IMaxCronEvent; const aError: string; const aAttempts: Integer);
+begin
+  Inc(fProbe.fInvoked);
+end;
+
+procedure AttachRollbackReentryTrigger(const aEvent: IMaxCronEvent; const aProbe: TRollbackReentryProbe;
+  const aDeadLetter, aRaises: Boolean);
+var
+  lValue: TRollbackReentryTrigger;
+  lOwner: IRollbackDeadLetter;
+  lProc: TmaxCronDeadLetterProc;
+begin
+  lValue := TRollbackReentryTrigger.Create(aProbe, aRaises);
+  lOwner := lValue;
+  if aDeadLetter then
+  begin
+    lOwner._AddRef;
+    Move(lOwner, lProc, SizeOf(Pointer));
+    aEvent.OnDeadLetterProc := lProc;
+  end else
+    aEvent.UserDataInterface := lOwner;
+end;
+
+procedure TTestSharedJobs.DiscardedReplacementRejectsOwningReferences;
+var
+  lCases: Integer;
+  lLater, lDeadLetter, lRaises: Boolean;
+  lFailures: string;
+
+  procedure CheckCase;
+  var
+    lProbe: TRollbackReentryProbe;
+    lBinderProbe: TRemovalMatrixProbe;
+    lRows: TArray<TMaxCronPersistedEvent>;
+    lCandidates: array[1..3] of IMaxCronEvent;
+    lIncumbent: IMaxCronEvent;
+    lRemaining: TArray<IMaxCronEvent>;
+    lBinder: TmaxCronRestoreBinder;
+    lBound, lTriggerRow, i: Integer;
+    lOriginal: Boolean;
+    lBinderError: Pointer;
+  begin
+    Inc(lCases);
+    Start;
+    lProbe := TRollbackReentryProbe.Create;
+    try
+      lBound := 0;
+      lOriginal := False;
+      lBinderError := nil;
+      lBinderProbe := Default(TRemovalMatrixProbe);
+      lTriggerRow := 1 + Ord(lLater);
+      lIncumbent := AddEvent(fA, cPlan, esInstance).Run;
+      SetLength(lRows, Length(lCandidates));
+      for i := 0 to High(lRows) do
+      begin
+        lRows[i].Name := 'reentry candidate ' + IntToStr(i + 1);
+        lRows[i].EventPlan := cPlan;
+        lRows[i].TimeZoneId := 'UTC';
+        lRows[i].Enabled := True;
+      end;
+      fStore.Save(lRows);
+      lBinder := procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+      var
+        lError: ERollbackBinderError;
+      begin
+        Inc(lBound);
+        lCandidates[lBound] := aEvent;
+        if lBound = 1 then lProbe.fTarget := aEvent;
+        if lBound = lTriggerRow then
+        begin
+          AttachRollbackReentryTrigger(aEvent, lProbe, lDeadLetter, lRaises);
+          if lDeadLetter then Assert.IsTrue(Assigned(aEvent.OnDeadLetterProc), 'binder can configure dead letter')
+          else Assert.IsTrue(aEvent.UserDataInterface <> nil, 'binder can configure user data');
+        end;
+        if lBound = Length(lCandidates) then
+        begin
+          AttachRemovalMatrixClosure(aEvent, @lBinderProbe, 1, False);
+          lError := ERollbackBinderError.Create(@lBinderProbe, lBound);
+          lBinderError := Pointer(lError);
+          RaiseRollbackBinderError(lError);
+        end;
+      end;
+      try
+        fA.RestoreScheduleState(True, lBinder);
+      except
+        on E: ERollbackBinderError do
+          lOriginal := (Pointer(E) = lBinderError) and (ExceptAddr = @RaiseRollbackBinderError) and
+            (E.ClassType = ERollbackBinderError) and (E.Message = 'removed resource 3');
+      end;
+      Assert.IsTrue(lOriginal, 'original binder exception, address and message');
+      Assert.AreEqual(1, lBinderProbe.ErrorsFreed, 'original exception freed');
+      Assert.AreEqual<Integer>(Length(lCandidates), lBound, 'bound candidates');
+      Assert.AreEqual(1, lBinderProbe.Released, 'last candidate cleaned after re-entry');
+      Assert.AreEqual(1, lProbe.fAttempts, 'one cleanup re-entry');
+      Assert.AreEqual<Integer>(Ord(lRaises), lProbe.fCleanupRaised, 'secondary release error raised');
+      lRemaining := fA.Snapshot;
+      Assert.IsTrue((Length(lRemaining) = 1) and (lRemaining[0] = lIncumbent), 'incumbent preserved');
+      Assert.AreEqual(0, GetMaxCronPendingFreeCountForTests(fA));
+      for i := Low(lCandidates) to High(lCandidates) do
+      begin
+        Assert.IsFalse(lCandidates[i].Enabled, 'discarded candidate is disabled');
+        Assert.IsFalse(lCandidates[i].RunNow, 'discarded candidate cannot run');
+      end;
+      lProbe.Attempt;
+      Assert.IsFalse(lProbe.fAttached, 'discarded row accepted an owning reference');
+      Assert.AreEqual(0, lProbe.fUnreleased, 'directly supplied interface implementations must be released');
+      Assert.AreEqual(6, lProbe.fDestroyed, 'attempted cycle owners released with handles retained');
+      Assert.AreEqual(0, lProbe.fCalendarReads, 'sealed row did not call the supplied calendar');
+      Assert.AreEqual(0, lProbe.fInvoked);
+      Tick(fA, 0);
+      Assert.AreEqual(1, Integer(Length(fRuns)), 'incumbent still runs');
+      AssertRun(0, lIncumbent, cInstant, 1);
+    finally
+      // Break a cycle if the regression recurs so other cases can still run.
+      if lProbe.fTarget <> nil then
+      begin
+        lProbe.fTarget.OnScheduleProc := nil;
+        lProbe.fTarget.OnDeadLetterProc := nil;
+        lProbe.fTarget.UserDataInterface := nil;
+        lProbe.fTarget.HolidayCalendar := nil;
+      end;
+      lBinder := nil;
+      for i := Low(lCandidates) to High(lCandidates) do
+        lCandidates[i] := nil;
+      lProbe.Free;
+      Finish;
+    end;
+  end;
+
+begin
+  lCases := 0;
+  lFailures := '';
+  for lLater := False to True do
+    for lDeadLetter := False to True do
+      for lRaises := False to True do
+        try
+          CheckCase;
+        except
+          on E: Exception do
+            lFailures := lFailures + Format('later %d dead letter %d raises %d: %s',
+              [Ord(lLater), Ord(lDeadLetter), Ord(lRaises), string(E.Message)]) + sLineBreak;
+        end;
+  Assert.AreEqual(8, lCases, 'release source, target and fault combinations');
+  Assert.AreEqual('', lFailures);
+end;
+
+procedure TTestSharedJobs.GeneratedReplacementRollbackReleaseFailures;
+const
+  cResourcesPerCandidate = cResourcesPerRemovedEvent;
+var
+  lRowCount, lFailRow, lFirst, lSecond, lLast, lCases, lFailures: Integer;
+  lSummary: string;
+
+  procedure CheckCase;
+  var
+    lRows: TArray<TMaxCronPersistedEvent>;
+    lCandidates: array[1..3] of IMaxCronEvent;
+    lIncumbent: IMaxCronEvent;
+    lRemaining: TArray<IMaxCronEvent>;
+    lProbe: TRemovalMatrixProbe;
+    lBinder: TmaxCronRestoreBinder;
+    lBinderError: Pointer;
+    lBound, lExpectedRaises, i: Integer;
+    lOriginal: Boolean;
+    lThrow: set of 0..(3 * cResourcesPerCandidate);
+
+  begin
+    Inc(lCases);
+    Start;
+    try
+      lProbe := Default(TRemovalMatrixProbe);
+      lBound := 0;
+      lBinderError := nil;
+      lOriginal := False;
+      lThrow := [lFirst, lSecond];
+      lIncumbent := AddEvent(fA, cPlan, esInstance).Run;
+      SetLength(lRows, lRowCount);
+      for i := 0 to High(lRows) do
+      begin
+        lRows[i].Name := 'candidate ' + IntToStr(i + 1);
+        lRows[i].EventPlan := cPlan;
+        lRows[i].TimeZoneId := 'UTC';
+        lRows[i].Enabled := True;
+      end;
+      fStore.Save(lRows);
+      lBinder := procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+      var
+        lBase: Integer;
+        lError: ERollbackBinderError;
+      begin
+        Inc(lBound);
+        lCandidates[lBound] := aEvent;
+        lBase := (lBound - 1) * cResourcesPerCandidate + 1;
+        AttachRemovalMatrixClosure(aEvent, @lProbe, lBase, (lBase in lThrow));
+        aEvent.UserDataInterface := TRemovalMatrixValue.Create(@lProbe, lBase + 1, (lBase + 1 in lThrow));
+        aEvent.HolidayCalendar := TRemovalMatrixCalendar.Create(@lProbe, lBase + 2, (lBase + 2 in lThrow));
+        AttachRollbackDeadLetter(aEvent, @lProbe, lBase + 3, (lBase + 3 in lThrow));
+        if lBound = lFailRow then
+        begin
+          lError := ERollbackBinderError.Create(@lProbe, lFailRow);
+          lBinderError := Pointer(lError);
+          RaiseRollbackBinderError(lError);
+        end;
+      end;
+      try
+        fA.RestoreScheduleState(True, lBinder);
+      except
+        on E: ERollbackBinderError do
+          lOriginal := (Pointer(E) = lBinderError) and (ExceptAddr = @RaiseRollbackBinderError) and
+            (string(E.Message) = 'removed resource ' + IntToStr(lFailRow));
+        on E: TRemovalMatrixError do
+          lOriginal := False; // Diagnose a cleanup exception replacing the binder error below.
+      end;
+      Assert.AreEqual(lFailRow, lBound, 'bound through the failed row only');
+      Assert.IsTrue(lOriginal and (lProbe.Released = lLast),
+        Format('original binder error %d, released %d of %d candidate references',
+          [Ord(lOriginal), lProbe.Released, lLast]));
+      lExpectedRaises := Ord(lFirst <> 0) + Ord(lSecond <> 0);
+      Assert.AreEqual(lExpectedRaises, lProbe.Raised, 'injected cleanup failures');
+      Assert.AreEqual(lExpectedRaises + 1, lProbe.ErrorsFreed, 'cleanup and binder exceptions destroyed');
+      Assert.AreEqual(0, lProbe.Invoked, 'no detached callback executed');
+      for i := 1 to lLast do
+        Assert.AreEqual(i, lProbe.ReleaseOrder[i], 'each candidate resource is released once in order');
+      for i := 1 to lBound do
+      begin
+        Assert.IsTrue(lCandidates[i].UserDataInterface = nil, 'candidate data detached');
+        Assert.IsFalse(Assigned(lCandidates[i].OnScheduleProc), 'candidate callback detached');
+        Assert.IsTrue(lCandidates[i].HolidayCalendar = nil, 'candidate calendar detached');
+        Assert.IsFalse(Assigned(lCandidates[i].OnDeadLetterProc), 'candidate dead-letter callback detached');
+        Assert.IsFalse(lCandidates[i].Enabled, 'candidate disabled');
+        Assert.IsFalse(lCandidates[i].RunNow, 'candidate cannot be run after rollback');
+      end;
+      Assert.AreEqual(0, GetMaxCronPendingFreeCountForTests(fA));
+      lRemaining := fA.Snapshot;
+      Assert.AreEqual(1, Integer(Length(lRemaining)));
+      Assert.IsTrue(lRemaining[0] = lIncumbent, 'incumbent identity preserved');
+      Assert.IsTrue(lIncumbent.Enabled, 'incumbent remains enabled');
+      Tick(fA, 0);
+      Assert.AreEqual(1, Integer(Length(fRuns)), 'incumbent still runs on time');
+      AssertRun(0, lIncumbent, cInstant, 1);
+    finally
+      // Retained handles make early release observable and allow RED to clean up
+      // after a failure, even when the baseline stopped at a release exception.
+      lProbe.Cleaning := True;
+      for i := 1 to lBound do
+      begin
+        lCandidates[i].OnScheduleProc := nil;
+        lCandidates[i].UserDataInterface := nil;
+        lCandidates[i].HolidayCalendar := nil;
+        lCandidates[i].OnDeadLetterProc := nil;
+        lCandidates[i] := nil;
+      end;
+      Finish;
+    end;
+  end;
+
+  procedure RunCase;
+  begin
+    try
+      CheckCase;
+    except
+      on E: Exception do
+      begin
+        Inc(lFailures);
+        lSummary := lSummary + Format('rows %d binder %d release %d+%d: %s',
+          [lRowCount, lFailRow, lFirst, lSecond, string(E.Message)]) + sLineBreak;
+      end;
+    end;
+  end;
+
+begin
+  lCases := 0;
+  lFailures := 0;
+  lSummary := '';
+  for lRowCount := 2 to 3 do
+    for lFailRow := 1 to lRowCount do
+    begin
+      lLast := lFailRow * cResourcesPerCandidate;
+      lFirst := 0;
+      lSecond := 0;
+      RunCase;
+      for lFirst := 1 to lLast do
+      begin
+        lSecond := 0;
+        RunCase;
+        for lSecond := lFirst + 1 to lLast do RunCase;
+      end;
+    end;
+  Assert.AreEqual(11 + 37 + 11 + 37 + 79, lCases, 'generated replacement rollback cases');
+  Assert.AreEqual(0, lFailures, lSummary);
+end;
 
 procedure TTestSharedJobs.ExceptionDuringRemovalStillDrainsRecovery;
 var

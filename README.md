@@ -603,13 +603,17 @@ Policies:
 If we assign `mpDefault` to `CronScheduler.DefaultMisfirePolicy`, maxCron normalizes it to `mpCatchUpAll`.
 
 When exclusions hide a long stretch of the schedule, maxCron skips consecutive
-excluded dates together. If a search reaches its step limit, `NextSchedule`
-shows a retry one second later and the scheduler resumes from the part of
-the search it has checked. If the host time zone changes, the scheduler
+excluded dates together. If an active schedule's search reaches its step limit,
+`NextSchedule` shows a retry one second later. The scheduler continues from
+the part of the search it has checked. If the host time zone changes, it
 restarts the pending search from its retry base using the new host rules.
-The event is disabled if the search finds no
-eligible occurrence through year 3000 or its `ValidTo`, whichever comes first.
-Re-enable the event or change its exclusions to search again.
+The event is disabled if the search finds no eligible occurrence through
+year 3000 or its `ValidTo`, whichever comes first.
+
+Re-enable the event or change its exclusions to search again. An exclusion
+edit on an exhausted event can continue searching across timer passes.
+`Enabled` stays `False` and `NextSchedule` stays zero until the search installs
+an eligible future occurrence.
 
 ### Retry/backoff and dead-letter hooks
 
@@ -1241,7 +1245,11 @@ CronScheduler.RestoreScheduleState(True,
 
 During replacement restore, use the supplied `aEvent` to configure the event
 before it enters the registry. `Snapshot` and name lookups still see the
-existing schedules during binding. During merge restore, the binder receives
+existing schedules during binding. If binding fails, replacement restore keeps
+the existing schedules, releases the unpublished candidates' callbacks, user data
+and calendars, and re-raises the binder exception at its original address even
+if a candidate's cleanup also raises. Retained handles to discarded candidates
+refuse new owning references. During merge restore, the binder receives
 an already registered event.
 
 Stores should persist `ExceptPlan` alongside `EventPlan` and use an empty
@@ -1425,8 +1433,13 @@ checking coordination.
 
 With `cpRerun` (the default), a process that finds an unfinished run can
 rerun it before its own next run, at startup, or during a recovery check
-about every 30 seconds. `TryGetCurrentCronRun` reports the original instant.
-`cpSkip` marks the unfinished run as settled and skips its callback. Startup,
+about every 30 seconds. A schedule that expires while shared can still recover
+its final occurrence. After expiry, leaving shared scope ends that eligibility
+until the event is activated again in shared scope. Exclusion edits that leave
+the schedule disabled do not grant eligibility. Pause, Stop, setting
+`Enabled := False`, and Delete suppress recovery. `TryGetCurrentCronRun` reports
+the original instant. `cpSkip` marks the unfinished run as settled and skips its
+callback. Startup,
 periodic and off-target recoveries use neither `ExecutionLimit` nor
 `NumOfExecutionsPerformed`. A scheduled ticket that claims its own instant
 counts normally. Retries stay inside the claim. A holder that hangs keeps

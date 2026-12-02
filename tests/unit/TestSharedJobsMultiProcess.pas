@@ -20,7 +20,7 @@ type
     function ChildDirectory(aSlot: TSharedChildSlot): string;
     procedure RunCase(const aCase: TSharedCase);
     procedure StartChild(aSlot: TSharedChildSlot; const aPolicy: string = 'rerun';
-      aStartSecond: Integer = -1);
+      aStartSecond: Integer = -1; const aPlan: string = '0 2 * * *');
     procedure Tick(aSlot: TSharedChildSlot; aSecond: Integer);
     procedure BlockHolder;
     procedure KillHolder;
@@ -32,6 +32,8 @@ type
     procedure CheckKilledHolderRerunAtCheck;
     procedure CheckKilledHolderRerunAtStartup;
     procedure CheckKilledHolderSkipPolicy;
+    procedure CheckKilledHolderRerunsOnlyOccurrenceAtDue;
+    procedure CheckKilledHolderRerunsLastOccurrenceAfterExpiry;
     procedure CheckUnwritableFolderSkipsEverywhere;
     procedure CheckCorruptStateRecovers;
   public
@@ -40,6 +42,8 @@ type
     [Test] procedure KilledHolderRerunAtCheck;
     [Test] procedure KilledHolderRerunAtStartup;
     [Test] procedure KilledHolderSkipPolicy;
+    [Test] procedure KilledHolderRerunsOnlyOccurrenceAtDue;
+    [Test] procedure KilledHolderRerunsLastOccurrenceAfterExpiry;
     [Test] procedure UnwritableFolderSkipsEverywhere;
     [Test] procedure CorruptStateRecovers;
   end;
@@ -57,7 +61,8 @@ uses
 
 const
   cKey = 'nightly';
-  cPlan = '0 2 * * *';
+  cOnlyPlan = '0 2 30 11 * 2026 0 1';
+  cLastPlan = '0 2 30 11 * 2026';
   cInstant = Int64(4005165600000000); // 2026-11-30 02:00:00 UTC
   cSecond = cCronUsPerSecond;
   cDay = 86400;
@@ -156,7 +161,7 @@ begin
 end;
 
 procedure TTestSharedJobsMultiProcess.StartChild(aSlot: TSharedChildSlot;
-  const aPolicy: string; aStartSecond: Integer);
+  const aPolicy: string; aStartSecond: Integer; const aPlan: string);
 var
   lDirectory: string;
 begin
@@ -168,7 +173,7 @@ begin
   Assert.AreEqual('ready', fChildren[Ord(aSlot)].AwaitAck(0));
   // The common launcher has fixed argv on both OSes. Setup uses its command channel.
   Assert.AreEqual('configured', fChildren[Ord(aSlot)].Request(
-    'setup ' + cKey + ' "' + cPlan + '" ' + aPolicy + ' ' + UtcAndMono(aStartSecond)));
+    'setup ' + cKey + ' "' + aPlan + '" ' + aPolicy + ' ' + UtcAndMono(aStartSecond)));
 end;
 
 procedure TTestSharedJobsMultiProcess.Tick(aSlot: TSharedChildSlot; aSecond: Integer);
@@ -335,6 +340,56 @@ begin
   AssertTrace(scSibling, [RunLine(cInstant)]);
   AssertStats(scSibling, 0);
   AssertState(cInstant, cInstant);
+end;
+
+procedure TTestSharedJobsMultiProcess.KilledHolderRerunsOnlyOccurrenceAtDue;
+begin
+  RunCase(CheckKilledHolderRerunsOnlyOccurrenceAtDue);
+end;
+
+procedure TTestSharedJobsMultiProcess.CheckKilledHolderRerunsOnlyOccurrenceAtDue;
+begin
+  StartChild(scHolder, 'rerun', -1, cOnlyPlan);
+  StartChild(scSibling, 'rerun', -1, cOnlyPlan);
+  BlockHolder;
+  KillHolder;
+  AssertState(cInstant, 0);
+  Tick(scSibling, 0);
+  AssertTrace(scSibling, [RunLine(cInstant)]);
+  AssertStats(scSibling, 1);
+  AssertState(cInstant, cInstant);
+  Tick(scSibling, 31);
+  AssertTrace(scSibling, [RunLine(cInstant)]);
+end;
+
+procedure TTestSharedJobsMultiProcess.KilledHolderRerunsLastOccurrenceAfterExpiry;
+begin
+  RunCase(CheckKilledHolderRerunsLastOccurrenceAfterExpiry);
+end;
+
+procedure TTestSharedJobsMultiProcess.CheckKilledHolderRerunsLastOccurrenceAfterExpiry;
+begin
+  StartChild(scHolder, 'rerun', -1, cLastPlan);
+  StartChild(scSibling, 'rerun', -1, cLastPlan);
+  StartChild(scThird, 'rerun', -1, cLastPlan);
+  BlockHolder;
+  Tick(scSibling, 0); // Exhaust both peers while the claim is still held.
+  Tick(scThird, 0);
+  AssertTrace(scSibling, []);
+  AssertTrace(scThird, []);
+  KillHolder;
+  AssertState(cInstant, 0);
+  Tick(scSibling, 29);
+  AssertTrace(scSibling, []);
+  AssertState(cInstant, 0);
+  Tick(scSibling, 31);
+  AssertTrace(scSibling, [RunLine(cInstant)]);
+  AssertStats(scSibling, 0);
+  AssertState(cInstant, cInstant);
+  Tick(scThird, 32);
+  Tick(scSibling, 62);
+  AssertTrace(scThird, []);
+  AssertTrace(scSibling, [RunLine(cInstant)]);
 end;
 
 procedure TTestSharedJobsMultiProcess.KilledHolderSkipPolicy;
