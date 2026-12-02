@@ -115,6 +115,35 @@ default wrappers execute the child roster declared by their combined manifest.
 Run binaries from the checkout, or set `MAXCRON_TEST_ROOT`
 to it when using external build outputs. Test selectors are rejected; Delphi
 default runners still accept quiet console formatting.
+
+#### Scheduler public-route review
+
+The native roster preflight (`BeginRoster`) checks the public-route review in
+the ordinary Delphi Windows and Linux runners and in the FPC Windows and Linux
+runners, including long runs and the FPC smokes. Linux aarch64 uses the same FPC
+preflight. The check uses the native RTL and the source checkout. It runs before
+fixture execution and reports a stale roster with the changed or missing path.
+
+`tests/PublicRouteReview.json` records the reviewed declaration, effect, proof
+and any proof limit for each public route. The gate binds that file and the
+reviewed Pascal sources, includes and form resource. The Delphi gate also binds
+the Foundation units it compiles. The FPC gate can run without that submodule.
+The check folds CRLF to LF and preserves all other bytes, including any BOM.
+A new public declaration or a new call in a body requires review. A new
+top-level Pascal source, include or form resource also requires review.
+
+For an intentional source change, inspect the affected reachable paths, update
+the relevant dispositions and proof identities, and review any new dependency.
+Run `python tests/check_public_routes.py --print-inputs` to print the current
+fingerprints and update only the reviewed `sources` entries. Compare the
+Foundation pin if it changed. If test identities changed, refresh their rosters
+using the exporter above. Run `python tests/check_public_routes.py --write-binding`
+to validate the complete review and write the native binding. Export the rosters
+again to stamp the binding and run `python tests/check_public_routes.py` to check
+both files. Ordinary test runs and the roster exporter leave the review intact.
+
+#### Roster contract regressions
+
 `tests/RosterContract.Tests.ps1` runs native membership regressions through all
 default/long wrappers, runners and smokes, for shared and FPC-only fixture
 families, including controls with current source hashes and unchanged expected

@@ -79,6 +79,8 @@ type
     [Test] procedure BlackoutEnd_EditBeforeExecutionStart;
     [Test] procedure ExceptPlan_EditKeepsEligibleShiftedDue;
     [Test] procedure ScheduleClockHooksOutsideLocks;
+    [Test] procedure PublicClockConsumersOutsideLocks;
+
     [Test] procedure GeneratedScheduleClockInterleavings;
     [Test] procedure SetterResamplesClockAfterInterveningEdit;
     [Test] procedure RestoreClockRechecksDeletion;
@@ -1434,6 +1436,214 @@ begin
 end;
 
 type
+  TPublicClockRoute = (pcrUpcoming, pcrBetween, pcrIntervalUpcoming, pcrIntervalBetween,
+    pcrRunNow, pcrPause, pcrNextSchedule);
+  TPublicClockInterference = (pciNone, pciDisable, pciDelete, pciPause, pciEdit);
+  TPublicClockSample = reference to function(const aClock: Char; const aValue: Int64): Int64;
+
+procedure TTestEventPreview.PublicClockConsumersOutsideLocks;
+const
+  cExpected: array[TPublicClockRoute] of string = ('U', 'U', 'UM', 'UM', 'WU', 'M', 'WM');
+var
+  lRoute: TPublicClockRoute;
+  lEdit: TPublicClockInterference;
+  lSample: Integer;
+  lReport, lName: string;
+
+  function Exercise(const aRoute: TPublicClockRoute; const aBlockAt: Integer;
+    const aEdit: TPublicClockInterference; const aShort: Boolean): string;
+  var
+    lEvent: IMaxCronEvent;
+    lRuns: TMaxCronPreviewRuns;
+    lThread: TThread;
+    lEntered, lObserved: TEvent;
+    lCaller: TThreadID;
+    lInterfere: TThreadProcedure;
+    lTrace, lExpectedTrace: string;
+    lEpoch, lResult, lCallbackUs: Int64;
+    lInWindow: Boolean;
+    i: Integer;
+
+    lSampleClock: TPublicClockSample;
+
+  begin
+    lEpoch := UtcUs(2027, 3, 7, 8, 0);
+    Start(lEpoch);
+    lThread := nil;
+    lEntered := nil;
+    lObserved := nil;
+    lTrace := '';
+    lResult := 0;
+    lCallbackUs := 0;
+    lInWindow := False;
+    lCaller := TThread.CurrentThread.ThreadID;
+    lInterfere :=
+      procedure
+      begin
+        case aEdit of
+          pciDisable: lEvent.Enabled := False;
+          pciDelete: Assert.IsTrue(fCron.Delete(lEvent));
+          pciPause: Assert.IsTrue(lEvent.Pause);
+          pciEdit:
+            if aRoute in [pcrUpcoming, pcrBetween] then
+              lEvent.EventPlan := '0 10 * * *'
+            else
+              lEvent.EventPlan := '@every 3000ms';
+        end;
+      end;
+    lSampleClock :=
+      function(const aClock: Char; const aValue: Int64): Int64
+      begin
+        Result := aValue;
+        if TThread.CurrentThread.ThreadID <> lCaller then Exit;
+        lTrace := lTrace + aClock;
+        if Length(lTrace) = aBlockAt then
+        begin
+          lEntered.SetEvent;
+          lInWindow := lObserved.WaitFor(1000) = wrSignaled;
+        end;
+      end;
+    try
+      if aRoute in [pcrIntervalUpcoming, pcrIntervalBetween, pcrPause, pcrNextSchedule] then
+        lEvent := fCron.AddInterval('interval clock', 1000)
+      else
+        lEvent := AddEvent('0 9 * * *', 'UTC');
+      lEvent.InvokeMode := imMainThread;
+      if aRoute = pcrRunNow then
+      begin
+        SetMaxCronAdmissionHook(nil);
+        lEvent.OnScheduleEvent := nil;
+        lEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          var
+            lRun: TMaxCronRunInfo;
+          begin
+            Assert.IsTrue(TryGetCurrentCronRun(lRun));
+            Inc(fCount);
+            lCallbackUs := lRun.ScheduledUtcUs;
+          end;
+      end;
+      lEvent.Tag := 123;
+      if not aShort then lEvent.Run;
+      if aBlockAt = 0 then lInterfere()
+      else begin
+        lEntered := TEvent.Create(nil, True, False, '');
+        lObserved := TEvent.Create(nil, True, False, '');
+        lThread := TThread.CreateAnonymousThread(
+          procedure
+          begin
+            if lEntered.WaitFor(cVirtualWatchdogMs) <> wrSignaled then Exit;
+            Assert.AreEqual(123, lEvent.Tag);
+            Assert.AreEqual(1, Integer(Length(fCron.Snapshot)));
+            lInterfere();
+            lObserved.SetEvent;
+          end);
+        lThread.FreeOnTerminate := False;
+        lThread.Start;
+      end;
+      SetMaxCronUtcClockHook(function: Int64 begin Result := lSampleClock('U', lEpoch); end);
+      SetMaxCronWallClockHook(function: Int64 begin Result := lSampleClock('W', CronDateTimeToInstantUs(Wall(lEpoch))); end);
+      SetMaxCronMonotonicClockHook(function: Int64 begin Result := lSampleClock('M', fTimer.MonoUs); end);
+      case aRoute of
+        pcrUpcoming, pcrIntervalUpcoming: lRuns := lEvent.GetUpcomingRuns(2);
+        pcrBetween, pcrIntervalBetween:
+          lRuns := lEvent.GetRunsBetween(CronInstantUsToDateTime(lEpoch),
+            CronInstantUsToDateTime(lEpoch + 3 * cHourUs), 2);
+        pcrRunNow: lResult := Ord(lEvent.RunNow);
+        pcrPause: lResult := Ord(lEvent.Pause);
+        pcrNextSchedule: lResult := CronDateTimeToInstantUs(lEvent.NextSchedule);
+      end;
+      if aRoute = pcrRunNow then
+      begin
+        while CheckSynchronize(0) do
+          ;
+        Assert.AreEqual(Int64(fCount), lResult, 'One callback per admitted request');
+        if lResult <> 0 then Assert.AreEqual(lEpoch, lCallbackUs, 'RunNow uses the sampled UTC instant');
+      end;
+      if lThread <> nil then
+      begin
+        Assert.IsTrue(Pos(Copy(cExpected[aRoute], aBlockAt, 1), lTrace) > 0,
+          'Requested clock was never reached');
+        Assert.IsTrue(lInWindow, 'Tag, Snapshot and the edit must complete inside the clock hook');
+        Assert.IsTrue(lThread.FatalException = nil, 'Reader must complete successfully');
+      end;
+      lExpectedTrace := cExpected[aRoute];
+      if aShort or ((aRoute = pcrRunNow) and (aEdit in [pciDisable, pciDelete])) or
+        ((aRoute = pcrNextSchedule) and (aEdit = pciPause)) then
+        lExpectedTrace := '';
+      if aBlockAt <> 0 then
+        if aEdit <> pciNone then lExpectedTrace := Copy(cExpected[aRoute], 1, aBlockAt) +
+          Copy(cExpected[aRoute], aBlockAt + 1, MaxInt) + lExpectedTrace;
+      if (aRoute = pcrRunNow) and (aBlockAt = 1) and (aEdit <> pciNone) then lExpectedTrace := 'W';
+      Assert.AreEqual(lExpectedTrace, lTrace, 'Ordered clock reads');
+      Result := Format('%d %d %d %d', [lResult, Ord(lEvent.Paused), fCount, lCallbackUs]);
+      if aRoute = pcrPause then
+      begin
+        if not aShort then Assert.IsTrue(lEvent.Resume, 'Pause keeps a resumable interval');
+        Result := Result + ' ' + IntToStr(CronDateTimeToInstantUs(lEvent.NextSchedule));
+      end;
+      for i := 0 to High(lRuns) do
+        Result := Result + Format(' %d %d', [lRuns[i].UtcUs, CronDateTimeToInstantUs(lRuns[i].LocalTime)]);
+    finally
+      if lThread <> nil then
+      begin
+        lEntered.SetEvent;
+        lThread.Free;
+      end;
+      lEvent := nil;
+      lInterfere := nil;
+      lSampleClock := nil;
+      lObserved.Free;
+      lEntered.Free;
+      Finish(nil);
+    end;
+  end;
+
+  procedure Check(const aRoute: TPublicClockRoute; const aSample: Integer;
+    const aEdit: TPublicClockInterference; const aShort: Boolean = False);
+  var
+    lExpected, lActual: string;
+  begin
+    lName := Format('%s sample=%d edit=%d short=%d',
+      [string(GetEnumName(TypeInfo(TPublicClockRoute), Ord(aRoute))), aSample, Ord(aEdit), Ord(aShort)]);
+    try
+      lExpected := Exercise(aRoute, 0, aEdit, aShort);
+      lActual := Exercise(aRoute, aSample, aEdit, aShort);
+      Assert.AreEqual(lExpected, lActual, 'Result after interleaving agrees with edit before call');
+      System.Writeln('PUBLIC_CLOCK PASS ', lName, ' result=', lActual);
+    except
+      on E: Exception do
+      begin
+        System.Writeln('PUBLIC_CLOCK FAIL ', lName, ' ', E.Message);
+        lReport := lReport + lName + ' ' + E.Message + sLineBreak;
+      end;
+    end;
+  end;
+
+begin
+  lReport := '';
+  for lRoute := Low(TPublicClockRoute) to High(TPublicClockRoute) do
+  begin
+    Check(lRoute, 0, pciNone, True);
+    for lSample := 1 to Length(cExpected[lRoute]) do Check(lRoute, lSample, pciNone);
+  end;
+  for lEdit := pciDisable to pciDelete do
+    for lSample := 1 to Length(cExpected[pcrRunNow]) do Check(pcrRunNow, lSample, lEdit);
+  for lSample := 1 to Length(cExpected[pcrNextSchedule]) do
+  begin
+    Check(pcrNextSchedule, lSample, pciPause);
+    Check(pcrNextSchedule, lSample, pciEdit);
+  end;
+  Check(pcrPause, 1, pciEdit);
+  Check(pcrUpcoming, 1, pciEdit);
+  Check(pcrBetween, 1, pciEdit);
+  Check(pcrIntervalUpcoming, 2, pciEdit);
+  Check(pcrIntervalBetween, 2, pciEdit);
+  Assert.AreEqual('', lReport);
+end;
+
+type
+
   TClockOperation = (coPlan, coInvalidPlan, coEnable, coValidFrom, coValidTo, coDayMatch, coZone,
     coDstSpring, coDstFall, coWeekdays, coExcludedDates, coHoliday, coBlackoutStart, coBlackoutEnd,
     coDialect, coExceptPlan, coDefaultDayMatch, coRun, coResume, coMerge, coReplace,

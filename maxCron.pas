@@ -562,14 +562,15 @@ type
     fGlobalRateWindowDispatches: Integer;
     fShutdownRequested: Integer;
     fDestroying: Integer;
+    fDestroyError: TObject;
+    fDestroyErrorAddress: Pointer;
     fItemsLock: TCriticalSection;
     fPendingFree: TList<IMaxCronEvent>;
     fNextId: Int64;
     fTickDepth: Integer;
     fTickQueued: Integer;
     fSharedState: IInterface;
-    fScheduleStore: IMaxCronScheduleStore;
-    fRunCoordinator: IMaxCronRunCoordinator;
+    fScheduleStore, fRunCoordinator: IInterface; // Internal TCronInterfaceReference holders.
     fOnCoordinationError: TmaxCronCoordinationErrorProc;
     fHasRunCoordinator, fSharedRecoveryRequested, fSharedRecoveryBusy: Integer;
     fNextSharedRecoveryMonoUs, fRunCoordinatorGeneration: Int64;
@@ -656,6 +657,7 @@ type
     procedure SetDefaultDialect(const Value: TmaxCronDialect);
     procedure SetDefaultMisfirePolicy(const aValue: TmaxCronMisfirePolicy);
     procedure SetDefaultMisfireCatchUpLimit(const Value: Cardinal);
+    function SnapshotRunCoordinator(out aGeneration: Int64): IInterface;
     function GetRunCoordination(out aGeneration: Int64): IMaxCronRunCoordinator;
     function GetRunCoordinator: IMaxCronRunCoordinator;
     procedure SetRunCoordinator(const aCoordinator: IMaxCronRunCoordinator);
@@ -672,6 +674,7 @@ type
     constructor Create; overload;
     constructor Create(const aTimerBackend: TmaxCronTimerBackend); overload;
     destructor Destroy; override;
+    procedure FreeInstance; override;
 
     procedure Clear;
 
@@ -990,7 +993,8 @@ type
     function AsObject: TCronExecution;
   end;
 
-  TCronScheduleClockKind = (sckNone, sckUtc, sckMonoUtc, sckMonoUtcWall, sckUtcMono);
+  TCronScheduleClockKind = (sckNone, sckUtc, sckMonoUtc, sckMonoUtcWall, sckUtcMono,
+    sckMono, sckWall, sckWallMono);
 
   TCronClockState = record
     ScheduleGeneration, EligibilityRevision, RecoveryGeneration, IntervalGeneration: UInt64;
@@ -1127,6 +1131,23 @@ type
     function AsEventObject: TmaxCronEvent;
   end;
 
+  // Snapshot an internal holder under a lock. Access to the actual user
+  // interface, including its AddRef and Release, belongs outside the lock.
+  ICronInterfaceReference = interface
+    function GetValue: IInterface;
+    function Identity: Pointer;
+  end;
+
+  TCronInterfaceReference = class(TInterfacedObject, ICronInterfaceReference)
+  private
+    fValue: IInterface;
+  public
+    constructor Create(const aValue: IInterface);
+    function GetValue: IInterface;
+    function Identity: Pointer;
+    procedure FreeInstance; override;
+  end;
+
   // The event lock only handles references to this library-owned object.
   ICronHolidayReference = interface
     function GetCalendar: IMaxCronHolidayCalendar;
@@ -1201,7 +1222,7 @@ type
 
     FTag: Integer;
     FUserData: Pointer;
-    FUserDataInterface: IInterface;
+    fUserDataReference: ICronInterfaceReference;
 
     FEnabled: Boolean;
     fNextSchedule: TDateTime;
@@ -1262,7 +1283,7 @@ type
     procedure ResolveScheduleMisfire(const aKind: TCronScheduleKind; var aPolicy: TmaxCronMisfirePolicy;
       out aCatchUpLimit: Cardinal);
     function PreviewRuns(const aStartUs, aEndUs: Int64; const aLimit: Integer): TMaxCronPreviewRuns;
-    function CaptureIntervalPreviewLocked(const aHostZone: ICronZoneRules; const aNowUs: Int64;
+    function CaptureIntervalPreviewLocked(const aHostZone: ICronZoneRules; const aNowUs, aMonoUs: Int64;
       out aPreview: TCronIntervalPreview): Boolean;
     procedure PreviewCron(const aHostZone: ICronZoneRules; var aQuery: TCronPreviewQuery;
       const aFirstUtcMs: Int64; const aMisfire: TmaxCronMisfirePolicy);
@@ -1498,7 +1519,7 @@ type
     property LastExecution: TDateTime read GetLastExecution;
     property Tag: Integer read FTag write SetTag;
     property UserData: Pointer read FUserData write SetUserData;
-    property UserDataInterface: IInterface read FUserDataInterface write SetUserDataInterface;
+    property UserDataInterface: IInterface read GetUserDataInterface write SetUserDataInterface;
     property OnScheduleEvent: TmaxCronNotifyEvent read FOnScheduleEvent write SetOnScheduleEvent;
     property OnScheduleProc: TmaxCronNotifyProc read FOnScheduleProc write SetOnScheduleProc;
     property OnDeadLetterEvent: TmaxCronDeadLetterEvent read GetOnDeadLetterEvent write SetOnDeadLetterEvent;
@@ -2291,6 +2312,32 @@ end;
 
 { TScheduledEvent }
 
+constructor TCronInterfaceReference.Create(const aValue: IInterface);
+begin
+  inherited Create;
+  fValue := aValue;
+end;
+
+function TCronInterfaceReference.GetValue: IInterface;
+begin
+  Result := fValue;
+end;
+
+function TCronInterfaceReference.Identity: Pointer;
+begin
+  Result := Pointer(fValue);
+end;
+
+procedure TCronInterfaceReference.FreeInstance;
+var
+  lValue: IInterface;
+begin
+  Pointer(lValue) := Pointer(fValue);
+  Pointer(fValue) := nil;
+  inherited;
+  Finalize(lValue);
+end;
+
 constructor TCronHolidayReference.Create(const aCalendar: IMaxCronHolidayCalendar);
 begin
   inherited Create;
@@ -2902,8 +2949,10 @@ begin
   try
     // Preserve the projection order: arm/restore read monotonic before UTC,
     // while fixed-delay completion reads UTC before monotonic.
-    if aKind in [sckMonoUtc, sckMonoUtcWall] then aSample.Clock.MonoUs := SchedulerMonoNowUs;
-    aSample.Clock.UtcUs := UtcNowUs;
+    if aKind in [sckWall, sckWallMono] then aSample.Clock.WallUs := SchedulerWallNowUs;
+    if aKind in [sckMono, sckMonoUtc, sckMonoUtcWall, sckWallMono] then
+      aSample.Clock.MonoUs := SchedulerMonoNowUs;
+    if aKind in [sckUtc, sckMonoUtc, sckMonoUtcWall, sckUtcMono] then aSample.Clock.UtcUs := UtcNowUs;
     if aKind = sckUtcMono then aSample.Clock.MonoUs := SchedulerMonoNowUs;
     if aKind = sckMonoUtcWall then aSample.Clock.WallUs := SchedulerWallNowUs;
   finally
@@ -3198,10 +3247,19 @@ begin
 end;
 
 function TmaxCronEvent.Pause: Boolean;
+var
+  lSample: TCronScheduleClock;
+  lKind: TCronScheduleClockKind;
 begin
+  lSample := Default(TCronScheduleClock);
   fLock.Acquire;
   try
-    if fPendingDestroy or fPaused or (not FEnabled and not CanRecoverSharedLocked) then Exit(False);
+    repeat
+      if fPendingDestroy or fPaused or (not FEnabled and not CanRecoverSharedLocked) then Exit(False);
+      lKind := sckNone;
+      if (fScheduleKind = TCronScheduleKind.Interval) and not fIntervalAwaitingCompletion then
+        lKind := sckMono;
+    until ScheduleClockReadyLocked(lKind, lSample);
     fPaused := True;
     Inc(fRecoveryConfigurationGeneration);
     Inc(fPauseGeneration);
@@ -3212,7 +3270,7 @@ begin
       if fIntervalAwaitingCompletion then
         fPausedRemainingUs := -1
       else
-        fPausedRemainingUs := Max(Int64(0), fIntervalDueUs - SchedulerMonoNowUs);
+        fPausedRemainingUs := Max(Int64(0), fIntervalDueUs - lSample.Clock.MonoUs);
       fIntervalDueUs := 0;
       SetIntervalWakeLocked(0, False);
     end;
@@ -3293,13 +3351,25 @@ var
   lLimit: LongWord;
   lTicket: TCronDispatchTicket;
   lAdmission: TCronAdmission;
+  lWallSample, lUtcSample: TCronScheduleClock;
 begin
+  lWallSample := Default(TCronScheduleClock);
+  lUtcSample := Default(TCronScheduleClock);
   fLock.Acquire;
   try
-    if not fRegistered or fPendingDestroy or not FEnabled then Exit(False);
-    if not IsWithinValidityWindow(CronInstantUsToDateTime(SchedulerWallNowUs)) then Exit(False);
-    lLimit := GetExecutionLimitLocked;
-    if (lLimit <> 0) and (fNumOfDue >= lLimit) then Exit(False);
+    while True do
+    begin
+      if not fRegistered or fPendingDestroy or not FEnabled then Exit(False);
+      if not ScheduleClockReadyLocked(sckWall, lWallSample) then
+      begin
+        lUtcSample.Kind := sckNone;
+        Continue;
+      end;
+      if not IsWithinValidityWindow(CronInstantUsToDateTime(lWallSample.Clock.WallUs)) then Exit(False);
+      lLimit := GetExecutionLimitLocked;
+      if (lLimit <> 0) and (fNumOfDue >= lLimit) then Exit(False);
+      if ScheduleClockReadyLocked(sckUtc, lUtcSample) then Break;
+    end;
     lOnEvent := FOnScheduleEvent;
     lOnProc := FOnScheduleProc;
     lInvokeMode := fInvokeMode;
@@ -3308,7 +3378,7 @@ begin
     lTicket := Default(TCronDispatchTicket);
     lTicket.ManualSeq := fManualNextSeq;
     lTicket.Kind := TmaxCronRunKind.rkRunNow;
-    lTicket.ScheduledUtcUs := UtcNowUs;
+    lTicket.ScheduledUtcUs := lUtcSample.Clock.UtcUs;
   finally
     fLock.Release;
   end;
@@ -3379,10 +3449,8 @@ begin
   Result := not aQuery.Full;
 end;
 
-function TmaxCronEvent.CaptureIntervalPreviewLocked(const aHostZone: ICronZoneRules; const aNowUs: Int64;
+function TmaxCronEvent.CaptureIntervalPreviewLocked(const aHostZone: ICronZoneRules; const aNowUs, aMonoUs: Int64;
   out aPreview: TCronIntervalPreview): Boolean;
-var
-  lMonoUs: Int64;
 begin
   if not (fPaused or fIntervalAwaitingCompletion or fIntervalHasDeadline) then Exit(False);
   aPreview.Window := CronIntervalWindow(aHostZone, FValidFrom, FValidTo);
@@ -3397,9 +3465,8 @@ begin
     aPreview.AnchorUs := CronIntervalDeadlineUtcUs(aNowUs + Int64(fIntervalMs) * cCronUsPerMs);
     aPreview.LatenessUs := aNowUs - aPreview.AnchorUs;
   end else begin
-    lMonoUs := SchedulerMonoNowUs;
-    aPreview.AnchorUs := IntervalDueAtSample(fIntervalDueUtcUs, fIntervalDueUs, aNowUs, lMonoUs);
-    aPreview.LatenessUs := lMonoUs - fIntervalDueUs;
+    aPreview.AnchorUs := IntervalDueAtSample(fIntervalDueUtcUs, fIntervalDueUs, aNowUs, aMonoUs);
+    aPreview.LatenessUs := aMonoUs - fIntervalDueUs;
   end;
   if fIntervalFixedDelay then aPreview.Mode := ivFixedDelay
   else aPreview.Mode := ivFixedRate;
@@ -3564,6 +3631,8 @@ var
   lFirstUtcMs: Int64;
   lMisfire: TmaxCronMisfirePolicy;
   lCron: Boolean;
+  lSample: TCronScheduleClock;
+  lKind: TCronScheduleClockKind;
 begin
   Result := nil;
   if (aLimit <= 0) or (aEndUs <= aStartUs) then Exit;
@@ -3575,25 +3644,28 @@ begin
   lHostZone := CronSystemZoneRules;
   lFirstUtcMs := 0;
   lMisfire := mpCatchUpAll;
+  lSample := Default(TCronScheduleClock);
   fLock.Acquire;
   try
-    if not FEnabled or fPendingDestroy then Exit;
+    repeat
+      if not FEnabled or fPendingDestroy then Exit;
+      lExecutionLimit := GetExecutionLimitLocked;
+      lQuery.LimitedExecutions := lExecutionLimit <> 0;
+      if lQuery.LimitedExecutions and (fNumOfDue >= lExecutionLimit) then Exit;
+      lCron := fScheduleKind = TCronScheduleKind.Cron;
+      lKind := sckUtc;
+      if not lCron and not fPaused and not fIntervalAwaitingCompletion and fIntervalHasDeadline then
+        lKind := sckUtcMono;
+    until ScheduleClockReadyLocked(lKind, lSample);
     lQuery.ScheduleGeneration := fScheduleGeneration;
-    lExecutionLimit := GetExecutionLimitLocked;
-    lQuery.LimitedExecutions := lExecutionLimit <> 0;
-    if lQuery.LimitedExecutions then
-    begin
-      if fNumOfDue >= lExecutionLimit then Exit;
-      lQuery.Remaining := lExecutionLimit - Int64(fNumOfDue);
-    end;
-    lQuery.NowUs := UtcNowUs;
-    lCron := fScheduleKind = TCronScheduleKind.Cron;
+    if lQuery.LimitedExecutions then lQuery.Remaining := lExecutionLimit - Int64(fNumOfDue);
+    lQuery.NowUs := lSample.Clock.UtcUs;
     if lCron then
     begin
       if not FirstCronPreviewDueLocked(lHostZone, lQuery.NowUs, lFirstUtcMs) then Exit;
       lMisfire := fMisfirePolicy;
       ResolveScheduleMisfire(TCronScheduleKind.Cron, lMisfire, lCatchUpLimit);
-    end else if not CaptureIntervalPreviewLocked(lHostZone, lQuery.NowUs, lInterval) then
+    end else if not CaptureIntervalPreviewLocked(lHostZone, lQuery.NowUs, lSample.Clock.MonoUs, lInterval) then
       Exit;
   finally
     fLock.Release;
@@ -4105,27 +4177,22 @@ end;
 
 procedure TmaxCronEvent.SetUserDataInterface(const aValue: IInterface);
 var
-  lPrevious: IInterface;
-  lDiscarded: Boolean;
+  lIncoming, lPrevious: ICronInterfaceReference;
 begin
+  // Also own and release a directly supplied object on rollback rejection.
+  if aValue <> nil then lIncoming := TCronInterfaceReference.Create(aValue);
   fLock.Acquire;
   try
-    lDiscarded := fDiscardedUnpublished;
-    if not lDiscarded then
+    if not fDiscardedUnpublished then
     begin
-      lPrevious := FUserDataInterface;
-      FUserDataInterface := aValue;
+      lPrevious := fUserDataReference;
+      fUserDataReference := lIncoming;
     end;
   finally
     fLock.Release;
   end;
-  // A class passed to the const interface parameter may have no owning reference.
-  if lDiscarded then
-  begin
-    lPrevious := aValue;
-    Finalize(lPrevious);
-  end else
-    lPrevious := nil;
+  Finalize(lPrevious);
+  Finalize(lIncoming);
 end;
 
 procedure TmaxCronEvent.SetValidFrom(const Value: TDateTime);
@@ -4814,16 +4881,17 @@ end;
 function TCronSharedState.GetRunCoordination(out aGeneration: Int64): IMaxCronRunCoordinator;
 var
   lOwner: TmaxCron;
-  lSnapshot: IMaxCronRunCoordinator;
+  lSnapshot: ICronInterfaceReference;
 begin
   aGeneration := -1;
   if not TryAcquireOwner(lOwner) then Exit(nil);
   try
-    lSnapshot := lOwner.GetRunCoordination(aGeneration);
+    lSnapshot := ICronInterfaceReference(lOwner.SnapshotRunCoordinator(aGeneration));
   finally
     ReleaseOwner;
   end;
-  Result := lSnapshot;
+  if lSnapshot <> nil then Result := IMaxCronRunCoordinator(lSnapshot.GetValue)
+  else Result := nil;
 end;
 
 function TCronSharedState.GetRunCoordinatorGeneration: Int64;
@@ -5948,9 +6016,9 @@ begin
   Result := GetRunCoordination(lGeneration);
 end;
 
-function TmaxCron.GetRunCoordination(out aGeneration: Int64): IMaxCronRunCoordinator;
+function TmaxCron.SnapshotRunCoordinator(out aGeneration: Int64): IInterface;
 var
-  lSnapshot: IMaxCronRunCoordinator;
+  lSnapshot: IInterface;
 begin
   fDefaultsLock.Acquire;
   try
@@ -5959,20 +6027,31 @@ begin
   finally
     fDefaultsLock.Release;
   end;
-  // Assign to the caller's managed result after unlocking.
   Result := lSnapshot;
+end;
+
+function TmaxCron.GetRunCoordination(out aGeneration: Int64): IMaxCronRunCoordinator;
+var
+  lSnapshot: ICronInterfaceReference;
+begin
+  lSnapshot := ICronInterfaceReference(SnapshotRunCoordinator(aGeneration));
+  if lSnapshot <> nil then Result := IMaxCronRunCoordinator(lSnapshot.GetValue)
+  else Result := nil;
 end;
 
 procedure TmaxCron.SetRunCoordinator(const aCoordinator: IMaxCronRunCoordinator);
 var
-  lPrevious: IMaxCronRunCoordinator;
-  lIncoming: IMaxCronRunCoordinator;
+  lPrevious: IInterface;
+  lIncoming: ICronInterfaceReference;
+  lIdentity: Pointer;
 begin
-  lIncoming := aCoordinator;
+  if aCoordinator <> nil then lIncoming := TCronInterfaceReference.Create(aCoordinator);
   fDefaultsLock.Acquire;
   try
     if TInterlocked.CompareExchange(fDestroying, 0, 0) <> 0 then Exit;
-    if fRunCoordinator <> lIncoming then
+    lIdentity := nil;
+    if fRunCoordinator <> nil then lIdentity := ICronInterfaceReference(fRunCoordinator).Identity;
+    if lIdentity <> Pointer(aCoordinator) then
     begin
       // Retain the former coordinator until its in-flight writes have left.
       lPrevious := fRunCoordinator;
@@ -5985,7 +6064,7 @@ begin
     fDefaultsLock.Release;
   end;
   AwaitRecoveryCommits;
-  lPrevious := nil;
+  Finalize(lPrevious);
 end;
 
 function TmaxCron.GetOnCoordinationError: TmaxCronCoordinationErrorProc;
@@ -6020,23 +6099,24 @@ end;
 
 function TmaxCron.GetScheduleStore: IMaxCronScheduleStore;
 var
-  lSnapshot: IMaxCronScheduleStore;
+  lSnapshot: ICronInterfaceReference;
 begin
   fDefaultsLock.Acquire;
   try
-    lSnapshot := fScheduleStore;
+    lSnapshot := ICronInterfaceReference(fScheduleStore);
   finally
     fDefaultsLock.Release;
   end;
-  Result := lSnapshot;
+  if lSnapshot <> nil then Result := IMaxCronScheduleStore(lSnapshot.GetValue)
+  else Result := nil;
 end;
 
 procedure TmaxCron.SetScheduleStore(const aStore: IMaxCronScheduleStore);
 var
-  lPrevious: IMaxCronScheduleStore;
-  lIncoming: IMaxCronScheduleStore;
+  lPrevious: IInterface;
+  lIncoming: ICronInterfaceReference;
 begin
-  lIncoming := aStore;
+  if aStore <> nil then lIncoming := TCronInterfaceReference.Create(aStore);
   fDefaultsLock.Acquire;
   try
     if TInterlocked.CompareExchange(fDestroying, 0, 0) <> 0 then Exit;
@@ -6045,7 +6125,7 @@ begin
   finally
     fDefaultsLock.Release;
   end;
-  lPrevious := nil;
+  Finalize(lPrevious);
 end;
 
 function TmaxCron.GetGlobalMaxConcurrentCallbacks: Integer;
@@ -6645,6 +6725,8 @@ var
   lIndex: Integer;
   lRemoved: IMaxCronEvent;
   lCronEvent: TmaxCronEvent;
+  lHasId: Boolean;
+  lId: Int64;
 begin
   if event = nil then
   begin
@@ -6652,11 +6734,21 @@ begin
     Exit(False);
   end;
 
+  lId := 0;
+  try
+    // A caller-supplied event can run user code during the adapter lookup.
+    lHasId := TryGetCronEvent(event, lCronEvent);
+    if lHasId then lId := lCronEvent.GetId;
+  except
+    AwaitRecoveryCommits;
+    raise;
+  end;
+
   fItemsLock.Acquire;
   try
-    if TryGetCronEvent(event, lCronEvent) then
+    if lHasId then
     begin
-      lIndex := FindIndexByIdLocked(lCronEvent.fId);
+      lIndex := FindIndexByIdLocked(lId);
       if (lIndex >= 0) and (lIndex < fItems.Count) and (fItems[lIndex] = event) then
       begin
         Result := DeleteLocked(lIndex, lRemoved);
@@ -6685,11 +6777,12 @@ var
   lDone: Boolean;
   lDetachedSharedState: Boolean;
   lWait: TStopwatch;
-  lStore: IMaxCronScheduleStore;
+  lStore, lCoordinator: IInterface;
   lErrorProc: TmaxCronCoordinationErrorProc;
-  lCoordinator: IMaxCronRunCoordinator;
   lAsyncEntries: TArray<IInterface>;
   lHadReferences: Boolean;
+  lError: TCronCleanupError;
+  i: Integer;
 begin
   lSharedState := nil;
   Supports(fSharedState, ICronSharedState, lSharedState);
@@ -6736,7 +6829,12 @@ begin
     fTimer.Shutdown;
   fTimer := nil;
 
-  Clear;
+  lError := Default(TCronCleanupError);
+  try
+    Clear;
+  except
+    lError.Capture;
+  end;
   {$IFDEF MAXCRON_TESTS}
   if Assigned(gMaxCronDestroyDrainHook) then
     gMaxCronDestroyDrainHook(2);
@@ -6786,9 +6884,29 @@ begin
 
     lHadReferences := (lStore <> nil) or Assigned(lErrorProc) or (lCoordinator <> nil) or
       (Length(lAsyncEntries) <> 0);
-    lStore := nil;
-    lErrorProc := nil;
-    lCoordinator := nil;
+    try
+      Finalize(lStore);
+    except
+      lError.Capture;
+    end;
+    try
+      Finalize(lErrorProc);
+    except
+      lError.Capture;
+    end;
+    try
+      Finalize(lCoordinator);
+    except
+      lError.Capture;
+    end;
+    for i := 0 to High(lAsyncEntries) do
+    begin
+      try
+        Finalize(lAsyncEntries[i]);
+      except
+        lError.Capture;
+      end;
+    end;
     lAsyncEntries := nil;
   until not lHadReferences;
   fItems.Free;
@@ -6805,7 +6923,20 @@ begin
   fDefaultsLock.Free;
   fAsyncKeepAlive.Free;
   fAsyncLock.Free;
+  fDestroyError := lError.Error;
+  fDestroyErrorAddress := lError.Address;
   inherited;
+end;
+
+procedure TmaxCron.FreeInstance;
+var
+  lError: TCronCleanupError;
+begin
+  lError.Error := fDestroyError;
+  lError.Address := fDestroyErrorAddress;
+  // An exception from Destroy can bypass instance deallocation.
+  inherited;
+  lError.RaiseIfAny;
 end;
 
 function TmaxCron.Snapshot: TArray<IMaxCronEvent>;
@@ -9283,15 +9414,16 @@ end;
 
 function TmaxCronEvent.GetUserDataInterface: IInterface;
 var
-  lSnapshot: IInterface;
+  lSnapshot: ICronInterfaceReference;
 begin
   fLock.Acquire;
   try
-    lSnapshot := FUserDataInterface;
+    lSnapshot := fUserDataReference;
   finally
     fLock.Release;
   end;
-  Result := lSnapshot;
+  if lSnapshot <> nil then Result := lSnapshot.GetValue
+  else Result := nil;
 end;
 
 function TmaxCronEvent.GetOnScheduleEvent: TmaxCronNotifyEvent;
@@ -9497,17 +9629,18 @@ begin
 end;
 
 function TmaxCronEvent.GetNextSchedule: TDateTime;
+var
+  lSample: TCronScheduleClock;
 begin
+  lSample := Default(TCronScheduleClock);
   fLock.Acquire;
   try
-    if fPaused or (fContinuationKind = TCronContinuationKind.cckRearm) then Exit(0);
-    if fScheduleKind = TCronScheduleKind.Interval then
-    begin
-      Result := 0;
-      if FEnabled and fIntervalHasDeadline then
-        Result := CronInstantUsToDateTime(SchedulerWallNowUs + fIntervalDueUs - SchedulerMonoNowUs);
-    end else
-      Result := fNextSchedule;
+    repeat
+      if fPaused or (fContinuationKind = TCronContinuationKind.cckRearm) then Exit(0);
+      if fScheduleKind <> TCronScheduleKind.Interval then Exit(fNextSchedule);
+      if not FEnabled or not fIntervalHasDeadline then Exit(0);
+    until ScheduleClockReadyLocked(sckWallMono, lSample);
+    Result := CronInstantUsToDateTime(lSample.Clock.WallUs + fIntervalDueUs - lSample.Clock.MonoUs);
   finally
     fLock.Release;
   end;
@@ -9782,7 +9915,7 @@ var
   lScheduleProc: TmaxCronNotifyProc;
   lDeadLetterProc: TmaxCronDeadLetterProc;
   lEmpty: Pointer;
-  lUserData: IInterface;
+  lUserData: ICronInterfaceReference;
   lHoliday: ICronHolidayReference;
   lHolidayDays: TMaxCronHolidayDaySet;
   lError: TCronCleanupError;
@@ -9792,26 +9925,19 @@ begin
   try
     lPending := TakePendingLocked;
     FOnScheduleEvent := nil;
+    lEmpty := nil;
+    Move(FOnScheduleProc, lScheduleProc, SizeOf(Pointer));
+    Move(lEmpty, FOnScheduleProc, SizeOf(Pointer));
+    lUserData := fUserDataReference;
+    fUserDataReference := nil;
     if aDiscardUnpublished then
     begin
       // Releases can re-enter these setters, including during another row's cleanup.
       fDiscardedUnpublished := True;
-      // Move the binder references to empty locals without invoking _Release
-      // under the lock. Unpublished candidates have no live execution that
-      // needs the dead-letter callback.
-      lEmpty := nil;
-      Move(FOnScheduleProc, lScheduleProc, SizeOf(Pointer));
-      Move(lEmpty, FOnScheduleProc, SizeOf(Pointer));
+      // Unpublished candidates have no live execution that needs dead-letter hooks.
       FOnDeadLetterEvent := nil;
       Move(FOnDeadLetterProc, lDeadLetterProc, SizeOf(Pointer));
       Move(lEmpty, FOnDeadLetterProc, SizeOf(Pointer));
-      Pointer(lUserData) := Pointer(FUserDataInterface);
-      Pointer(FUserDataInterface) := nil;
-    end else begin
-      lScheduleProc := FOnScheduleProc;
-      FOnScheduleProc := nil;
-      lUserData := FUserDataInterface;
-      FUserDataInterface := nil;
     end;
     lHoliday := fHolidayReference;
     fHolidayReference := nil;

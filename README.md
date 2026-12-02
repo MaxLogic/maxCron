@@ -1112,6 +1112,7 @@ For safe production use we should follow these lifecycle rules:
 - Event names are optional. If provided, they are case-insensitive unique and immutable after `Add(...)`.
 - We can remove schedules by handle (`Delete(Event)`), by id (`Delete(Event.Id)`), or by name (`Delete('EventName')`).
 - `Delete('EventName')` applies to named events only. Unnamed events should be removed by handle or id (or `Clear`).
+- `Delete(Event)` queries custom event interfaces outside the registry lock.
 - For stable inspection, use `Snapshot` to get an array copy of registered events.
   There is no index-based access (see [migration](#migration-from-the-index-api)).
 - We should free `TmaxCron` only from outside its callback context.
@@ -1475,6 +1476,9 @@ corrupt state and raises on I/O failure. `WriteState` replaces state
 all-or-nothing or raises with the previous state intact. Store UTC
 microseconds since 1899-12-30, with zero meaning no instant and completed
 never later than started.
+
+The scheduler releases a replaced coordinator outside its internal locks.
+Replacement still waits for recovery commits already in progress.
 
 The scheduler's internal `ICronRecoveryGate` admits a recovery write under
 the key lock after `ReadState`. A declined admission leaves the unfinished

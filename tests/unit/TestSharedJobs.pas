@@ -121,12 +121,16 @@ type
     [Test] procedure RepeatedDisableWaitsForWrite;
     [Test] procedure ConcurrentShutdownDrainsRecoveryWrite;
     [Test] procedure UserDataReleaseCanStopAnotherEvent;
+    [Test] procedure DeleteEventRequiresExactRegistryIdentity;
     [Test] procedure DeleteReleaseCanStopAnotherEvent;
     [Test] procedure ManagedReferenceReentryMatrix;
+    [Test] procedure PublicInterfaceReferenceEffectsOutsideLocks;
+
     [Test] procedure ManagedReferenceFreeMatrix;
     [Test] procedure ExceptionDuringRemovalStillDrainsRecovery;
     [Test] procedure ClearReleasesAllAfterDestructorFailure;
     [Test] procedure ReplaceReleasesAllAfterDestructorFailure;
+    [Test] procedure DestroyReleasesDefaultsAfterEventReleaseFailure;
     [Test] procedure GeneratedRemovalReleaseFailures;
     [Test] procedure DiscardedReplacementRejectsOwningReferences;
     [Test] procedure GeneratedReplacementRollbackReleaseFailures;
@@ -3701,6 +3705,34 @@ begin
   CheckReferenceDestructorReentry(False);
 end;
 
+procedure TTestSharedJobs.DeleteEventRequiresExactRegistryIdentity;
+var
+  lIncumbent, lSameId, lSibling: IMaxCronEvent;
+  lSnapshot: TArray<IMaxCronEvent>;
+begin
+  Start;
+  try
+    lIncumbent := fA.Add('incumbent');
+    lSibling := fA.Add('sibling');
+    lSameId := fB.Add('same id');
+    Assert.AreEqual(lIncumbent.Id, lSameId.Id, 'Control needs the same ID in both registries');
+    Assert.IsFalse(fA.Delete(IMaxCronEvent(nil)));
+    Assert.IsFalse(fA.Delete(lSameId), 'An ID match alone must not remove the occupied slot');
+    lSnapshot := fA.Snapshot;
+    Assert.AreEqual(2, Integer(Length(lSnapshot)));
+    Assert.IsTrue(lSnapshot[0] = lIncumbent);
+    Assert.IsTrue(lSnapshot[1] = lSibling);
+    Assert.IsTrue(fA.Delete(lIncumbent));
+    Assert.IsFalse(fA.Delete(lIncumbent), 'A detached handle must not remove a second slot');
+    lSnapshot := fA.Snapshot;
+    Assert.AreEqual(1, Integer(Length(lSnapshot)));
+    Assert.IsTrue(lSnapshot[0] = lSibling);
+    Assert.IsTrue(fB.Delete(lSameId), 'The owner can still remove the matching handle');
+  finally
+    Finish;
+  end;
+end;
+
 procedure TTestSharedJobs.DeleteReleaseCanStopAnotherEvent;
 begin
   CheckReferenceDestructorReentry(True);
@@ -4003,6 +4035,230 @@ begin
       CheckManagedRelease(lKind, lPath);
 end;
 
+type
+  TInterfaceEffectRoute = (ierCoordinatorClear, ierCoordinatorReplace, ierCoordinatorSame,
+    ierCoordinatorResult, ierCoordinatorGet, ierCoordinatorFree, ierStoreGet, ierStoreSet,
+    ierDataGet, ierDataSet, ierDataDelete, ierDataClear, ierDataRestore, ierDataFree);
+  TInterfaceEffect = reference to procedure(const aAdd: Boolean);
+
+  TInterfaceEffectProbe = class(TObject, IInterface, IMaxCronRunCoordinator, IMaxCronScheduleStore)
+  private
+    fReferenceCount: Integer;
+  public
+    OnEffect: TInterfaceEffect;
+    Effects, Blocked: Integer;
+    SawAdd, SawRelease: Boolean;
+    function QueryInterface({$IFDEF FPC}constref{$ELSE}const{$ENDIF} aId: TGUID; out aObject): HResult;
+      {$IF Defined(FPC) and not Defined(MSWINDOWS)}cdecl;{$ELSE}stdcall;{$ENDIF}
+    function _AddRef: Integer; {$IF Defined(FPC) and not Defined(MSWINDOWS)}cdecl;{$ELSE}stdcall;{$ENDIF}
+    function _Release: Integer; {$IF Defined(FPC) and not Defined(MSWINDOWS)}cdecl;{$ELSE}stdcall;{$ENDIF}
+    function TryLock(const aJobKey: string): IMaxCronRunLock;
+    procedure Save(const aEvents: TArray<TMaxCronPersistedEvent>);
+    function TryLoad(out aEvents: TArray<TMaxCronPersistedEvent>): Boolean;
+  end;
+
+function TInterfaceEffectProbe.QueryInterface({$IFDEF FPC}constref{$ELSE}const{$ENDIF} aId: TGUID;
+  out aObject): HResult;
+begin
+  if GetInterface(aId, aObject) then Result := 0
+  else Result := HResult($80004002);
+end;
+
+function TInterfaceEffectProbe._AddRef: Integer;
+begin
+  if Assigned(OnEffect) then OnEffect(True);
+  Result := TInterlocked.Increment(fReferenceCount);
+end;
+
+function TInterfaceEffectProbe._Release: Integer;
+begin
+  if Assigned(OnEffect) then OnEffect(False);
+  Result := TInterlocked.Decrement(fReferenceCount);
+  if Result = 0 then Free;
+end;
+
+function TInterfaceEffectProbe.TryLock(const aJobKey: string): IMaxCronRunLock;
+begin
+  Result := nil;
+end;
+
+procedure TInterfaceEffectProbe.Save(const aEvents: TArray<TMaxCronPersistedEvent>);
+begin
+end;
+
+function TInterfaceEffectProbe.TryLoad(out aEvents: TArray<TMaxCronPersistedEvent>): Boolean;
+begin
+  aEvents := nil;
+  Result := False;
+end;
+
+procedure TTestSharedJobs.PublicInterfaceReferenceEffectsOutsideLocks;
+var
+  lRoute: TInterfaceEffectRoute;
+  lReport, lName: string;
+
+  procedure Check(const aRoute: TInterfaceEffectRoute);
+  var
+    lCron: TmaxCron;
+    lEvent: IMaxCronEvent;
+    lProbe: TInterfaceEffectProbe;
+    lCoordinator, lReplacement, lResult: IMaxCronRunCoordinator;
+    lStore, lStoreResult: IMaxCronScheduleStore;
+    lData, lDataResult: IInterface;
+    lEntered, lObserved, lStop: TEvent;
+    lThread: TThread;
+    lCaller: TThreadID;
+  begin
+    lCron := TmaxCron.Create(ctPortable);
+    lThread := nil;
+    lEntered := nil;
+    lObserved := nil;
+    lStop := nil;
+    lCaller := TThread.CurrentThread.ThreadID;
+    try
+      lEvent := lCron.Add('managed effect target');
+      lEvent.Tag := 123;
+      lProbe := TInterfaceEffectProbe.Create;
+      lCoordinator := lProbe;
+      lStore := lProbe;
+      lData := lProbe;
+      lReplacement := NewTestRunCoordinator;
+      case aRoute of
+        ierCoordinatorClear..ierCoordinatorSame, ierCoordinatorGet, ierCoordinatorFree:
+          lCron.RunCoordinator := lCoordinator;
+        ierCoordinatorResult:
+          begin
+            lCron.RunCoordinator := lReplacement;
+            lResult := lCoordinator;
+          end;
+        ierStoreGet, ierStoreSet: lCron.ScheduleStore := lStore;
+      else
+        lEvent.UserDataInterface := lData;
+      end;
+      if aRoute = ierDataRestore then
+      begin
+        lCron.ScheduleStore := TSharedJobsStore.Create;
+        Assert.AreEqual(1, lCron.SaveScheduleState);
+      end;
+      lEntered := TEvent.Create(nil, False, False, '');
+      lObserved := TEvent.Create(nil, False, False, '');
+      lStop := TEvent.Create(nil, True, False, '');
+      lThread := TThread.CreateAnonymousThread(
+        procedure
+        var
+          lEvents: TArray<IMaxCronEvent>;
+          lDefault: IMaxCronScheduleStore;
+        begin
+          while lEntered.WaitFor(30000) = wrSignaled do
+          begin
+            if lStop.WaitFor(0) = wrSignaled then Exit;
+            Assert.AreEqual(123, lEvent.Tag);
+            lEvents := lCron.Snapshot;
+            if not (aRoute in [ierCoordinatorFree, ierDataDelete..ierDataFree]) then
+              Assert.AreEqual(1, Integer(Length(lEvents)));
+            lDefault := lCron.ScheduleStore;
+            lObserved.SetEvent;
+          end;
+        end);
+      lThread.FreeOnTerminate := False;
+      lThread.Start;
+      if aRoute in [ierCoordinatorFree, ierDataFree] then
+        InstallReentrantReference(lCron, nil, mrAsync,
+          procedure
+          begin
+            // Join any reader delayed by a regression while the destroyed
+            // scheduler's registry and defaults lock are still valid.
+            lStop.SetEvent;
+            lEntered.SetEvent;
+            lThread.WaitFor;
+          end);
+      lProbe.OnEffect :=
+        procedure(const aAdd: Boolean)
+        begin
+          if TThread.CurrentThread.ThreadID <> lCaller then Exit;
+          lProbe.SawAdd := lProbe.SawAdd or aAdd;
+          lProbe.SawRelease := lProbe.SawRelease or not aAdd;
+          Inc(lProbe.Effects);
+          lEntered.SetEvent;
+          if lObserved.WaitFor(750) <> wrSignaled then Inc(lProbe.Blocked);
+        end;
+      try
+        case aRoute of
+          ierCoordinatorClear: lCron.RunCoordinator := nil;
+          ierCoordinatorReplace: lCron.RunCoordinator := lReplacement;
+          ierCoordinatorSame: lCron.RunCoordinator := lCoordinator;
+          ierCoordinatorResult, ierCoordinatorGet: lResult := lCron.RunCoordinator;
+          ierStoreGet: lStoreResult := lCron.ScheduleStore;
+          ierStoreSet: lCron.ScheduleStore := nil;
+          ierDataGet: lDataResult := lEvent.UserDataInterface;
+          ierDataSet: lEvent.UserDataInterface := nil;
+          ierDataDelete: Assert.IsTrue(lCron.Delete(lEvent));
+          ierDataClear: lCron.Clear;
+          ierDataRestore: Assert.AreEqual(1, lCron.RestoreScheduleState(True));
+          ierCoordinatorFree, ierDataFree:
+            try
+              lCron.Free;
+            finally
+              lCron := nil;
+            end;
+        end;
+      finally
+        lProbe.OnEffect := nil;
+      end;
+      if aRoute in [ierCoordinatorGet, ierStoreGet, ierDataGet] then
+        Assert.IsTrue(lProbe.SawAdd, 'Getter invoked the user AddRef')
+      else
+        Assert.IsTrue(lProbe.SawRelease, 'Route invoked the user Release');
+      Assert.AreEqual(0, lProbe.Blocked, 'Tag, Snapshot and ScheduleStore during every user refcount effect');
+      Assert.IsTrue(lThread.FatalException = nil, 'Reader must complete successfully');
+      if aRoute in [ierDataSet, ierDataDelete..ierDataFree] then
+        Assert.IsTrue(lEvent.UserDataInterface = nil, 'Detached event user data');
+      case aRoute of
+        ierCoordinatorClear: Assert.IsTrue(lCron.RunCoordinator = nil);
+        ierCoordinatorReplace: Assert.IsTrue(lCron.RunCoordinator = lReplacement);
+        ierCoordinatorSame, ierCoordinatorGet: Assert.IsTrue(lCron.RunCoordinator = lCoordinator);
+        ierCoordinatorResult: Assert.IsTrue(lResult = lReplacement);
+        ierStoreGet: Assert.IsTrue(lStoreResult = lStore);
+        ierStoreSet: Assert.IsTrue(lCron.ScheduleStore = nil);
+        ierDataGet: Assert.IsTrue(lDataResult = lData);
+      end;
+      System.Writeln('INTERFACE_EFFECT PASS ', lName, ' effects=', lProbe.Effects);
+    finally
+      if lThread <> nil then
+      begin
+        lStop.SetEvent;
+        lEntered.SetEvent;
+        lThread.WaitFor;
+      end;
+      try
+        lCron.Free;
+      finally
+        lThread.Free;
+        lObserved.Free;
+        lEntered.Free;
+        lStop.Free;
+      end;
+    end;
+  end;
+
+begin
+  lReport := '';
+  for lRoute := Low(TInterfaceEffectRoute) to High(TInterfaceEffectRoute) do
+  begin
+    lName := IntToStr(Ord(lRoute));
+    try
+      Check(lRoute);
+    except
+      on E: Exception do
+      begin
+        System.Writeln('INTERFACE_EFFECT FAIL ', lName, ' ', E.Message);
+        lReport := lReport + lName + ' ' + E.Message + sLineBreak;
+      end;
+    end;
+  end;
+  Assert.AreEqual('', lReport);
+end;
+
 procedure TTestSharedJobs.ManagedReferenceFreeMatrix;
 var
   lCron: TmaxCron;
@@ -4121,13 +4377,14 @@ begin
   end;
 end;
 
-procedure CheckAllRemovedEventsReleased(const aReplace: Boolean);
+procedure CheckAllRemovedEventsReleased(const aReplace: Boolean; const aDestroy: Boolean = False);
 var
   lCron: TmaxCron;
   lEvents: array[1..4] of IMaxCronEvent;
   lRemaining: TArray<IMaxCronEvent>;
   lProbe: TRemovalReleaseProbe;
-  lCaught: Boolean;
+  lCaught, lCoordinatorReleased: Boolean;
+  lOwner: TmaxCron;
   i: Integer;
 begin
   lProbe := Default(TRemovalReleaseProbe);
@@ -4147,10 +4404,25 @@ begin
     end;
 
     lCaught := False;
+    lCoordinatorReleased := False;
+    if aDestroy then
+    begin
+      lOwner := lCron;
+      InstallReentrantReference(lCron, nil, mrCoordinator,
+        procedure
+        begin
+          Assert.AreEqual(0, Integer(Length(lOwner.Snapshot)), 'No published event during defaults release');
+          lCoordinatorReleased := True;
+        end);
+    end;
     try
       if aReplace then
         lCron.RestoreScheduleState(True)
-      else
+      else if aDestroy then
+      begin
+        lCron := nil;
+        lOwner.Free;
+      end else
         lCron.Clear;
     except
       on E: EManagedRemovalFailure do
@@ -4164,6 +4436,13 @@ begin
     // Keep references to the removed events so their eventual destruction
     // cannot mask a skipped explicit release by Clear or replacement restore.
     Assert.AreEqual(1234, lProbe.Order, 'All removed events must release their user data in order');
+    if aDestroy then
+    begin
+      Assert.IsTrue(lCoordinatorReleased, 'Exception from Clear must not skip the rest of scheduler cleanup');
+      for i := Low(lEvents) to High(lEvents) do
+        Assert.IsTrue(lEvents[i].UserDataInterface = nil, 'Retained event must be detached');
+      Exit;
+    end;
     lRemaining := lCron.Snapshot;
     if aReplace then
     begin
@@ -4194,6 +4473,11 @@ end;
 procedure TTestSharedJobs.ReplaceReleasesAllAfterDestructorFailure;
 begin
   CheckAllRemovedEventsReleased(True);
+end;
+
+procedure TTestSharedJobs.DestroyReleasesDefaultsAfterEventReleaseFailure;
+begin
+  CheckAllRemovedEventsReleased(False, True);
 end;
 
 type

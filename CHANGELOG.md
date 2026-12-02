@@ -58,6 +58,8 @@ All notable user-visible changes to this project will be documented in this file
 - Reorganized the README around using the library, with a console quick start and corrected examples. Build, test and benchmark documentation moved to `DEVELOPMENT.md`.
 
 ### Fixed
+- Replacing or clearing `RunCoordinator` releases the previous coordinator outside scheduler locks after in-flight recovery commits drain.
+- `Delete(Event)` performs interface lookup on caller-supplied handles before acquiring the scheduler registry lock.
 - `Clear`, `Delete`, and replacement restore finish releasing removed events and drain pending recovery work when a callback reference, user-data interface, or holiday calendar raises during release. The first exception is propagated at its original address.
 - Failed replacement binding releases every unpublished candidate, prevents discarded handles from reacquiring callback, user-data or calendar references, keeps the incumbent schedules, and propagates the binder exception at its original address even if candidate cleanup raises.
 - Shared cron events using `cpRerun` recover a peer's unfinished final occurrence after local schedule expiry. Pause, Stop, explicit disable, leaving shared scope and Delete suppress recovery. After an exclusion edit, an exhausted schedule stays disabled with `NextSchedule = 0` while its bounded search continues. It can activate when the search finds a future occurrence.

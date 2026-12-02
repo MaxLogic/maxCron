@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from check_public_routes import source_paths
 from fpc_toolchain import get_fpc_command
 
 
@@ -25,8 +26,10 @@ def main():
     out.mkdir(parents=True)
     source = out / 'source'
     source.mkdir()
-    for path in repo.glob('*.inc'):
-        shutil.copyfile(path, source / path.name)
+    for relative in source_paths(repo):
+        destination = source / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(repo / relative, destination)
     for path in repo.glob('build-and-run-tests*'):
         if path.is_file():
             shutil.copy2(path, source / path.name)

@@ -132,6 +132,93 @@ begin
   raise Exception.Create('Test roster manifest not found; set MAXCRON_TEST_ROOT to the source checkout');
 end;
 
+function NormalizedReviewHash(const aPath: string): string;
+var
+  lFile: TFileStream;
+  lBytes: TBytes;
+  lHash: THashSHA2;
+  i, j: Integer;
+begin
+  lFile := TFileStream.Create(FsPath(aPath), fmOpenRead or fmShareDenyWrite);
+  try
+    if lFile.Size > MaxInt then raise Exception.Create('Public route review input is too large');
+    SetLength(lBytes, Integer(lFile.Size));
+    if Length(lBytes) > 0 then lFile.ReadBuffer(lBytes[0], Length(lBytes));
+  finally
+    lFile.Free;
+  end;
+
+  // Fold CRLF to LF and preserve every other byte, including the BOM.
+  j := 0;
+  for i := 0 to High(lBytes) do
+    if (lBytes[i] <> 13) or (i = High(lBytes)) or (lBytes[i + 1] <> 10) then
+    begin
+      lBytes[j] := lBytes[i];
+      Inc(j);
+    end;
+  lHash := THashSHA2.Create;
+  if j > 0 then lHash.Update(lBytes, Cardinal(j));
+  Result := lHash.HashAsString;
+end;
+
+procedure CheckPublicRouteReview(const aRoot: string);
+type
+  TReviewedInput = record
+    Path, Digest: string;
+  end;
+const
+{$I PublicRouteReview.inc}
+  {$IFDEF FPC}
+  cDelphiConsumes = 'lib/MaxLogicFoundation/';
+  {$ENDIF}
+var
+  lFile: TSearchRec;
+  lInput: TReviewedInput;
+  lPath, lExt: string;
+  lKnown: Boolean;
+  lChecked: Integer;
+begin
+  lChecked := 0;
+  for lInput in cReviewedInputs do
+  begin
+    {$IFDEF FPC}
+    // FPC does not compile the Delphi async dispatcher or its dependencies.
+    if Copy(lInput.Path, 1, Length(cDelphiConsumes)) = cDelphiConsumes then Continue;
+    {$ENDIF}
+    lPath := aRoot + StringReplace(lInput.Path, '/', PathDelim, [rfReplaceAll]);
+    if not FileExists(FsPath(lPath)) then
+      raise ERosterViolation.Create('stale', 'Missing public route review input: ' + lInput.Path);
+    if not SameText(FsPath(NormalizedReviewHash(lPath)), FsPath(lInput.Digest)) then
+      raise ERosterViolation.Create('stale', 'Public route review input changed: ' + lInput.Path +
+        '. Re-audit reachable paths with tests/check_public_routes.py');
+    Inc(lChecked);
+  end;
+
+  // A new top-level compiled source must be reviewed even if all old inputs match.
+  if FindFirst(FsPath(aRoot + '*'), faAnyFile, lFile) <> 0 then
+    raise ERosterViolation.Create('stale', 'Cannot enumerate public route review inputs');
+  try
+    repeat
+      if (lFile.Attr and faDirectory) <> 0 then Continue;
+      lExt := string(LowerCase(ExtractFileExt(lFile.Name)));
+      if (lExt <> '.pas') and (lExt <> '.inc') and (lExt <> '.dfm') then Continue;
+      lKnown := False;
+      for lInput in cReviewedInputs do
+        if lInput.Path = string(lFile.Name) then
+        begin
+          lKnown := True;
+          Break;
+        end;
+      if not lKnown then
+        raise ERosterViolation.Create('stale', 'Unreviewed public route input: ' + string(lFile.Name) +
+          '. Re-audit reachable paths with tests/check_public_routes.py');
+    until FindNext(lFile) <> 0;
+  finally
+    FindClose(lFile);
+  end;
+  WriteLn('PUBLIC_ROUTE_REVIEW_VERIFIED inputs=', lChecked);
+end;
+
 procedure BeginRoster(const aEntry: string);
 var
   lStream: TFileStream;
@@ -183,6 +270,7 @@ begin
   gExpected := SortedNames(gExpected);
   for i := 1 to High(gExpected) do
     if gExpected[i] = gExpected[i - 1] then raise ERosterViolation.Create('duplicate', 'Duplicate identity in test roster manifest');
+  CheckPublicRouteReview(lRoot);
   WriteLn('ROSTER_PHASE phase=roster name=', gEntry, ' native_exit=0');
 end;
 

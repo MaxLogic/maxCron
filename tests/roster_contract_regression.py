@@ -305,7 +305,7 @@ def main():
 
     template = scratch / 'template'
     template.mkdir()
-    for pattern in ('*.pas', '*.inc', 'build-and-run-tests*.bat', 'build-and-run-tests*.sh'):
+    for pattern in ('*.pas', '*.inc', '*.dfm', 'build-and-run-tests*.bat', 'build-and-run-tests*.sh'):
         for path in repo.glob(pattern):
             shutil.copy2(path, template / path.name)
     shutil.copytree(repo / 'tests', template / 'tests', ignore=shutil.ignore_patterns('Win32', 'Win64', '__pycache__', '__recovery', '*.exe', '*.ppu', '*.dcu', '*.o'))
@@ -594,7 +594,7 @@ end;
         started = time.perf_counter()
         # Keep the discovery/positive template pristine for BOTH variants.
         # Different transports compile these same six native source forms.
-        source_suffixes = {'.pas', '.dpr', '.dproj', '.ps1', '.py', '.inc', '.txt', '.json', '.jsonl', '.bat', '.sh'}
+        source_suffixes = {'.pas', '.dpr', '.dproj', '.dfm', '.ps1', '.py', '.inc', '.txt', '.json', '.jsonl', '.bat', '.sh'}
         def template_inputs():
             return {p.relative_to(template).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                     for p in template.rglob('*') if p.is_file() and p.suffix in source_suffixes}
