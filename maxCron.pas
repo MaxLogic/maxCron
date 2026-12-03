@@ -1043,7 +1043,7 @@ type
     IntervalBatchAnchorMs: Int64;
     BatchOverlap: TmaxCronOverlapMode;
     BatchInlineId: UInt64;
-    SelectedBeforeExpiry, ExecutionReserved, DetachedReplay: Boolean;
+    SelectedBeforeExpiry, ExecutionReserved, DetachedReplay, DetachedPending: Boolean;
     Settled, ThroughAtSettle, ExecutionStarted: Boolean;
   end;
 
@@ -1242,8 +1242,7 @@ type
     fIntervalHasDeadline, fIntervalWakeParked: Boolean;
     fIntervalAwaitingCompletion: Boolean;
     fIntervalRunGeneration: UInt64;
-    fDetachedPendingUtcMs: TArray<Int64>;
-    fDetachedPendingHead: Integer;
+    fDetachedPendingCount: Integer;
     fDetachedWakeUs: Int64;
     FEventPlan: string;
     fExceptPlan: string;
@@ -1338,6 +1337,9 @@ type
     function HasDetachedPendingLocked: Boolean; inline;
     function HasPendingDetachedIntervalLocked: Boolean;
     function DetachedTicketEligibleLocked(const aSeq: UInt64): Boolean;
+    procedure EnqueueRestoredDetachedLocked(const aDueUtcMs: TArray<Int64>;
+      const aAdvanceCheckpoint: Boolean);
+    function RequeueDetachedTicketLocked(const aSeq: UInt64; const aWakeMonoUs: Int64): Boolean;
     procedure RevokeDetachedIntervalTicketsLocked;
     procedure CollectDetachedIntervalDueUtcMsLocked(const aKinds: TArray<Byte>;
       out aDueUtcMs: TArray<Int64>);
@@ -1351,7 +1353,8 @@ type
     procedure ResetExecutionCountsLocked(const aPerformed: UInt64);
     procedure SettleTicket(const aSeq: UInt64; const aCompletionUtcUs: Int64 = 0);
     procedure ResetSettleLedgerLocked(const aThroughUs: Int64);
-    procedure FinishDispatch(const aTicket: TCronDispatchTicket; const aAbandoned: Boolean);
+    procedure FinishDispatch(const aTicket: TCronDispatchTicket; const aAbandoned: Boolean;
+      const aRequeueDetached: Boolean = False);
     procedure DisableAutomaticallyLocked;
     procedure ClearCronContinuationLocked;
     procedure CancelPendingRearmLocked;
@@ -1488,8 +1491,7 @@ type
       const aHoldsSlot: Boolean): TCronAdmission;
     function DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
       const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-      const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket;
-      const aRolledBackBeforeStart: PBoolean = nil): TCronAdmission;
+      const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket): TCronAdmission;
     procedure MarkPendingDestroy;
     procedure ReleasePendingDestroy(const aDiscardUnpublished: Boolean = False);
     function CanFreeNow: Boolean;
@@ -1878,6 +1880,11 @@ begin
     RevokeTicketLocked(aSeq, False);
     lEntry := fSettleEntries[lIndex];
     if lEntry.Settled then Exit;
+    if lEntry.DetachedPending then
+    begin
+      lEntry.DetachedPending := False;
+      Dec(fDetachedPendingCount);
+    end;
     lEntry.Settled := True;
     if lEntry.ThroughAtSettle and (aCompletionUtcUs <> Low(Int64)) then
     begin
@@ -1896,8 +1903,7 @@ begin
   fSettleEntries.Clear;
   // The execution count these reservations belonged to was replaced.
   fManualReserved.Clear;
-  fDetachedPendingUtcMs := nil;
-  fDetachedPendingHead := 0;
+  fDetachedPendingCount := 0;
   fDetachedWakeUs := 0;
   fCronSelectedSeq := 0;
   fSettleHeadSeq := fSettleNextSeq;
@@ -1905,7 +1911,8 @@ begin
   fCompletedThroughUtcUs := aThroughUs;
 end;
 
-procedure TmaxCronEvent.FinishDispatch(const aTicket: TCronDispatchTicket; const aAbandoned: Boolean);
+procedure TmaxCronEvent.FinishDispatch(const aTicket: TCronDispatchTicket; const aAbandoned: Boolean;
+  const aRequeueDetached: Boolean);
 var
   lCompletionUtcUs: Int64;
 begin
@@ -1925,8 +1932,18 @@ begin
     Exit;
   end;
   if aTicket.DetachedInterval then
-    lCompletionUtcUs := Low(Int64)
-  else begin
+  begin
+    if aRequeueDetached and not aAbandoned then
+    begin
+      fLock.Acquire;
+      try
+        if RequeueDetachedTicketLocked(aTicket.SettleSeq, 0) then Exit;
+      finally
+        fLock.Release;
+      end;
+    end;
+    lCompletionUtcUs := Low(Int64);
+  end else begin
     lCompletionUtcUs := CompleteIntervalRun(aTicket.RunGeneration);
     // A replaced interval no longer owns the new deadline. Its original due
     // can settle, but a later completion must not cover the replacement's work.
@@ -2706,7 +2723,7 @@ end;
 
 function TmaxCronEvent.HasDetachedPendingLocked: Boolean;
 begin
-  Result := fDetachedPendingHead < Length(fDetachedPendingUtcMs);
+  Result := fDetachedPendingCount > 0;
 end;
 
 function TmaxCronEvent.HasPendingDetachedIntervalLocked: Boolean;
@@ -2728,14 +2745,85 @@ begin
   Result := lEntry.DetachedReplay and not lEntry.Settled;
 end;
 
+procedure TmaxCronEvent.EnqueueRestoredDetachedLocked(const aDueUtcMs: TArray<Int64>;
+  const aAdvanceCheckpoint: Boolean);
+var
+  i, lOldCount: Integer;
+  lOldNextSeq: UInt64;
+  lDueUs, lThroughUs: Int64;
+  lEntry: TCronSettleEntry;
+begin
+  if Length(aDueUtcMs) = 0 then Exit;
+  if fSettleEntries.Capacity < fSettleEntries.Count + Length(aDueUtcMs) then
+    fSettleEntries.Capacity := fSettleEntries.Count + Length(aDueUtcMs);
+  lOldCount := fSettleEntries.Count;
+  lOldNextSeq := fSettleNextSeq;
+  try
+    for i := 0 to High(aDueUtcMs) do
+    begin
+      lDueUs := aDueUtcMs[i] * cCronUsPerMs;
+      // Only a disabled/expired event's detached completion advances the ordinary checkpoint;
+      // on an enabled schedule, detached replay must not shift the active interval phase.
+      if aAdvanceCheckpoint then lThroughUs := lDueUs else lThroughUs := 0;
+      OpenSettleTicketLocked(lThroughUs, False, Low(Int64), lDueUs, 0, 0, False, True);
+      lEntry := fSettleEntries[fSettleEntries.Count - 1];
+      lEntry.DetachedPending := True;
+      fSettleEntries[fSettleEntries.Count - 1] := lEntry;
+      Inc(fDetachedPendingCount);
+    end;
+  except
+    while fSettleEntries.Count > lOldCount do
+    begin
+      if fSettleEntries[fSettleEntries.Count - 1].DetachedPending then
+        Dec(fDetachedPendingCount);
+      fSettleEntries.Delete(fSettleEntries.Count - 1);
+    end;
+    fSettleNextSeq := lOldNextSeq;
+    raise;
+  end;
+end;
+
+function TmaxCronEvent.RequeueDetachedTicketLocked(const aSeq: UInt64;
+  const aWakeMonoUs: Int64): Boolean;
+var
+  lIndex: Integer;
+  lEntry: TCronSettleEntry;
+begin
+  Result := False;
+  if fPendingDestroy or (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
+  lIndex := Integer(aSeq - fSettleHeadSeq);
+  lEntry := fSettleEntries[lIndex];
+  if not lEntry.DetachedReplay or lEntry.Settled or lEntry.ExecutionStarted then Exit;
+  try
+    RevokeTicketLocked(aSeq, False);
+  except
+    if fSharedState <> nil then
+      fSharedState.MarkIntervalWakesDirty;
+  end;
+  lEntry := fSettleEntries[lIndex];
+  if not lEntry.DetachedPending then
+  begin
+    lEntry.DetachedPending := True;
+    Inc(fDetachedPendingCount);
+  end;
+  fSettleEntries[lIndex] := lEntry;
+  if (fDetachedWakeUs = 0) or (aWakeMonoUs < fDetachedWakeUs) then
+    fDetachedWakeUs := aWakeMonoUs;
+  try
+    PublishIntervalWakeLocked;
+  except
+    if fSharedState <> nil then
+      fSharedState.MarkIntervalWakesDirty;
+  end;
+  Result := True;
+end;
+
 procedure TmaxCronEvent.RevokeDetachedIntervalTicketsLocked;
 var
   i: Integer;
   lEntry: TCronSettleEntry;
   lSeq: UInt64;
 begin
-  fDetachedPendingUtcMs := nil;
-  fDetachedPendingHead := 0;
   fDetachedWakeUs := 0;
   for i := 0 to fSettleEntries.Count - 1 do
   begin
@@ -2883,17 +2971,12 @@ begin
     end;
   end;
 
-  lCount := Length(fDetachedPendingUtcMs) - fDetachedPendingHead;
+  lCount := 0;
   for i := 0 to fSettleEntries.Count - 1 do
     if lKeep[i] then Inc(lCount);
   if lCount = 0 then Exit;
   SetLength(aDueUtcMs, lCount);
   lCount := 0;
-  for i := fDetachedPendingHead to High(fDetachedPendingUtcMs) do
-  begin
-    aDueUtcMs[lCount] := fDetachedPendingUtcMs[i];
-    Inc(lCount);
-  end;
   for i := 0 to fSettleEntries.Count - 1 do
   begin
     if not lKeep[i] then Continue;
@@ -3131,57 +3214,42 @@ var
   lInvokeMode: TmaxCronInvokeMode;
   lOverlap, lDispatchOverlap: TmaxCronOverlapMode;
   lTickets: TArray<TCronDispatchTicket>;
-  lPendingBuf: TArray<Int64>;
-  lDueUs: Int64;
-  lOldCount, lStart, lEnd, lRetryFrom, i, j, lCount: Integer;
-  lOldNextSeq: UInt64;
-  lRolledBackBeforeStart, lFailed: Boolean;
+  lEntry: TCronSettleEntry;
+  i, j, lCount: Integer;
 begin
   lTickets := nil;
-  lPendingBuf := nil;
   lOnEvent := nil;
   lOnProc := nil;
   fLock.Acquire;
   try
-    if fPendingDestroy or fPaused or not HasDetachedPendingLocked or
+    if fPendingDestroy or fPaused or (fDetachedPendingCount = 0) or
       (aClock.MonoUs < fDetachedWakeUs) then Exit;
     lOnEvent := FOnScheduleEvent;
     lOnProc := FOnScheduleProc;
     lInvokeMode := fInvokeMode;
     lOverlap := fOverlapMode;
-    lPendingBuf := fDetachedPendingUtcMs;
-    lStart := fDetachedPendingHead;
-    lEnd := Length(fDetachedPendingUtcMs);
-    lCount := lEnd - lStart;
-    SetLength(lTickets, lCount);
-    if fSettleEntries.Capacity < fSettleEntries.Count + lCount then
-      fSettleEntries.Capacity := fSettleEntries.Count + lCount;
-    lOldCount := fSettleEntries.Count;
-    lOldNextSeq := fSettleNextSeq;
-    try
-      for i := 0 to lCount - 1 do
-      begin
-        lDueUs := lPendingBuf[lStart + i] * cCronUsPerMs;
-        lTickets[i] := Default(TCronDispatchTicket);
-        lTickets[i].DetachedInterval := True;
-        lTickets[i].PauseGeneration := fPauseGeneration;
-        lTickets[i].ScheduledUtcUs := lDueUs;
-        lTickets[i].SettleSeq := OpenSettleTicketLocked(lDueUs, False, Low(Int64), lDueUs, 0, 0, False, True);
-      end;
-    except
-      while fSettleEntries.Count > lOldCount do
-        fSettleEntries.Delete(fSettleEntries.Count - 1);
-      fSettleNextSeq := lOldNextSeq;
-      raise;
+    // Allocate ticket list before mutating any pending flags so an OOM leaves state intact.
+    SetLength(lTickets, fDetachedPendingCount);
+    lCount := 0;
+    for i := 0 to fSettleEntries.Count - 1 do
+    begin
+      lEntry := fSettleEntries[i];
+      if not lEntry.DetachedReplay or not lEntry.DetachedPending or lEntry.Settled then Continue;
+      lEntry.DetachedPending := False;
+      fSettleEntries[i] := lEntry;
+      Dec(fDetachedPendingCount);
+      lTickets[lCount] := Default(TCronDispatchTicket);
+      lTickets[lCount].DetachedInterval := True;
+      lTickets[lCount].PauseGeneration := fPauseGeneration;
+      lTickets[lCount].ScheduledUtcUs := lEntry.DueUtcUs;
+      lTickets[lCount].SettleSeq := fSettleHeadSeq + UInt64(i);
+      Inc(lCount);
     end;
-    // Advance the cursor without freeing lPendingBuf so a dispatch allocation failure can
-    // restore failed-before-start and unattempted occurrences with zero allocations.
-    fDetachedPendingHead := lEnd;
     fDetachedWakeUs := 0;
     try
       PublishIntervalWakeLocked;
     except
-      // Never abandon opened detached tickets if wake queue growth fails; repair on next tick.
+      // Never abandon claimed detached tickets if wake queue growth fails; repair on next tick.
       if aDispatchError = nil then
         aDispatchError := TObject(AcquireExceptionObject);
       if fSharedState <> nil then
@@ -3190,6 +3258,7 @@ begin
   finally
     fLock.Release;
   end;
+  if lCount = 0 then Exit;
   if lInvokeMode = TmaxCronInvokeMode.imDefault then
     if (fSharedState = nil) or not fSharedState.TryGetDefaultInvokeMode(lInvokeMode) then
       lInvokeMode := TmaxCronInvokeMode.imMainThread;
@@ -3199,62 +3268,26 @@ begin
     lDispatchOverlap := TmaxCronOverlapMode.omSerialize
   else
     lDispatchOverlap := TmaxCronOverlapMode.omAllowOverlap;
-  lFailed := False;
-  for i := 0 to High(lTickets) do
+  for i := 0 to lCount - 1 do
   begin
-    lRolledBackBeforeStart := False;
     try
-      case DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, lDispatchOverlap,
-        lTickets[i], @lRolledBackBeforeStart) of
+      case DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, lDispatchOverlap, lTickets[i]) of
         TCronAdmission.cadNotAdmitted: FinishDispatch(lTickets[i], False);
         TCronAdmission.cadClosed: FinishDispatch(lTickets[i], True);
       end;
     except
-      lFailed := True;
       if aDispatchError = nil then
         aDispatchError := TObject(AcquireExceptionObject);
-      lRetryFrom := i + Ord(not lRolledBackBeforeStart);
+      // Ticket i itself was atomically re-queued inside FinishDispatch if it rolled back
+      // before start; re-queue the unattempted suffix without settling it.
       fLock.Acquire;
       try
-        for j := i + 1 to High(lTickets) do
-          RevokeTicketLocked(lTickets[j].SettleSeq, True);
-        DrainSettledPrefixLocked;
-        if not fPendingDestroy and (fDetachedPendingUtcMs = lPendingBuf) and
-          (fDetachedPendingHead = lEnd) then
-        begin
-          if lRetryFrom < lCount then
-          begin
-            fDetachedPendingHead := lStart + lRetryFrom;
-            fDetachedWakeUs := aClock.MonoUs;
-            try
-              PublishIntervalWakeLocked;
-            except
-              if fSharedState <> nil then
-                fSharedState.MarkIntervalWakesDirty;
-            end;
-          end else begin
-            fDetachedPendingUtcMs := nil;
-            fDetachedPendingHead := 0;
-            fDetachedWakeUs := 0;
-          end;
-        end;
+        for j := i + 1 to lCount - 1 do
+          RequeueDetachedTicketLocked(lTickets[j].SettleSeq, aClock.MonoUs);
       finally
         fLock.Release;
       end;
       Break;
-    end;
-  end;
-  if not lFailed then
-  begin
-    fLock.Acquire;
-    try
-      if (fDetachedPendingUtcMs = lPendingBuf) and (fDetachedPendingHead = lEnd) then
-      begin
-        fDetachedPendingUtcMs := nil;
-        fDetachedPendingHead := 0;
-      end;
-    finally
-      fLock.Release;
     end;
   end;
 end;
@@ -7795,7 +7828,7 @@ begin
     begin
       ResetSettleLedgerLocked(Max(lCheckUs, Int64(0)));
       if lHasDetached then
-        fDetachedPendingUtcMs := Copy(aState.DetachedIntervalDueUtcMs);
+        EnqueueRestoredDetachedLocked(aState.DetachedIntervalDueUtcMs, not aState.Enabled);
       fAutomaticallyDisabled := False;
       fExpiredInSharedScope := False;
       ClearCronContinuationLocked;
@@ -7824,7 +7857,7 @@ begin
       ResetSettleLedgerLocked(lCheckUs);
       if lHasDetached then
       begin
-        fDetachedPendingUtcMs := Copy(aState.DetachedIntervalDueUtcMs);
+        EnqueueRestoredDetachedLocked(aState.DetachedIntervalDueUtcMs, True);
         fDetachedWakeUs := lSample.Clock.MonoUs;
         PublishIntervalWakeLocked;
       end;
@@ -7866,7 +7899,7 @@ begin
       ResetSettleLedgerLocked(0);
     if lHasDetached then
     begin
-      fDetachedPendingUtcMs := Copy(aState.DetachedIntervalDueUtcMs);
+      EnqueueRestoredDetachedLocked(aState.DetachedIntervalDueUtcMs, False);
       fDetachedWakeUs := lSample.Clock.MonoUs;
     end;
     if fScheduleKind = TCronScheduleKind.Interval then
@@ -10619,7 +10652,15 @@ begin
     lEntry.ExecutionReserved := False;
     ResumeCapacityWakeLocked;
   end;
-  if aSettle then lEntry.Settled := True;
+  if aSettle then
+  begin
+    if lEntry.DetachedPending then
+    begin
+      lEntry.DetachedPending := False;
+      Dec(fDetachedPendingCount);
+    end;
+    lEntry.Settled := True;
+  end;
   fSettleEntries[lIndex] := lEntry;
 end;
 
@@ -10896,8 +10937,7 @@ end;
 
 function TmaxCronEvent.DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
   const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
-  const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket;
-  const aRolledBackBeforeStart: PBoolean): TCronAdmission;
+  const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket): TCronAdmission;
 var
   lExecution: TCronExecution;
   lReference, lOrphan, lFollower: ICronExecution;
@@ -10907,8 +10947,6 @@ var
   lSlotAdmitted: Boolean;
   lHostZone: ICronZoneRules;
 begin
-  if aRolledBackBeforeStart <> nil then
-    aRolledBackBeforeStart^ := False;
   try
     if not Assigned(aOnEvent) and not Assigned(aOnProc) then
       Exit(TCronAdmission.cadNotAdmitted);
@@ -11040,10 +11078,9 @@ begin
       end;
     end;
   except
-    // Until admission succeeds the caller's occurrence has no execution to settle it.
-    if aRolledBackBeforeStart <> nil then
-      aRolledBackBeforeStart^ := True;
-    FinishDispatch(aTicket, False);
+    // Until admission succeeds the caller's occurrence has no execution to settle it;
+    // detached replay entries return atomically to pending retry instead of settling.
+    FinishDispatch(aTicket, False, True);
     raise;
   end;
 
@@ -11056,9 +11093,6 @@ begin
         lExecution.PublishQueued;
       except
         lExecution.TryFinish(TCronExecutionState.cesQueued, TCronExecutionState.cesRolledBack);
-        if (aRolledBackBeforeStart <> nil) and
-          (TInterlocked.CompareExchange(lExecution.fState, 0, 0) = Ord(TCronExecutionState.cesRolledBack)) then
-          aRolledBackBeforeStart^ := True;
         raise;
       end;
       Exit;
@@ -11075,9 +11109,6 @@ begin
         ExecuteOnce(lExecution);
     except
       lExecution.TryFinish(lHead, TCronExecutionState.cesRolledBack);
-      if (aRolledBackBeforeStart <> nil) and
-        (TInterlocked.CompareExchange(lExecution.fState, 0, 0) = Ord(TCronExecutionState.cesRolledBack)) then
-        aRolledBackBeforeStart^ := True;
       raise;
     end;
     if (lHead = TCronExecutionState.cesClaimed) and (fSharedState <> nil) then
@@ -11199,7 +11230,8 @@ var
 begin
   try
     if aTo = TCronExecutionState.cesDiscarded then fEvent.ReleaseReservation(fTicket);
-    fEvent.FinishDispatch(fTicket, aTo = TCronExecutionState.cesDiscarded);
+    fEvent.FinishDispatch(fTicket, aTo = TCronExecutionState.cesDiscarded,
+      aTo = TCronExecutionState.cesRolledBack);
   finally
     for lMember in aChain do
       lMember.AsObject.Finish(TCronExecutionState.cesPending, aTo);

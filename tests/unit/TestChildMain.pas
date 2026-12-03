@@ -925,6 +925,28 @@ begin
     begin
       if gAllocMode = apmIntervalBatch then
         SetMaxCronAdmissionHook(nil);
+      if gAllocMode = apmDetachedTick then
+      begin
+        // Verify intermediate save preserves remaining detached slots in exact order before retry.
+        lCron.SaveScheduleState;
+        if (Length(lStoreObj.Saved) <> 1) and (gAllocIssue = '') then
+          gAllocIssue := 'unexpected mid-fault saved row count ' + IntToStr(Length(lStoreObj.Saved))
+        else if (Length(lStoreObj.Saved) = 1) and (gAllocIssue = '') then
+        begin
+          if Length(gAllocSeenUtcUs) + Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs) <> 3 then
+            gAllocIssue := 'mid-fault delivered+saved count mismatch ' +
+              IntToStr(Length(gAllocSeenUtcUs)) + '+' +
+              IntToStr(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs))
+          else
+            for i := 0 to High(lStoreObj.Saved[0].DetachedIntervalDueUtcMs) do
+              if lStoreObj.Saved[0].DetachedIntervalDueUtcMs[i] <>
+                (lBaseUtcUs + Int64(Length(gAllocSeenUtcUs) + i + 1) * cCronUsPerSecond) div cCronUsPerMs then
+              begin
+                gAllocIssue := 'mid-fault saved detached order mismatch at ' + IntToStr(i);
+                Break;
+              end;
+        end;
+      end;
       // Verify the interval wake was not stranded by the injected allocation failure.
       if gAllocMode = apmIntervalBatch then
       begin
