@@ -791,6 +791,7 @@ procedure ResetMaxCronExecutionCountsForTests;
 function GetMaxCronExecutionCountsForTests: TMaxCronExecutionCountsForTests;
 function GetMaxCronLiveExecutionsForTests(const aCron: TmaxCron): Integer;
 function GetMaxCronPendingFreeCountForTests(const aCron: TmaxCron): Integer;
+function MaxCronLocksAvailableForTests(const aCron: TmaxCron): Boolean;
 function GetMaxCronExecutionChargesForTests(const aEvent: IMaxCronEvent): UInt64;
 function GetMaxCronCompletedThroughForTests(const aEvent: IMaxCronEvent): Int64;
 procedure KeepMaxCronAsyncAliveForTests(const aCron: TmaxCron; const aReference: IInterface);
@@ -1936,6 +1937,20 @@ begin
   finally
     lEvent.fLock.Release;
   end;
+end;
+
+function MaxCronLocksAvailableForTests(const aCron: TmaxCron): Boolean;
+
+  function IsAvailable(const aLock: TCriticalSection): Boolean;
+  begin
+    Result := aLock.TryEnter;
+    if Result then aLock.Release;
+  end;
+
+begin
+  Result := IsAvailable(aCron.fDefaultsLock) and IsAvailable(aCron.fItemsLock) and
+    IsAvailable(aCron.fAsyncLock) and IsAvailable(aCron.fAutoLock) and
+    IsAvailable(aCron.fWatchdogLock) and IsAvailable(aCron.fGlobalDispatchLock);
 end;
 
 function GetMaxCronPendingFreeCountForTests(const aCron: TmaxCron): Integer;

@@ -4284,11 +4284,34 @@ begin
   Assert.AreEqual('', lReport);
 end;
 
+function LocksAvailableFromAnotherThread(const aCron: TmaxCron): Boolean;
+var
+  lWitness: TThread;
+  lAvailable: Boolean;
+begin
+  lAvailable := False;
+  lWitness := TThread.CreateAnonymousThread(
+    procedure
+    begin
+      lAvailable := MaxCronLocksAvailableForTests(aCron);
+    end);
+  try
+    lWitness.FreeOnTerminate := False;
+    lWitness.Start;
+    // The witness only tries locks. It cannot wait for this release to return.
+    lWitness.WaitFor;
+    Assert.IsTrue(lWitness.FatalException = nil, 'Lock witness must complete');
+    Result := lAvailable;
+  finally
+    lWitness.Free;
+  end;
+end;
+
 procedure TTestSharedJobs.ManagedReferenceFreeMatrix;
 var
   lCron: TmaxCron;
   lOther: IMaxCronEvent;
-  lOriginals, lReplacements, lImmediate: Integer;
+  lOriginals, lReplacements, lImmediate, lUnlockedReplacements: Integer;
   lOffset, lIndex: Integer;
 
   procedure InstallOriginal(const aSlot, aReplacement: TManagedCronReference);
@@ -4309,7 +4332,7 @@ var
             Assert.AreEqual(0, Integer(Length(lCron.Snapshot)));
             Assert.IsFalse(lCron.Delete(lOther));
             Inc(lReplacements);
-
+            if LocksAvailableFromAnotherThread(lCron) then Inc(lUnlockedReplacements);
           end);
         if lReplacements = lBefore + 1 then Inc(lImmediate);
       end);
@@ -4321,6 +4344,7 @@ begin
     lOriginals := 0;
     lReplacements := 0;
     lImmediate := 0;
+    lUnlockedReplacements := 0;
     lCron := TmaxCron.Create(ctPortable);
     try
       lOther := lCron.Add('already removed during free');
@@ -4334,6 +4358,7 @@ begin
     Assert.AreEqual(4, lOriginals, 'Original releases');
     Assert.AreEqual(4, lReplacements, 'Replacement releases');
     Assert.AreEqual(4, lImmediate, 'Each replacement must be refused and released while the scheduler is alive');
+    Assert.AreEqual(4, lUnlockedReplacements, 'Refused replacements must release outside scheduler locks');
   end;
 end;
 
