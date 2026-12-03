@@ -217,9 +217,18 @@ type
     [TestCase('heap', 'heap')]
     [TestCase('shadow', 'shadow')]
     procedure ClockJumpRestartProperty(const aEngine: string);
+    [Test] procedure DetachedJournalJsonRoundTrip;
+    [Test] procedure DetachedJournalSecondSaveAndPostRestoreRevocation;
+    [Test] procedure DetachedJournalValidationAndLegacyFallback;
   end;
 
 implementation
+
+uses
+  {$IFNDEF FPC}
+  System.IOUtils,
+  {$ENDIF}
+  maxCron.Store.Json;
 
 procedure RecordOccurrence(const aList: TList<Int64>; const aCron: Boolean);
 var
@@ -2897,58 +2906,6 @@ begin
   end;
 end;
 
-// Pawel's CRON-130 decision: a save during an interval edit uses ordinary
-// checkpoint recovery. Enumerate slots without consulting the live queue.
-function EditedRowDeliveries(const aRows: TArray<TMaxCronPersistedEvent>; const aDefaultPolicy: TmaxCronMisfirePolicy;
-  const aWakeMs: Int64; const aLastPass: Integer): TArray<Int64>;
-var
-  lCase: TIntervalReferenceCase;
-  lState: TIntervalReferenceState;
-  lRow: TMaxCronPersistedEvent;
-  lPlan: TCronIntervalPlan;
-  lBatch: TArray<Int64>;
-  lRemaining, i: Integer;
-  lError: string;
-begin
-  Result := nil;
-  if Length(aRows) = 0 then Exit;
-  lRow := aRows[0];
-  if not lRow.Enabled then Exit;
-  if lRow.EventPlan = '0 0 1 1 * 2027 0 0' then
-  begin
-    // The fixture stops in November 2026, before the replacement cron plan fires.
-    Assert.IsTrue(aWakeMs + Int64(aLastPass) * 1000 < ZoneMs(2027, 1, 1, 0));
-    Exit;
-  end;
-  Assert.IsTrue(TryParseCronIntervalPlan(lRow.EventPlan, lPlan, lError), lRow.EventPlan);
-  lCase := Default(TIntervalReferenceCase);
-  lCase.PeriodMs := lPlan.IntervalMs;
-  lCase.Mode := ivFixedRate;
-  if lPlan.FixedDelay then lCase.Mode := ivFixedDelay;
-  lCase.Policy := lRow.MisfirePolicy;
-  if lCase.Policy = mpDefault then lCase.Policy := aDefaultPolicy;
-  lCase.FromMs := CronDateTimeToMs(lRow.ValidFrom);
-  lCase.ToMs := CronDateTimeToMs(lRow.ValidTo);
-  lState := Default(TIntervalReferenceState);
-  lState.Enabled := True;
-  lState.ThroughMs := CronDateTimeToMs(lRow.CompletedThrough);
-  Assert.IsTrue(lState.ThroughMs > 0, 'edited interval fixture has a UTC checkpoint');
-  lState.DeadlineMs := lState.ThroughMs + lCase.PeriodMs;
-  if lState.DeadlineMs > aWakeMs + lCase.PeriodMs then lState.DeadlineMs := aWakeMs + lCase.PeriodMs;
-  if lState.DeadlineMs < lCase.FromMs then lState.DeadlineMs := lCase.FromMs;
-  lState.WakeMs := lState.DeadlineMs;
-  lRemaining := High(Integer);
-  if lPlan.ExecutionLimit <> 0 then lRemaining := Integer(lPlan.ExecutionLimit) - Integer(lRow.NumOfExecutionsPerformed);
-  for i := 0 to aLastPass do
-  begin
-    if lRemaining <= 0 then Break;
-    lBatch := IntervalReferencePass(lState, lCase, aWakeMs + Int64(i) * 1000, 10);
-    if Length(lBatch) > lRemaining then SetLength(lBatch, lRemaining);
-    Result := Result + lBatch;
-    Dec(lRemaining, Length(lBatch));
-  end;
-end;
-
 procedure TTestRestartCatchUp.CheckRevocationCase(const aEdit: TIntervalBatchEdit; const aMode: TmaxCronIntervalMode;
   const aPolicy: TmaxCronMisfirePolicy; const aLimit: Integer; const aExpires: Boolean; const aExample: Integer);
 type
@@ -2970,7 +2927,7 @@ var
   lReferenceEnabled, lReplayEnabled, lHorizonEnabled: Boolean;
   i, j, lCountBefore, lPublishedCount: Integer;
   lCapture: TThreadProcedure;
-  lEditApplied, lInsideCallback, lInWindow, lCompareDrain: Boolean;
+  lEditApplied, lInsideCallback, lInWindow: Boolean;
 
   procedure TickHorizon(const aCron: TmaxCron);
   var
@@ -2996,7 +2953,7 @@ begin
     Assert.IsTrue(fStore.TryLoad(lPos.Rows), lContext + ' saved');
     if Length(lPos.Rows) > 0 then
       Assert.AreEqual<UInt64>(Length(lActual) - Ord(lInsideCallback), lPos.Rows[0].NumOfExecutionsPerformed, lContext + ' saved charges');
-    lPos.Prefix := Copy(lActual);
+    lPos.Prefix := Copy(lActual, 0, Length(lActual) - Ord(lInsideCallback));
     lPositions := lPositions + [lPos];
   end;
   lEditApplied := False;
@@ -3133,7 +3090,6 @@ begin
     for i := High(lPositions) downto 0 do
     begin
       lCombined := Copy(lPositions[i].Prefix);
-      lCompareDrain := not lPositions[i].InWindow or not (aEdit in [ibeInsideReset, ibeWiden]);
       fNow := lWake;
       fMono := lMono;
       lStore := TRestartStore.Create;
@@ -3160,15 +3116,25 @@ begin
             ((aEdit = ibeCron) or (aExample in [1, 4, 5]) or (lEvent.NumOfExecutionsPerformed < UInt64(aLimit))),
             lEvent.Enabled, lContext + ' restored enabled intent');
         lReplay.TickAtUtcUs(fNow);
-        if lPositions[i].InWindow then
-          AssertIntervalSlots(EditedRowDeliveries(lPositions[i].Rows, aPolicy, lWake div cCronUsPerMs, 0),
-            Copy(lCombined, Length(lPositions[i].Prefix)), lContext + ' ordinary restore at the first wake');
-        if (aExample = 4) and (lPositions[i].Rows[0].NumOfExecutionsPerformed = 0) then
-          AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000],
-            Copy(lCombined, Length(lPositions[i].Prefix)), 'reset at +3.5 s replays the checkpoint phase');
+        if (aExample = 4) and lPositions[i].InWindow then
+        begin
+          Assert.AreEqual(cMaxCronDetachedJournalVersion, lPositions[i].Rows[0].DetachedIntervalJournalVersion,
+            'reset inside started callback records detached journal');
+          AssertIntervalSlots([lBaseMs + 1000], lPositions[i].Rows[0].DetachedIntervalDueUtcMs,
+            'only the started pre-reset slot is journaled');
+          AssertIntervalSlots([lBaseMs + 1000], Copy(lCombined, Length(lPositions[i].Prefix)),
+            'reset at +3.5 s replays only the started pre-reset slot at first wake');
+        end;
         if (aExample = 5) and (i = 0) then
-          AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000, lBaseMs + 4000, lBaseMs + 5000],
-            lCombined, 'widened persisted intent admits +4 and +5 s');
+        begin
+          Assert.IsFalse(lPositions[i].Rows[0].Enabled, 'widened expired event stays disabled in snapshot');
+          Assert.AreEqual(cMaxCronDetachedJournalVersion, lPositions[i].Rows[0].DetachedIntervalJournalVersion,
+            'widened expired batch records detached journal');
+          AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000],
+            lPositions[i].Rows[0].DetachedIntervalDueUtcMs, 'exact expired batch is journaled');
+          AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000],
+            lCombined, 'widened expired replay delivers only the pre-expiry slots');
+        end;
         // Compare restored intent at the same completed prefix. In particular,
         // restore enforces a reached limit even before the next live limit check.
         lReplay.SaveScheduleState;
@@ -3181,11 +3147,11 @@ begin
           lMatched.Free;
         end;
         if i = High(lPositions) then lReferenceEnabled := lReplayEnabled
-        else if lCompareDrain then Assert.AreEqual(lReferenceEnabled, lReplayEnabled, lContext + ' enabled after replay');
+        else Assert.AreEqual(lReferenceEnabled, lReplayEnabled, lContext + ' enabled after replay');
         TickHorizon(lReplay);
         lReplayEnabled := (lEvent <> nil) and lEvent.Enabled;
         if i = High(lPositions) then lHorizonEnabled := lReplayEnabled
-        else if lCompareDrain then Assert.AreEqual(lHorizonEnabled, lReplayEnabled, lContext + ' enabled after common wakes');
+        else Assert.AreEqual(lHorizonEnabled, lReplayEnabled, lContext + ' enabled after common wakes');
         if aExample = 1 then
           AssertIntervalSlots([lBaseMs + 4500, lBaseMs + 5500, lBaseMs + 6500, lBaseMs + 7500, lBaseMs + 8500], lCombined, 'restored reset deadlines');
         if aExample = 2 then
@@ -3198,10 +3164,6 @@ begin
           Assert.AreEqual<UInt64>(lPositions[i].Rows[0].NumOfExecutionsPerformed + UInt64(Length(lCombined) - Length(lPositions[i].Prefix)), lEvent.NumOfExecutionsPerformed, lContext + ' total starts');
           Assert.AreEqual<UInt64>(lPositions[i].Rows[0].NumOfExecutionsPerformed + UInt64(Length(lCombined) - Length(lPositions[i].Prefix)), GetMaxCronExecutionChargesForTests(lEvent), lContext + ' replay charges');
         end;
-        if lPositions[i].InWindow then
-          AssertIntervalSlots(EditedRowDeliveries(lPositions[i].Rows, aPolicy, lWake div cCronUsPerMs, 5),
-            Copy(lCombined, Length(lPositions[i].Prefix)), lContext + ' ordinary restore through final wake');
-        if not lCompareDrain then Continue;
         if i = High(lPositions) then lReference := Copy(lCombined)
         else AssertIntervalSlots(lReference, lCombined, lContext + ' save position ' + IntToStr(i));
         Assert.AreEqual<NativeInt>(Length(lActual), Length(lCombined), lContext + ' live limit capacity');
@@ -3353,7 +3315,9 @@ begin
     Advance(4000000);
     AssertIntervalSlots([fBase div cCronUsPerMs + 1000], lCalls, 'started callback survives the edit');
     Assert.AreEqual<UInt64>(1, GetMaxCronExecutionChargesForTests(fEvent), 'started ticket keeps its charge');
-    Assert.IsTrue(lInside.Enabled, 'in-flight occurrence remains replayable');
+    Assert.IsFalse(lInside.Enabled, 'expired event stays disabled while detached callback is journaled');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lInside.DetachedIntervalJournalVersion, 'detached journal version');
+    AssertIntervalSlots([fBase div cCronUsPerMs + 1000], lInside.DetachedIntervalDueUtcMs, 'journaled started occurrence');
     Assert.AreEqual<UInt64>(0, lInside.NumOfExecutionsPerformed, 'in-flight start is outside the saved prefix');
     lStore := TRestartStore.Create;
     lStore.Save([lInside]);
@@ -3373,6 +3337,7 @@ begin
         end));
       lReplay.TickAtUtcUs(fNow);
       AssertIntervalSlots(lCalls, lReplayCalls, 'only the already-started callback replays');
+      Assert.IsFalse(lReplay.Snapshot[0].Enabled, 'expired event remains disabled after detached replay');
     finally
       lReplay.Free;
     end;
@@ -3416,7 +3381,6 @@ begin
   end;
 end;
 
-// CRON-130: the maintainer chose ordinary saved-row recovery during the edit window.
 procedure TTestRestartCatchUp.ActiveResetInsideStart(const aEngine: string);
 begin
   RunRevocationExamples(aEngine, 4);
@@ -3538,7 +3502,7 @@ var
     end;
   end;
 
-  procedure Replay(const aRow: TMaxCronPersistedEvent);
+  procedure Replay(const aRow: TMaxCronPersistedEvent; const aReset: Boolean);
   var
     lSlots, lExpected: TArray<Int64>;
     lOrigin: Int64;
@@ -3564,13 +3528,19 @@ var
         SetClock(8 * lScale);
         fCron.TickAtUtcUs(fNow);
         SetClock(9 * lScale);
-        lExpected := [lOrigin + 2 * lScale, lOrigin + 4 * lScale, lOrigin + 6 * lScale, lOrigin + 8 * lScale];
+        if aReset then
+          lExpected := [lOrigin + 2 * lScale, lOrigin + 9 * lScale]
+        else
+          lExpected := [lOrigin + 2 * lScale, lOrigin + 4 * lScale, lOrigin + 6 * lScale, lOrigin + 8 * lScale];
       end else begin
         SetClock(7 * lScale);
-        for i := 1 to 7 do lExpected := lExpected + [lOrigin + i*lScale];
+        if aReset then
+          lExpected := [lOrigin + 3 * lScale, lOrigin + 7 * lScale]
+        else
+          for i := 1 to 7 do lExpected := lExpected + [lOrigin + i * lScale];
       end;
       fCron.TickAtUtcUs(fNow);
-      AssertIntervalSlots(lExpected, lSlots, 'ordinary UTC checkpoint recovery');
+      AssertIntervalSlots(lExpected, lSlots, 'exact detached-journal replay vs ordinary replay');
     finally
       Finish;
     end;
@@ -3591,37 +3561,13 @@ begin
     end;
     History(False, lNormal);
     History(True, lReset);
-    // CRON-130: indistinguishable snapshots must use the same ordinary restore,
-    // even when a UTC-offset change hides the replacement's live UTC phase.
-    Assert.IsTrue(lNormal.Name = lReset.Name, 'Name');
-    Assert.IsTrue(lNormal.EventPlan = lReset.EventPlan, 'EventPlan');
-    Assert.IsTrue(lNormal.Enabled = lReset.Enabled, 'Enabled');
-    Assert.IsTrue(lNormal.InvokeMode = lReset.InvokeMode, 'InvokeMode');
-    Assert.IsTrue(lNormal.OverlapMode = lReset.OverlapMode, 'OverlapMode');
-    Assert.IsTrue(lNormal.DayMatchMode = lReset.DayMatchMode, 'DayMatchMode');
-    Assert.IsTrue(lNormal.Dialect = lReset.Dialect, 'Dialect');
-    Assert.IsTrue(lNormal.MisfirePolicy = lReset.MisfirePolicy, 'MisfirePolicy');
-    Assert.IsTrue(lNormal.TimeZoneId = lReset.TimeZoneId, 'TimeZoneId');
-    Assert.IsTrue(lNormal.DstSpringPolicy = lReset.DstSpringPolicy, 'DstSpringPolicy');
-    Assert.IsTrue(lNormal.DstFallPolicy = lReset.DstFallPolicy, 'DstFallPolicy');
-    Assert.IsTrue(lNormal.WeekdaysOnly = lReset.WeekdaysOnly, 'WeekdaysOnly');
-    Assert.IsTrue(lNormal.ExcludedDatesCsv = lReset.ExcludedDatesCsv, 'ExcludedDatesCsv');
-    Assert.IsTrue(lNormal.BlackoutStartTime = lReset.BlackoutStartTime, 'BlackoutStartTime');
-    Assert.IsTrue(lNormal.BlackoutEndTime = lReset.BlackoutEndTime, 'BlackoutEndTime');
-    Assert.IsTrue(lNormal.ValidFrom = lReset.ValidFrom, 'ValidFrom');
-    Assert.IsTrue(lNormal.ValidTo = lReset.ValidTo, 'ValidTo');
-    Assert.IsTrue(lNormal.Tag = lReset.Tag, 'Tag');
-    Assert.IsTrue(lNormal.NumOfExecutionsPerformed = lReset.NumOfExecutionsPerformed, 'NumOfExecutionsPerformed');
-    Assert.IsTrue(lNormal.LastExecution = lReset.LastExecution, 'LastExecution');
-    Assert.IsTrue(lNormal.NextSchedule = lReset.NextSchedule, 'NextSchedule');
-    Assert.IsTrue(lNormal.NextScheduleNeedsResolve = lReset.NextScheduleNeedsResolve, 'NextScheduleNeedsResolve');
-    Assert.IsTrue(lNormal.RetryMaxAttempts = lReset.RetryMaxAttempts, 'RetryMaxAttempts');
-    Assert.IsTrue(lNormal.RetryInitialDelayMs = lReset.RetryInitialDelayMs, 'RetryInitialDelayMs');
-    Assert.IsTrue(lNormal.RetryBackoffMultiplier = lReset.RetryBackoffMultiplier, 'RetryBackoffMultiplier');
-    Assert.IsTrue(lNormal.RetryMaxDelayMs = lReset.RetryMaxDelayMs, 'RetryMaxDelayMs');
-    Assert.IsTrue(lNormal.CompletedThrough = lReset.CompletedThrough, 'CompletedThrough');
-    Replay(lNormal);
-    Replay(lReset);
+    Assert.AreEqual(0, lNormal.DetachedIntervalJournalVersion, 'unedited history has no detached journal');
+    Assert.AreEqual<NativeInt>(0, Length(lNormal.DetachedIntervalDueUtcMs), 'unedited history has no detached slots');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lReset.DetachedIntervalJournalVersion,
+      'edited history records detached journal');
+    Assert.AreEqual<NativeInt>(1, Length(lReset.DetachedIntervalDueUtcMs), 'edited history journals the started slot');
+    Replay(lNormal, False);
+    Replay(lReset, True);
   finally
     RestoreTestEnvironmentVariable(lEnvironment);
   end;
@@ -4965,6 +4911,586 @@ begin
     System.WriteLn('CLOCK_JUMP engine=', aEngine, ' seeds=', lSeeds, ' steps=', lSteps, ' open_windows=5');
   finally
     RestoreTestEnvironmentVariable(lSavedEngine);
+  end;
+end;
+
+procedure TTestRestartCatchUp.DetachedJournalJsonRoundTrip;
+var
+  lId: TGUID;
+  lPath: string;
+  lBaseMs: Int64;
+  lJsonStore: IMaxCronScheduleStore;
+  lReplay: TmaxCron;
+  lRows: TArray<TMaxCronPersistedEvent>;
+  lSlots: TArray<Int64>;
+  lPublished: TEvent;
+  lPublisher: TThread;
+  lSavedOnce: Boolean;
+  lRawBytes: UTF8String;
+
+  procedure ReadRawFile(const aFilePath: string; out aBytes: UTF8String);
+  var
+    lStream: TFileStream;
+    lBytes: TBytes;
+  begin
+    aBytes := '';
+    lStream := TFileStream.Create(aFilePath, fmOpenRead or fmShareDenyNone);
+    try
+      SetLength(lBytes, Integer(lStream.Size));
+      if Length(lBytes) <> 0 then
+      begin
+        lStream.ReadBuffer(lBytes[0], Length(lBytes));
+        SetString(aBytes, PAnsiChar(@lBytes[0]), Length(lBytes));
+      end;
+    finally
+      lStream.Free;
+    end;
+  end;
+
+begin
+  if CreateGUID(lId) <> 0 then raise Exception.Create('Could not create temp path ID');
+  lPath := IncludeTrailingPathDelimiter(
+    {$IFDEF FPC}string(GetTempDir(False)){$ELSE}TPath.GetTempPath{$ENDIF}) +
+    GUIDToString(lId) + '-cron130-detached.json';
+  try
+    // Case 1: Active reset inside started callback saved via real JSON store (writes v2, drains back to v1).
+    Start;
+    lReplay := nil;
+    try
+      lBaseMs := fBase div cCronUsPerMs;
+      lJsonStore := CreateMaxCronJsonScheduleStore(lPath);
+      fCron.ScheduleStore := lJsonStore;
+      fCron.DefaultMisfirePolicy := mpCatchUpAll;
+      fCron.DefaultMisfireCatchUpLimit := 10;
+      fEvent.EventPlan := '@every 3s';
+      fEvent.OverlapMode := omAllowOverlap;
+      lSavedOnce := False;
+      fEvent.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          if not lSavedOnce then
+          begin
+            lSavedOnce := True;
+            aSender.EventPlan := '@every 1s';
+            Assert.AreEqual(1, fCron.SaveScheduleState);
+          end;
+        end;
+      fEvent.Run;
+      Advance(6000000);
+      Assert.IsTrue(lSavedOnce, 'callback performed reset and JSON save');
+      ReadRawFile(lPath, lRawBytes);
+      Assert.IsTrue((Pos(UTF8String('"version":2'), lRawBytes) > 0) or
+        (Pos(UTF8String('"version" : 2'), lRawBytes) > 0), 'JSON store upgrades to version 2');
+
+      lReplay := TmaxCron.Create(ctPortable);
+      lReplay.ScheduleStore := CreateMaxCronJsonScheduleStore(lPath);
+      lReplay.DefaultMisfirePolicy := mpCatchUpAll;
+      lReplay.DefaultMisfireCatchUpLimit := 10;
+      lSlots := nil;
+      Assert.AreEqual(1, lReplay.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          Assert.AreEqual(cMaxCronDetachedJournalVersion, aRow.DetachedIntervalJournalVersion);
+          AssertIntervalSlots([lBaseMs + 3000], aRow.DetachedIntervalDueUtcMs, 'JSON restored detached slot');
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              CollectIntervalIdentity(lSlots);
+            end;
+        end));
+      lReplay.TickAtUtcUs(fNow);
+      Inc(fNow, 1000000);
+      Inc(fMono, 1000000);
+      lReplay.TickAtUtcUs(fNow);
+      AssertIntervalSlots([lBaseMs + 3000, lBaseMs + 7000], lSlots, 'JSON round-trip matches exact live replay');
+      Assert.AreEqual(1, lReplay.SaveScheduleState);
+      ReadRawFile(lPath, lRawBytes);
+      Assert.IsTrue((Pos(UTF8String('"version":1'), lRawBytes) > 0) or
+        (Pos(UTF8String('"version" : 1'), lRawBytes) > 0),
+        'Post-drain JSON save returns to version 1');
+      Assert.IsTrue(lReplay.ScheduleStore.TryLoad(lRows));
+      Assert.AreEqual(0, lRows[0].DetachedIntervalJournalVersion, 'Post-drain journal is cleared');
+    finally
+      lReplay.Free;
+      Finish;
+    end;
+
+    // Case 2: Expired interval whose ValidTo was widened before draining, round-tripped via real JSON store.
+    Start;
+    lReplay := nil;
+    lPublisher := nil;
+    lPublished := TEvent.Create(nil, True, False, '');
+    try
+      lBaseMs := fBase div cCronUsPerMs;
+      lJsonStore := CreateMaxCronJsonScheduleStore(lPath);
+      fCron.ScheduleStore := lJsonStore;
+      fCron.DefaultMisfirePolicy := mpCatchUpAll;
+      fCron.DefaultMisfireCatchUpLimit := 10;
+      fEvent.EventPlan := '@every 1s';
+      fEvent.ValidTo := CronInstantUsToDateTime(fBase + 3000000);
+      fEvent.OverlapMode := omAllowOverlap;
+      fEvent.OnScheduleProc := procedure(aSender: IMaxCronEvent) begin end;
+      fEvent.Run;
+      Inc(fNow, 5500000);
+      Inc(fMono, 5500000);
+      lPublisher := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            fCron.TickAtUtcUs(fNow);
+          finally
+            lPublished.SetEvent;
+          end;
+        end);
+      lPublisher.FreeOnTerminate := False;
+      lPublisher.Start;
+      Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'expired batch published');
+      fEvent.ValidTo := CronInstantUsToDateTime(fBase + 10000000);
+      Assert.AreEqual(1, fCron.SaveScheduleState);
+      while CheckSynchronize(0) do
+      begin
+        // Drain original queue before freeing fCron.
+      end;
+
+      lReplay := TmaxCron.Create(ctPortable);
+      lReplay.ScheduleStore := CreateMaxCronJsonScheduleStore(lPath);
+      lReplay.DefaultMisfirePolicy := mpCatchUpAll;
+      lReplay.DefaultMisfireCatchUpLimit := 10;
+      lSlots := nil;
+      Assert.AreEqual(1, lReplay.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          Assert.IsFalse(aRow.Enabled, 'widened expired event saved disabled');
+          Assert.AreEqual(cMaxCronDetachedJournalVersion, aRow.DetachedIntervalJournalVersion);
+          AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000],
+            aRow.DetachedIntervalDueUtcMs, 'JSON restored expired batch');
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              CollectIntervalIdentity(lSlots);
+            end;
+        end));
+      lReplay.TickAtUtcUs(fNow);
+      Inc(fNow, 2000000);
+      Inc(fMono, 2000000);
+      lReplay.TickAtUtcUs(fNow);
+      AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lSlots,
+        'JSON replay delivers only pre-expiry slots');
+      Assert.IsFalse(lReplay.Snapshot[0].Enabled, 'widened expired event stays disabled after JSON replay');
+    finally
+      lReplay.Free;
+      if lPublisher <> nil then lPublisher.Free;
+      while CheckSynchronize(0) do
+      begin
+        // Clean queued references on error.
+      end;
+      Finish;
+      lPublished.Free;
+    end;
+  finally
+    {$IFDEF FPC}SysUtils{$ELSE}System.SysUtils{$ENDIF}.DeleteFile(lPath);
+  end;
+end;
+
+procedure TTestRestartCatchUp.DetachedJournalSecondSaveAndPostRestoreRevocation;
+var
+  lBaseMs: Int64;
+  lSeedRow, lSavedRow: TMaxCronPersistedEvent;
+  lSlots, lMidSaveSlots, lAfterFirstSlots: TArray<Int64>;
+  lRows: TArray<TMaxCronPersistedEvent>;
+  lReplay: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lPublisher: TThread;
+  lPublished, lEntered1, lSlot2Held, lEntered3, lReleaseWorkers: TEvent;
+  lAction, lCallbackCount, lAdmissions, lHoldSlot2: Integer;
+begin
+  // Part 1: Second save before first tick and mid-batch during detached replay.
+  Start;
+  lPublisher := nil;
+  lPublished := TEvent.Create(nil, True, False, '');
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    lSeedRow := Default(TMaxCronPersistedEvent);
+    lSeedRow.Name := 'detached-batch';
+    lSeedRow.EventPlan := '@every 1s';
+    lSeedRow.Enabled := False;
+    lSeedRow.InvokeMode := imMainThread;
+    lSeedRow.OverlapMode := omAllowOverlap;
+    lSeedRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lSeedRow.DetachedIntervalDueUtcMs := [lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000];
+    fStore.Save([lSeedRow]);
+
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        lEvent := aEvent;
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            CollectIntervalIdentity(lSlots);
+            Inc(lCallbackCount);
+            if lCallbackCount = 1 then
+            begin
+              Assert.AreEqual(1, fCron.SaveScheduleState);
+              Assert.IsTrue(fStore.TryLoad(lRows));
+              lMidSaveSlots := Copy(lRows[0].DetachedIntervalDueUtcMs);
+            end;
+          end;
+      end));
+
+    // Save immediately after restore before any tick fires.
+    lSavedRow := Saved;
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion,
+      'second save before tick preserves journal version');
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000],
+      lSavedRow.DetachedIntervalDueUtcMs, 'second save before tick preserves full journal');
+
+    // Publish all three detached callbacks onto the main-thread queue, then capture mid-batch saves.
+    lCallbackCount := 0;
+    lSlots := nil;
+    lMidSaveSlots := nil;
+    lAfterFirstSlots := nil;
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          fCron.TickAtUtcUs(fNow);
+        finally
+          lPublished.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'detached batch queued');
+    SetMaxCronBeforeQueuedAcquireHook(
+      procedure(const aEvent: IMaxCronEvent)
+      begin
+        if (lCallbackCount = 1) and (Length(lAfterFirstSlots) = 0) then
+        begin
+          Assert.AreEqual(1, fCron.SaveScheduleState);
+          Assert.IsTrue(fStore.TryLoad(lRows));
+          lAfterFirstSlots := Copy(lRows[0].DetachedIntervalDueUtcMs);
+        end;
+      end);
+    while CheckSynchronize(0) do
+    begin
+      // Pump queued detached callbacks.
+    end;
+    SetMaxCronBeforeQueuedAcquireHook(nil);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lSlots, 'all three detached slots delivered');
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lMidSaveSlots,
+      'save inside first detached callback keeps all three unsettled slots');
+    AssertIntervalSlots([lBaseMs + 2000, lBaseMs + 3000], lAfterFirstSlots,
+      'save after first detached callback settles keeps only remaining two slots');
+    lSavedRow := Saved;
+    Assert.AreEqual(0, lSavedRow.DetachedIntervalJournalVersion, 'drained detached journal clears');
+    Assert.AreEqual<NativeInt>(0, Length(lSavedRow.DetachedIntervalDueUtcMs));
+  finally
+    SetMaxCronBeforeQueuedAcquireHook(nil);
+    if lPublisher <> nil then lPublisher.Free;
+    lEvent := nil;
+    Finish;
+    lPublished.Free;
+  end;
+
+  // Part 2: Non-consecutive overlapping callbacks (+1s and +3s started, +2s not started) surviving reset.
+  Start;
+  lReplay := nil;
+  lEntered1 := TEvent.Create(nil, True, False, '');
+  lSlot2Held := TEvent.Create(nil, True, False, '');
+  lEntered3 := TEvent.Create(nil, True, False, '');
+  lReleaseWorkers := TEvent.Create(nil, True, False, '');
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    lAdmissions := 0;
+    lHoldSlot2 := 0;
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.InvokeMode := imThread;
+    fEvent.OverlapMode := omAllowOverlap;
+    SetMaxCronAdmissionHook(
+      procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+      var
+        lOrdinal: Integer;
+      begin
+        if aPoint = cCronBeforeExecutionForTests then
+        begin
+          lOrdinal := TInterlocked.Increment(lAdmissions);
+          if lOrdinal = 2 then
+          begin
+            if lEntered1.WaitFor(10000) <> wrSignaled then
+              raise Exception.Create('slot +1s entry timeout');
+            TInterlocked.Exchange(lHoldSlot2, 1);
+          end else if lOrdinal = 3 then
+          begin
+            if lSlot2Held.WaitFor(10000) <> wrSignaled then
+              raise Exception.Create('slot +2s hold timeout');
+          end;
+        end else if aPoint = cCronWorkerClaimForTests then
+        begin
+          if TInterlocked.CompareExchange(lHoldSlot2, 2, 1) = 1 then
+          begin
+            lSlot2Held.SetEvent;
+            lReleaseWorkers.WaitFor(10000);
+          end;
+        end;
+      end);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lUtcUs, lMonoUs: Int64;
+        lSlotMs: Int64;
+      begin
+        Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+        lSlotMs := lUtcUs div cCronUsPerMs;
+        if lSlotMs = lBaseMs + 1000 then
+        begin
+          lEntered1.SetEvent;
+          lReleaseWorkers.WaitFor(10000);
+        end else if lSlotMs = lBaseMs + 3000 then
+        begin
+          lEntered3.SetEvent;
+          lReleaseWorkers.WaitFor(10000);
+        end;
+      end;
+    fEvent.Run;
+    Inc(fNow, 3500000);
+    Inc(fMono, 3500000);
+    fCron.TickAtUtcUs(fNow);
+    Assert.IsTrue(lEntered1.WaitFor(10000) = wrSignaled, 'slot +1s entered');
+    Assert.IsTrue(lSlot2Held.WaitFor(10000) = wrSignaled, 'slot +2s held before execution claim');
+    Assert.IsTrue(lEntered3.WaitFor(10000) = wrSignaled, 'slot +3s entered while +2s waited');
+    fEvent.EventPlan := '@every 10s';
+    lSavedRow := Saved;
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 3000], lSavedRow.DetachedIntervalDueUtcMs,
+      'only non-consecutive started slots +1s and +3s survive reset');
+
+    lReplay := TmaxCron.Create(ctPortable);
+    lReplay.ScheduleStore := fStore;
+    lSlots := nil;
+    Assert.AreEqual(1, lReplay.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        aEvent.InvokeMode := imMainThread;
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            CollectIntervalIdentity(lSlots);
+          end;
+      end));
+    lReplay.TickAtUtcUs(fNow);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 3000], lSlots,
+      'restored non-consecutive slots replay exactly');
+  finally
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    lReplay.Free;
+    Finish;
+    lEntered1.Free;
+    lSlot2Held.Free;
+    lEntered3.Free;
+    lReleaseWorkers.Free;
+  end;
+
+  // Part 3: Fixed-delay reset inside started callback does not rearm replacement fixed-delay early.
+  Start;
+  lReplay := nil;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    fEvent.EventPlan := '@every 1s fixed-delay';
+    lCallbackCount := 0;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lCallbackCount);
+        if lCallbackCount = 1 then
+        begin
+          aSender.EventPlan := '@every 5s fixed-delay';
+          lSavedRow := Saved;
+        end;
+      end;
+    fEvent.Run;
+    Advance(1500000);
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots([lBaseMs + 1000], lSavedRow.DetachedIntervalDueUtcMs, 'fixed-delay started slot journaled');
+
+    lReplay := TmaxCron.Create(ctPortable);
+    lReplay.ScheduleStore := fStore;
+    lSlots := nil;
+    Assert.AreEqual(1, lReplay.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            CollectIntervalIdentity(lSlots);
+          end;
+      end));
+    lReplay.TickAtUtcUs(fNow);
+    AssertIntervalSlots([lBaseMs + 1000], lSlots, 'detached fixed-delay callback replays at restore wake');
+    // At +5.5s (4s after restore), replacement 5s fixed-delay must NOT be due yet.
+    Inc(fNow, 4000000);
+    Inc(fMono, 4000000);
+    lReplay.TickAtUtcUs(fNow);
+    AssertIntervalSlots([lBaseMs + 1000], lSlots, 'detached completion must not rearm replacement fixed-delay');
+    // At +6.5s (5s after reset at +1.5s), replacement fixed-delay fires once.
+    Inc(fNow, 1000000);
+    Inc(fMono, 1000000);
+    lReplay.TickAtUtcUs(fNow);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 6500], lSlots, 'replacement fixed-delay fires at its own deadline');
+  finally
+    lReplay.Free;
+    Finish;
+  end;
+
+  // Part 4: Explicit post-restore actions on pending detached work:
+  // 0=Stop, 1=Enabled:=False, 2=Run, 3=EventPlan change, 4=Delete, 5=Pause+Resume.
+  for lAction := 0 to 5 do
+  begin
+    Start;
+    try
+      lBaseMs := fBase div cCronUsPerMs;
+      lSeedRow := Default(TMaxCronPersistedEvent);
+      lSeedRow.Name := 'post-restore-' + IntToStr(lAction);
+      lSeedRow.EventPlan := '@every 10s';
+      lSeedRow.Enabled := lAction = 5;
+      lSeedRow.InvokeMode := imMainThread;
+      lSeedRow.CompletedThrough := CronInstantUsToDateTime(fBase);
+      lSeedRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+      lSeedRow.DetachedIntervalDueUtcMs := [lBaseMs + 1000];
+      fStore.Save([lSeedRow]);
+      lSlots := nil;
+      Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          lEvent := aEvent;
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              CollectIntervalIdentity(lSlots);
+            end;
+        end));
+      case lAction of
+        0: lEvent.Stop;
+        1: lEvent.Enabled := False;
+        2: lEvent.Run;
+        3: lEvent.EventPlan := '@every 20s';
+        4: Assert.IsTrue(fCron.Delete(lEvent));
+        5: Assert.IsTrue(lEvent.Pause);
+      end;
+      fCron.TickAtUtcUs(fNow);
+      Assert.AreEqual<NativeInt>(0, Length(lSlots), 'action ' + IntToStr(lAction) + ' prevents immediate detached fire');
+      if lAction = 5 then
+      begin
+        Assert.IsTrue(lEvent.Resume);
+        fCron.TickAtUtcUs(fNow);
+        AssertIntervalSlots([lBaseMs + 1000], lSlots, 'Resume delivers suspended detached occurrence');
+      end;
+    finally
+      lEvent := nil;
+      Finish;
+    end;
+  end;
+end;
+
+procedure TTestRestartCatchUp.DetachedJournalValidationAndLegacyFallback;
+var
+  lBaseMs: Int64;
+  lIncumbent: IMaxCronEvent;
+  lRow: TMaxCronPersistedEvent;
+  lSlots: TArray<Int64>;
+  lBinderCalled, lRaised: Boolean;
+  lCase: Integer;
+begin
+  // Part 1: Invalid detached journal rows fail before binder execution and preserve incumbents.
+  for lCase := 0 to 4 do
+  begin
+    Start;
+    try
+      lIncumbent := fEvent;
+      lRow := Default(TMaxCronPersistedEvent);
+      lRow.Name := 'bad-row';
+      lRow.EventPlan := '@every 1s';
+      case lCase of
+        0: lRow.DetachedIntervalJournalVersion := -1;
+        1: lRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion + 1;
+        2:
+          begin
+            lRow.DetachedIntervalJournalVersion := 0;
+            lRow.DetachedIntervalDueUtcMs := [1000];
+          end;
+        3:
+          begin
+            lRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+            lRow.DetachedIntervalDueUtcMs := [0];
+          end;
+        4:
+          begin
+            lRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+            lRow.DetachedIntervalDueUtcMs := [High(Int64) div cCronUsPerMs + 1];
+          end;
+      end;
+      fStore.Save([lRow]);
+      lBinderCalled := False;
+      lRaised := False;
+      try
+        fCron.RestoreScheduleState(True,
+          procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+          begin
+            lBinderCalled := True;
+          end);
+      except
+        on E: Exception do
+          lRaised := True;
+      end;
+      Assert.IsTrue(lRaised, 'invalid detached journal case ' + IntToStr(lCase) + ' must raise');
+      Assert.IsFalse(lBinderCalled, 'invalid detached journal case ' + IntToStr(lCase) + ' must fail before binder');
+      Assert.AreEqual<NativeInt>(1, Length(fCron.Snapshot), 'incumbent count preserved');
+      Assert.IsTrue(fCron.Snapshot[0] = lIncumbent, 'incumbent event preserved');
+    finally
+      lIncumbent := nil;
+      Finish;
+    end;
+  end;
+
+  // Part 2: Legacy/custom store row with version=0 restores cleanly via ordinary checkpoint recovery.
+  Start;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    lRow := Default(TMaxCronPersistedEvent);
+    lRow.Name := 'legacy-v0';
+    lRow.EventPlan := '@every 1s';
+    lRow.Enabled := True;
+    lRow.InvokeMode := imMainThread;
+    lRow.MisfirePolicy := mpDefault;
+    lRow.CompletedThrough := CronInstantUsToDateTime(fBase);
+    lRow.DetachedIntervalJournalVersion := 0;
+    lRow.DetachedIntervalDueUtcMs := nil;
+    fStore.Save([lRow]);
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    Inc(fNow, 2500000);
+    Inc(fMono, 2500000);
+    lSlots := nil;
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+      begin
+        Assert.AreEqual(0, aState.DetachedIntervalJournalVersion);
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            CollectIntervalIdentity(lSlots);
+          end;
+      end));
+    fCron.TickAtUtcUs(fNow);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000], lSlots, 'legacy row uses ordinary checkpoint replay');
+  finally
+    Finish;
   end;
 end;
 

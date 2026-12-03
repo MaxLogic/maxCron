@@ -52,12 +52,14 @@ type
     procedure PutInteger(const aName: string; aValue: Integer);
     procedure PutBoolean(const aName: string; aValue: Boolean);
     procedure PutBinary64(const aName: string; const aValue);
+    procedure PutSignedArray(const aName: string; const aValues: TArray<Int64>);
     function ReadText(const aName: string; aRequired: Boolean = False): string;
     function ReadInteger(const aName: string; aMin, aMax: Integer; aRequired: Boolean = False): Integer;
     function ReadBoolean(const aName: string): Boolean;
     function ReadSigned(const aName: string): Int64;
     function ReadUnsigned(const aName: string; aMax: UInt64): UInt64;
     procedure ReadBinary64(const aName: string; out aValue);
+    function ReadSignedArray(const aName: string; const aMin, aMax: Int64): TArray<Int64>;
   end;
 
   TmaxCronJsonScheduleStore = class(TInterfacedObject, IMaxCronScheduleStore)
@@ -71,6 +73,8 @@ type
 
 const
   cVersion = 1;
+  cVersionDetachedJournal = 2;
+  cMaxDetachedDueUtcMs = High(Int64) div 1000;
   cMaxJsonDepth = 256;
   cInvalidFile = {$IFDEF MSWINDOWS}INVALID_HANDLE_VALUE{$ELSE}-1{$ENDIF};
   cReadChunkSize = 65536;
@@ -469,6 +473,17 @@ begin
   PutText(aName, CronIntToStr(lBits));
 end;
 
+procedure TScheduleJsonObject.PutSignedArray(const aName: string; const aValues: TArray<Int64>);
+var
+  i: Integer;
+  lArray: TJSONArray;
+begin
+  lArray := TJSONArray.Create;
+  fObject.{$IFDEF FPC}Add{$ELSE}AddPair{$ENDIF}({$IFDEF FPC}UTF8Encode(aName){$ELSE}aName{$ENDIF}, lArray);
+  for i := 0 to High(aValues) do
+    lArray.{$IFDEF FPC}Add(UTF8Encode(CronIntToStr(aValues[i]))){$ELSE}AddElement(TJSONString.Create(CronIntToStr(aValues[i]))){$ENDIF};
+end;
+
 function TScheduleJsonObject.ReadText(const aName: string; aRequired: Boolean): string;
 var
   lValue: TJsonNode;
@@ -539,7 +554,37 @@ begin
   PInt64(@aValue)^ := ReadSigned(aName);
 end;
 
-procedure WriteEvent(const aObject: TScheduleJsonObject; const aEvent: TMaxCronPersistedEvent);
+function TScheduleJsonObject.ReadSignedArray(const aName: string; const aMin, aMax: Int64): TArray<Int64>;
+var
+  lValue, lItem: TJsonNode;
+  lArray: TJSONArray;
+  lText: string;
+  lNumber: Int64;
+  i: Integer;
+begin
+  Result := nil;
+  lValue := Value(aName);
+  if lValue = nil then
+    Exit;
+  if not (lValue is TJSONArray) then
+    InvalidField(aName);
+  lArray := TJSONArray(lValue);
+  SetLength(Result, lArray.Count);
+  for i := 0 to lArray.Count - 1 do
+  begin
+    lItem := lArray.Items[i];
+    if not (lItem is TJSONString) or (lItem is TJSONNumber) then
+      InvalidField(aName);
+    lText := JsonText(lItem);
+    if not TryStrToInt64({$IFDEF FPC}AnsiString(lText){$ELSE}lText{$ENDIF}, lNumber) or
+      (CronIntToStr(lNumber) <> lText) or (lNumber < aMin) or (lNumber > aMax) then
+      InvalidField(aName);
+    Result[i] := lNumber;
+  end;
+end;
+
+procedure WriteEvent(const aObject: TScheduleJsonObject; const aEvent: TMaxCronPersistedEvent;
+  const aVersion: Integer);
 begin
   aObject.PutText('Name', aEvent.Name);
   aObject.PutText('EventPlan', aEvent.EventPlan);
@@ -574,9 +619,15 @@ begin
   aObject.PutInteger('CrashPolicy', Ord(aEvent.CrashPolicy));
   aObject.PutText('HolidayCalendarId', aEvent.HolidayCalendarId);
   aObject.PutText('ExceptPlan', aEvent.ExceptPlan);
+  if (aVersion >= cVersionDetachedJournal) and (aEvent.DetachedIntervalJournalVersion > 0) then
+  begin
+    aObject.PutInteger('DetachedIntervalJournalVersion', aEvent.DetachedIntervalJournalVersion);
+    aObject.PutSignedArray('DetachedIntervalDueUtcMs', aEvent.DetachedIntervalDueUtcMs);
+  end;
 end;
 
-procedure ReadEvent(const aObject: TScheduleJsonObject; out aEvent: TMaxCronPersistedEvent);
+procedure ReadEvent(const aObject: TScheduleJsonObject; const aVersion: Integer;
+  out aEvent: TMaxCronPersistedEvent);
 begin
   aEvent.Name := aObject.ReadText('Name', True);
   aEvent.EventPlan := aObject.ReadText('EventPlan', True);
@@ -611,6 +662,20 @@ begin
   aEvent.CrashPolicy := TmaxCronCrashPolicy(aObject.ReadInteger('CrashPolicy', Ord(Low(TmaxCronCrashPolicy)), Ord(High(TmaxCronCrashPolicy))));
   aEvent.HolidayCalendarId := aObject.ReadText('HolidayCalendarId');
   aEvent.ExceptPlan := aObject.ReadText('ExceptPlan');
+  aEvent.DetachedIntervalJournalVersion := 0;
+  aEvent.DetachedIntervalDueUtcMs := nil;
+  if aVersion >= cVersionDetachedJournal then
+  begin
+    aEvent.DetachedIntervalJournalVersion := aObject.ReadInteger(
+      'DetachedIntervalJournalVersion', 0, cMaxCronDetachedJournalVersion);
+    if aEvent.DetachedIntervalJournalVersion = 0 then
+    begin
+      if aObject.Value('DetachedIntervalDueUtcMs') <> nil then
+        aObject.InvalidField('DetachedIntervalDueUtcMs');
+    end else
+      aEvent.DetachedIntervalDueUtcMs := aObject.ReadSignedArray(
+        'DetachedIntervalDueUtcMs', 1, cMaxDetachedDueUtcMs);
+  end;
 end;
 
 function TryReadJsonHex(const aBytes: UTF8String; var aIndex: Integer; out aCodeUnit: Word): Boolean;
@@ -822,20 +887,42 @@ end;
 
 procedure TmaxCronJsonScheduleStore.Save(const aEvents: TArray<TMaxCronPersistedEvent>);
 var
-  i: Integer;
+  i, j, lVersion: Integer;
+  lDueMs: Int64;
   lRoot, lRow: TScheduleJsonObject;
   lEvents: TJSONArray;
 begin
+  lVersion := cVersion;
+  for i := 0 to High(aEvents) do
+  begin
+    lRow.fLocation := FormatText(string(rsRowLocation), [fFileName, i + 1]);
+    if (aEvents[i].DetachedIntervalJournalVersion < 0) or
+      (aEvents[i].DetachedIntervalJournalVersion > cMaxCronDetachedJournalVersion) then
+      lRow.InvalidField('DetachedIntervalJournalVersion');
+    if aEvents[i].DetachedIntervalJournalVersion = 0 then
+    begin
+      if Length(aEvents[i].DetachedIntervalDueUtcMs) > 0 then
+        lRow.InvalidField('DetachedIntervalDueUtcMs');
+    end else begin
+      lVersion := cVersionDetachedJournal;
+      for j := 0 to High(aEvents[i].DetachedIntervalDueUtcMs) do
+      begin
+        lDueMs := aEvents[i].DetachedIntervalDueUtcMs[j];
+        if (lDueMs <= 0) or (lDueMs > cMaxDetachedDueUtcMs) then
+          lRow.InvalidField('DetachedIntervalDueUtcMs');
+      end;
+    end;
+  end;
   lRoot.fObject := TJSONObject.Create;
   try
-    lRoot.PutInteger('version', cVersion);
+    lRoot.PutInteger('version', lVersion);
     lEvents := TJSONArray.Create;
     lRoot.fObject.{$IFDEF FPC}Add{$ELSE}AddPair{$ENDIF}('events', lEvents);
     for i := 0 to High(aEvents) do
     begin
       lRow.fObject := TJSONObject.Create;
       lEvents.{$IFDEF FPC}Add{$ELSE}AddElement{$ENDIF}(lRow.fObject);
-      WriteEvent(lRow, aEvents[i]);
+      WriteEvent(lRow, aEvents[i], lVersion);
     end;
     {$IFDEF FPC}
     WriteSchedule(fFileName, lRoot.fObject.AsJSON);
@@ -862,7 +949,7 @@ begin
   try
     lRoot.Bind(lDoc, '"' + fFileName + '"');
     lVersion := lRoot.ReadInteger('version', Low(Integer), High(Integer), True);
-    if lVersion <> cVersion then
+    if (lVersion < cVersion) or (lVersion > cVersionDetachedJournal) then
       lRoot.Invalid(FormatText(string(rsUnsupportedVersion), [lVersion]));
     lEvents := lRoot.Value('events');
     if not (lEvents is TJSONArray) then
@@ -871,7 +958,7 @@ begin
     for i := 0 to High(lRows) do
     begin
       lRow.Bind(TJSONArray(lEvents).Items[i], FormatText(string(rsRowLocation), [fFileName, i + 1]));
-      ReadEvent(lRow, lRows[i]);
+      ReadEvent(lRow, lVersion, lRows[i]);
     end;
     aEvents := lRows;
     Result := True;

@@ -409,12 +409,23 @@ settled without running, even if their slots fall within the new bounds.
 The edit releases each unstarted callback's execution-limit reservation immediately.
 The new schedule follows the usual interval start rules.
 
-If state is saved while an edit supersedes queued catch-up callbacks and the process
-stops before they finish, restart uses the last checkpoint's phase with the saved
-interval length, validity bounds, enabled intent and misfire policy. It may run
-superseded slots again or merge missed runs. For example, an hourly event reset
-at :30 can resume at :00 after a save and crash in this window, until `Run` or
-another schedule-resetting edit re-anchors it. Exact recovery is tracked in CRON-130.
+If state is saved while an edit supersedes queued catch-up callbacks, or while
+an expired interval batch still has unsettled work (including after widening
+`ValidTo`), `SaveScheduleState` records the still-owed detached occurrences in
+`TMaxCronPersistedEvent.DetachedIntervalJournalVersion` (`1`) and
+`DetachedIntervalDueUtcMs` (ordered UTC millisecond timestamps) alongside the
+post-edit checkpoint and enabled state. On restore, those detached occurrences
+replay once locally without altering the replacement schedule's phase,
+re-arming a replacement fixed-delay deadline, coordinating through a shared-job
+run coordinator, or re-enabling an expired event. Explicit post-restore `Stop`,
+`Enabled := False`, `Enabled := True`, `Run`, `EventPlan` replacement, or
+`Delete` cancels pending detached replay; on an enabled event, `Pause` before
+the pending dues are dispatched suspends them until `Resume` (once dispatched
+onto a queue, `Pause` drops unadmitted detached callbacks like live catch-up
+callbacks). Custom schedule stores must preserve the order and entries of
+`DetachedIntervalJournalVersion` and `DetachedIntervalDueUtcMs` for exact
+recovery; older snapshots without the journal load with version `0` and use
+ordinary checkpoint recovery.
 
 When a catch-up batch reaches automatic expiry, `Enabled` is already false.
 Changing a validity bound then keeps the schedule generation. Each queued
@@ -1201,14 +1212,19 @@ CronScheduler.RestoreScheduleState(True); // replace existing events
 ```
 
 A missing file makes `TryLoad` return `False`. A document with an empty
-`events` array loads successfully. Version 1 uses UTF-8 without a BOM and
-requires unique decoded member names in every object. Malformed files,
-including documents with a BOM or duplicate members, and unsupported format
-versions raise `EMaxCronJsonStoreError` before the scheduler changes any
-events. The format ignores unrecognized fields and reads absent optional
-fields as their zero values. Wide integers are decimal strings. Times and the retry
-multiplier are stored as decimal strings for their signed IEEE 754 bit
-patterns so they round-trip exactly.
+`events` array loads successfully. The store writes JSON format version `1`
+when no row carries a detached interval journal, and upgrades automatically to
+format version `2` when any row has `DetachedIntervalJournalVersion = 1` (so
+older version-1 readers fail loudly instead of silently dropping detached work).
+New readers load both version `1` and version `2` documents. Both versions use
+UTF-8 without a BOM and require unique decoded member names in every object.
+Malformed files, including documents with a BOM or duplicate members, invalid
+detached journal fields, and unsupported format versions raise
+`EMaxCronJsonStoreError` before the scheduler changes any events. The format
+ignores unrecognized fields and reads absent optional fields as their zero
+values. Wide integers and detached UTC millisecond timestamps are decimal
+strings. Times and the retry multiplier are stored as decimal strings for their
+signed IEEE 754 bit patterns so they round-trip exactly.
 
 The store flushes a uniquely named temporary sibling and replaces the file
 atomically. On Windows it retries transient replacement errors for a bounded
@@ -1807,7 +1823,9 @@ implement `Pause`, `Resume`, `RunNow`, `GetPaused`, `GetUpcomingRuns`,
 `TMaxCronPersistedEvent` has a new record layout. Update custom stores to read
 and write the two pause fields, using a 64-bit integer for `PausedRemainingMs`
 and defaults for older rows. Save `Scope` and `CrashPolicy`, using
-`esInstance` and `cpRerun` for older rows.
+`esInstance` and `cpRerun` for older rows. Also round-trip
+`DetachedIntervalJournalVersion` (default `0`) and `DetachedIntervalDueUtcMs`
+(default empty) for exact interval replay across schedule edits and expiry.
 
 ### From 2.3.x
 

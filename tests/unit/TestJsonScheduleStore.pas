@@ -21,6 +21,7 @@ type
     {$ENDIF}
     [Test] procedure MissingFileReturnsFalse;
     [Test] procedure VersionAndOptionalFields;
+    [Test] procedure DetachedJournalVersioningAndValidation;
     {$IFDEF MSWINDOWS}
     [Test] procedure BlockedReplaceLeavesCommittedFile;
     {$ENDIF}
@@ -93,6 +94,39 @@ begin
     lStream.Free;
     FileClose(lHandle);
   end;
+end;
+
+procedure ReadJsonBytes(const aPath: string; out aBytes: UTF8String);
+var
+  lHandle: THandle;
+  lStream: THandleStream;
+  lBytes: TBytes;
+begin
+  aBytes := '';
+  lHandle := FileOpen(aPath, fmOpenRead or fmShareDenyNone);
+  if lHandle = THandle(-1) then
+    RaiseLastOSError;
+  lStream := THandleStream.Create(lHandle);
+  try
+    SetLength(lBytes, Integer(lStream.Size));
+    if Length(lBytes) <> 0 then
+    begin
+      lStream.ReadBuffer(lBytes[0], Length(lBytes));
+      SetString(aBytes, PAnsiChar(@lBytes[0]), Length(lBytes));
+    end;
+  finally
+    lStream.Free;
+    FileClose(lHandle);
+  end;
+end;
+
+function HasJsonVersion(const aBytes: UTF8String; const aVersion: Integer): Boolean;
+var
+  lCompact: UTF8String;
+begin
+  lCompact := UTF8String(IntToStr(aVersion));
+  Result := (Pos(UTF8String('"version":') + lCompact, aBytes) > 0) or
+    (Pos(UTF8String('"version" : ') + lCompact, aBytes) > 0);
 end;
 
 procedure TTestJsonScheduleStore.RestoresCronAndPausedInterval;
@@ -181,6 +215,7 @@ var
   lStore: IMaxCronScheduleStore;
   lInput, lRows: TArray<TMaxCronPersistedEvent>;
   lExpected, lActual: TMaxCronPersistedEvent;
+  lBytes: UTF8String;
   {$IFNDEF FPC}
   lContext: TRttiContext;
   lField: TRttiField;
@@ -236,6 +271,11 @@ begin
   lExpected.CrashPolicy := cpSkip;
   lExpected.HolidayCalendarId := 'holiday-' + #$96EA;
   lExpected.ExceptPlan := '0 7 1 * * | 0 7 15 * *';
+  lExpected.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+  SetLength(lExpected.DetachedIntervalDueUtcMs, 3);
+  lExpected.DetachedIntervalDueUtcMs[0] := 1000;
+  lExpected.DetachedIntervalDueUtcMs[1] := 2500000;
+  lExpected.DetachedIntervalDueUtcMs[2] := High(Int64) div 1000;
 
   lPath := SchedulePath;
   try
@@ -243,6 +283,9 @@ begin
     SetLength(lInput, 1);
     lInput[0] := lExpected;
     lStore.Save(lInput);
+    ReadJsonBytes(lPath, lBytes);
+    Assert.IsTrue(HasJsonVersion(lBytes, 2),
+      'Rows with a detached journal must write JSON format version 2');
     lStore := CreateMaxCronJsonScheduleStore(lPath);
     Assert.IsTrue(lStore.TryLoad(lRows), 'Expected saved rows');
     Assert.AreEqual<NativeInt>(1, Length(lRows));
@@ -288,6 +331,13 @@ begin
     CheckField('CrashPolicy', lActual.CrashPolicy = lExpected.CrashPolicy);
     CheckField('HolidayCalendarId', lActual.HolidayCalendarId = lExpected.HolidayCalendarId);
     CheckField('ExceptPlan', lActual.ExceptPlan = lExpected.ExceptPlan);
+    CheckField('DetachedIntervalJournalVersion',
+      lActual.DetachedIntervalJournalVersion = lExpected.DetachedIntervalJournalVersion);
+    CheckField('DetachedIntervalDueUtcMs',
+      (Length(lActual.DetachedIntervalDueUtcMs) = Length(lExpected.DetachedIntervalDueUtcMs)) and
+      (lActual.DetachedIntervalDueUtcMs[0] = lExpected.DetachedIntervalDueUtcMs[0]) and
+      (lActual.DetachedIntervalDueUtcMs[1] = lExpected.DetachedIntervalDueUtcMs[1]) and
+      (lActual.DetachedIntervalDueUtcMs[2] = lExpected.DetachedIntervalDueUtcMs[2]));
     {$IFNDEF FPC}
       Assert.AreEqual('', Trim(lFields.Text), 'Every persisted record field needs an assertion');
     finally
@@ -625,6 +675,7 @@ var
   lPath: string;
   lStore: IMaxCronScheduleStore;
   lRows: TArray<TMaxCronPersistedEvent>;
+  lBytes: UTF8String;
   lRaised: Boolean;
 begin
   lPath := SchedulePath;
@@ -639,8 +690,28 @@ begin
     Assert.AreEqual(Ord(cpRerun), Ord(lRows[0].CrashPolicy));
     Assert.AreEqual('', lRows[0].HolidayCalendarId);
     Assert.AreEqual('', lRows[0].ExceptPlan, 'Older rows have no exclusion');
+    Assert.AreEqual(0, lRows[0].DetachedIntervalJournalVersion, 'Older v1 rows have no detached journal');
+    Assert.AreEqual<NativeInt>(0, Length(lRows[0].DetachedIntervalDueUtcMs), 'Older v1 rows have no detached slots');
 
     WriteJson(lPath, '{"version":2,"events":[]}');
+    Assert.IsTrue(lStore.TryLoad(lRows), 'Format version 2 loads cleanly');
+    Assert.AreEqual<NativeInt>(0, Length(lRows));
+
+    WriteJson(lPath, '{"version":3,"events":[]}');
+    lRaised := False;
+    try
+      lStore.TryLoad(lRows);
+    except
+      on E: EMaxCronJsonStoreError do
+      begin
+        lRaised := True;
+        Assert.IsTrue(Pos('unsupported version', E.Message) > 0, E.Message);
+      end;
+    end;
+    Assert.IsTrue(lRaised);
+    Assert.AreEqual<NativeInt>(0, Length(lRows));
+
+    WriteJson(lPath, '{"version":0,"events":[]}');
     lRaised := False;
     try
       lStore.TryLoad(lRows);
@@ -655,8 +726,140 @@ begin
     Assert.AreEqual<NativeInt>(0, Length(lRows));
 
     lStore.Save(lRows);
+    ReadJsonBytes(lPath, lBytes);
+    Assert.IsTrue(HasJsonVersion(lBytes, 1),
+      'Snapshots without detached journals stay on version 1');
     Assert.IsTrue(lStore.TryLoad(lRows), 'An empty schedule file exists and loads');
     Assert.AreEqual<NativeInt>(0, Length(lRows));
+  finally
+    {$IFDEF FPC}SysUtils{$ELSE}System.SysUtils{$ENDIF}.DeleteFile(lPath);
+  end;
+end;
+
+procedure TTestJsonScheduleStore.DetachedJournalVersioningAndValidation;
+const
+  cBadV2: array[0..10] of UTF8String = (
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":-1}]}',
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":2}]}',
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":"1"}]}',
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":0,"DetachedIntervalDueUtcMs":[]}]}',
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalDueUtcMs":["1000"]}]}',
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":1,"DetachedIntervalDueUtcMs":123}]}',
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":1,"DetachedIntervalDueUtcMs":[1000]}]}',
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":1,"DetachedIntervalDueUtcMs":["0"]}]}',
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":1,"DetachedIntervalDueUtcMs":["-1000"]}]}',
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":1,"DetachedIntervalDueUtcMs":["01000"]}]}',
+    '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":1,"DetachedIntervalDueUtcMs":["9223372036854776"]}]}');
+var
+  i: Integer;
+  lPath: string;
+  lStore: IMaxCronScheduleStore;
+  lInput, lRows: TArray<TMaxCronPersistedEvent>;
+  lBytes, lCommitted: UTF8String;
+  lRaised: Boolean;
+
+  procedure CheckInvalidSave(const aLabel: string; const aRow: TMaxCronPersistedEvent);
+  var
+    lFailed: Boolean;
+    lSaveRows: TArray<TMaxCronPersistedEvent>;
+  begin
+    SetLength(lSaveRows, 1);
+    lSaveRows[0] := aRow;
+    lFailed := False;
+    try
+      lStore.Save(lSaveRows);
+    except
+      on E: EMaxCronJsonStoreError do
+        lFailed := True;
+    end;
+    Assert.IsTrue(lFailed, aLabel + ' must raise EMaxCronJsonStoreError');
+    CheckJsonBytes(lPath, lCommitted, aLabel + ' must leave committed file unchanged');
+  end;
+
+begin
+  lPath := SchedulePath;
+  try
+    lStore := CreateMaxCronJsonScheduleStore(lPath);
+    SetLength(lInput, 2);
+    lInput[0] := Default(TMaxCronPersistedEvent);
+    lInput[0].Name := 'plain';
+    lInput[0].EventPlan := '@every 1s';
+    lInput[1] := Default(TMaxCronPersistedEvent);
+    lInput[1].Name := 'detached';
+    lInput[1].EventPlan := '@every 2s';
+
+    // Without detached work, Save emits version 1 and omits detached fields.
+    lStore.Save(lInput);
+    ReadJsonBytes(lPath, lBytes);
+    Assert.IsTrue(HasJsonVersion(lBytes, 1), 'Ordinary snapshot emits version 1');
+    Assert.AreEqual(0, Pos(UTF8String('DetachedInterval'), lBytes), 'Version 1 omits detached fields');
+    lCommitted := lBytes;
+
+    // With detached work on one row, Save upgrades the document to version 2.
+    lInput[1].DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    SetLength(lInput[1].DetachedIntervalDueUtcMs, 2);
+    lInput[1].DetachedIntervalDueUtcMs[0] := 1795168801000;
+    lInput[1].DetachedIntervalDueUtcMs[1] := 1795168803000;
+    lStore.Save(lInput);
+    ReadJsonBytes(lPath, lBytes);
+    Assert.IsTrue(HasJsonVersion(lBytes, 2), 'Detached journal snapshot emits version 2');
+    Assert.IsTrue(lStore.TryLoad(lRows));
+    Assert.AreEqual<NativeInt>(2, Length(lRows));
+    Assert.AreEqual(0, lRows[0].DetachedIntervalJournalVersion);
+    Assert.AreEqual<NativeInt>(0, Length(lRows[0].DetachedIntervalDueUtcMs));
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lRows[1].DetachedIntervalJournalVersion);
+    Assert.AreEqual<NativeInt>(2, Length(lRows[1].DetachedIntervalDueUtcMs));
+    Assert.AreEqual(Int64(1795168801000), lRows[1].DetachedIntervalDueUtcMs[0]);
+    Assert.AreEqual(Int64(1795168803000), lRows[1].DetachedIntervalDueUtcMs[1]);
+
+    // Clearing the detached journal returns future saves to version 1.
+    lInput[1].DetachedIntervalJournalVersion := 0;
+    lInput[1].DetachedIntervalDueUtcMs := nil;
+    lStore.Save(lInput);
+    ReadJsonBytes(lPath, lCommitted);
+    Assert.IsTrue(HasJsonVersion(lCommitted, 1), 'Cleared journal returns to version 1');
+
+    // Invalid Save inputs are rejected before overwriting the file.
+    lInput[0].DetachedIntervalJournalVersion := 2;
+    CheckInvalidSave('unsupported journal version on save', lInput[0]);
+    lInput[0].DetachedIntervalJournalVersion := -1;
+    CheckInvalidSave('negative journal version on save', lInput[0]);
+    lInput[0].DetachedIntervalJournalVersion := 0;
+    SetLength(lInput[0].DetachedIntervalDueUtcMs, 1);
+    lInput[0].DetachedIntervalDueUtcMs[0] := 1000;
+    CheckInvalidSave('version 0 with detached slots on save', lInput[0]);
+    lInput[0].DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lInput[0].DetachedIntervalDueUtcMs[0] := 0;
+    CheckInvalidSave('zero detached timestamp on save', lInput[0]);
+    lInput[0].DetachedIntervalDueUtcMs[0] := High(Int64) div 1000 + 1;
+    CheckInvalidSave('overflow detached timestamp on save', lInput[0]);
+
+    // Valid v2 edge cases: explicit empty array and omitted array with version 1.
+    WriteJson(lPath, '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":1,"DetachedIntervalDueUtcMs":[]},' +
+      '{"Name":"b","EventPlan":"","DetachedIntervalJournalVersion":1}]}');
+    Assert.IsTrue(lStore.TryLoad(lRows));
+    Assert.AreEqual<NativeInt>(2, Length(lRows));
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lRows[0].DetachedIntervalJournalVersion);
+    Assert.AreEqual<NativeInt>(0, Length(lRows[0].DetachedIntervalDueUtcMs));
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lRows[1].DetachedIntervalJournalVersion);
+    Assert.AreEqual<NativeInt>(0, Length(lRows[1].DetachedIntervalDueUtcMs));
+
+    // Malformed v2 documents raise EMaxCronJsonStoreError naming the file.
+    for i := Low(cBadV2) to High(cBadV2) do
+    begin
+      WriteJson(lPath, cBadV2[i]);
+      lRaised := False;
+      try
+        lStore.TryLoad(lRows);
+      except
+        on E: EMaxCronJsonStoreError do
+        begin
+          lRaised := True;
+          Assert.IsTrue(Pos(lPath, string(E.Message)) > 0, 'v2 bad case ' + IntToStr(i) + ': ' + string(E.Message));
+        end;
+      end;
+      Assert.IsTrue(lRaised, 'Expected EMaxCronJsonStoreError for v2 bad case ' + IntToStr(i));
+    end;
   finally
     {$IFDEF FPC}SysUtils{$ELSE}System.SysUtils{$ENDIF}.DeleteFile(lPath);
   end;
