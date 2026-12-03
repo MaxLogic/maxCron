@@ -228,6 +228,9 @@ uses
   {$IFNDEF FPC}
   System.IOUtils,
   {$ENDIF}
+  {$IFDEF LINUX}
+    {$IFNDEF FPC}Posix.Unistd,{$ENDIF}
+  {$ENDIF}
   maxCron.Store.Json;
 
 procedure RecordOccurrence(const aList: TList<Int64>; const aCron: Boolean);

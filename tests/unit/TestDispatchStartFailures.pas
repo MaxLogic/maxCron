@@ -89,6 +89,13 @@ type
 
 implementation
 
+{$IFDEF LINUX}
+  {$IFNDEF FPC}
+uses
+  Posix.Unistd;
+  {$ENDIF}
+{$ENDIF}
+
 procedure TTestDispatchStartFailures.RunDispatchStartFailureRecovery(const aInvokeMode: TmaxCronInvokeMode);
 var
   lCron: TmaxCron;
