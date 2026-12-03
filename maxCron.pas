@@ -1604,6 +1604,17 @@ type
     procedure Finish(const aFrom, aTo: TCronExecutionState);
   end;
 
+  {$IFDEF FPC}
+  TCronDedicatedDispatchThread = class(TThread)
+  private
+    fExecution: ICronExecution;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const aExecution: ICronExecution);
+  end;
+  {$ENDIF}
+
   IAsyncKeepAliveEntry = interface
     ['{96E1F117-5C6E-4B10-8D9C-0B8E7B2B0BB2}']
     procedure AttachAsync(const aAsync: IInterface);
@@ -10620,6 +10631,20 @@ begin
   end;
 end;
 
+{$IFDEF FPC}
+constructor TCronDedicatedDispatchThread.Create(const aExecution: ICronExecution);
+begin
+  // Take ownership only after the RTL has allocated the suspended thread.
+  inherited Create(True);
+  fExecution := aExecution;
+end;
+
+procedure TCronDedicatedDispatchThread.Execute;
+begin
+  fExecution.AsObject.RunWorker;
+end;
+{$ENDIF}
+
 procedure TCronExecution.Launch;
 var
   lSelf: ICronExecution;
@@ -10645,11 +10670,15 @@ begin
             {$ENDIF}
             );
         end else begin
+          {$IFDEF FPC}
+          lThread := TCronDedicatedDispatchThread.Create(lSelf);
+          {$ELSE}
           lThread := TThread.CreateAnonymousThread(
             procedure
             begin
               lSelf.AsObject.RunWorker;
             end);
+          {$ENDIF}
           lThread.FreeOnTerminate := True;
           lThread.Start;
         end;
