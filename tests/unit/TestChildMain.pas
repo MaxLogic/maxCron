@@ -520,9 +520,10 @@ var
   gAllocMode: TAllocProbeMode;
   gAllocUtc, gAllocMono: Int64;
   gAllocCount, gAllocOrdinal, gAllocFailedAt, gAllocReleased, gAllocCalls: Integer;
+  gAllocSeenUtcUs: TArray<Int64>;
   gAllocFired, gAllocWakeEntered, gAllocWakeReturn: TEvent;
   gAllocAcquireEntered, gAllocAcquireRelease: TEvent;
-  gAllocCaught, gAllocShutdown, gAllocWonBeforeReturn, gAllocAcquireObserved: Boolean;
+  gAllocCaught, gAllocShutdown, gAllocWonBeforeReturn, gAllocAcquireObserved, gAllocDispatchEntered: Boolean;
   gAllocIssue: string;
   {$IFNDEF FPC}
   gAllocCapturedProc: TThreadProcedure;
@@ -645,9 +646,16 @@ begin
   lAnchor := TAllocReleaseMarker.Create;
   Result :=
     procedure(aEvent: IMaxCronEvent)
+    var
+      lUtcUs, lMonoUs: Int64;
     begin
       if lAnchor = nil then
         raise Exception.Create('callback lost owning marker');
+      if (gAllocMode = apmIntervalBatch) and CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs) then
+      begin
+        SetLength(gAllocSeenUtcUs, Length(gAllocSeenUtcUs) + 1);
+        gAllocSeenUtcUs[High(gAllocSeenUtcUs)] := lUtcUs;
+      end;
       TInterlocked.Increment(gAllocCalls);
       gAllocFired.SetEvent;
     end;
@@ -656,7 +664,8 @@ end;
 function RunAllocProbeOnce(const aDirectory, aModeText: string; const aMode: TAllocProbeMode;
   const aOrdinal: Integer): Integer;
 var
-  lExpectedCalls, lPendingFree: Integer;
+  lExpectedCalls, lPendingFree, i: Integer;
+  lBaseUtcUs: Int64;
   lSavedPool: TTestEnvSnapshot;
   lCron: TmaxCron;
   lEvent: IMaxCronEvent;
@@ -679,10 +688,12 @@ begin
   gAllocFailedAt := 0;
   gAllocReleased := 0;
   gAllocCalls := 0;
+  gAllocSeenUtcUs := nil;
   gAllocCaught := False;
   gAllocShutdown := False;
   gAllocWonBeforeReturn := False;
   gAllocAcquireObserved := False;
+  gAllocDispatchEntered := False;
   gAllocIssue := '';
   {$IFNDEF FPC}
   gAllocCapturedProc := nil;
@@ -692,6 +703,7 @@ begin
 
   lSavedPool := SaveTestEnvironmentVariable('MAXCRON_THREAD_DISPATCH_POOL');
   gAllocUtc := CronDateTimeToInstantUs(EncodeDate(2036, 1, 1));
+  lBaseUtcUs := gAllocUtc;
   gAllocMono := 10000000;
   SetMaxCronUtcClockHook(AllocClockUtc);
   SetMaxCronMonotonicClockHook(AllocClockMono);
@@ -754,6 +766,13 @@ begin
 
     if gAllocMode = apmQueue then
       SetMaxCronAdmissionHook(ArmAllocQueue);
+    if gAllocMode = apmIntervalBatch then
+      SetMaxCronAdmissionHook(
+        procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+        begin
+          if aPoint = cCronBeforeExecutionForTests then
+            gAllocDispatchEntered := True;
+        end);
     if gAllocMode in [apmPool, apmThread] then
       SetMaxCronBeforeDispatchHook(ArmAllocDispatch);
     if gAllocMode = apmRollbackWins then
@@ -859,6 +878,8 @@ begin
       gAllocFired.WaitFor(3000);
     if gAllocMode in [apmIntervalTick, apmIntervalBatch] then
     begin
+      if gAllocMode = apmIntervalBatch then
+        SetMaxCronAdmissionHook(nil);
       // Verify the interval wake was not stranded by the injected allocation failure.
       if gAllocMode = apmIntervalBatch then
       begin
@@ -879,6 +900,21 @@ begin
       begin
         if lEvent.Enabled and (gAllocIssue = '') then
           gAllocIssue := 'batch event did not expire after recovery tick';
+        if not gAllocDispatchEntered and (gAllocIssue = '') then
+        begin
+          if Length(gAllocSeenUtcUs) <> 6 then
+            gAllocIssue := 'expected 6 recovered batch deliveries, got ' + IntToStr(Length(gAllocSeenUtcUs))
+          else
+            for i := 0 to 5 do
+              if gAllocSeenUtcUs[i] <> lBaseUtcUs + Int64(i + 1) * cCronUsPerSecond then
+              begin
+                gAllocIssue := 'unexpected recovered due at slot ' + IntToStr(i);
+                Break;
+              end;
+        end else if (gAllocIssue = '') and
+          ((Length(gAllocSeenUtcUs) = 0) or
+           (gAllocSeenUtcUs[High(gAllocSeenUtcUs)] <> lBaseUtcUs + 6 * cCronUsPerSecond)) then
+          gAllocIssue := 'final +6s slot missing after partial batch fault';
         lCron.SaveScheduleState;
         if (Length(lStoreObj.Saved) <> 1) and (gAllocIssue = '') then
           gAllocIssue := 'unexpected saved row count ' + IntToStr(Length(lStoreObj.Saved))
@@ -923,6 +959,7 @@ begin
     gAllocFired.Free;
     SetMaxCronUtcClockHook(nil);
     SetMaxCronMonotonicClockHook(nil);
+    gAllocSeenUtcUs := nil;
     if gAllocMode = apmIntervalBatch then
       SetCronSystemTimeZoneForTests(nil);
     RestoreTestEnvironmentVariable(lSavedPool);

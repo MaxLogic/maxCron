@@ -6262,6 +6262,162 @@ begin
     lEntered1.Free;
     lReleaseWorkers.Free;
   end;
+
+  // Part 5o: Main-thread inline RunNow holding the slot blocks a worker-thread omSkipIfRunning expired batch.
+  Start;
+  lEntered1 := TEvent.Create(nil, True, False, '');
+  lSlot2Held := TEvent.Create(nil, True, False, '');
+  lReleaseWorkers := TEvent.Create(nil, True, False, '');
+  lSlotsLock := TCriticalSection.Create;
+  lPublisher := nil;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 2000000);
+    fEvent.InvokeMode := imMainThread;
+    fEvent.OverlapMode := omSkipIfRunning;
+    lSlots := nil;
+    lAdmissions := 0;
+    lSavedRow := Default(TMaxCronPersistedEvent);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lUtcUs, lMonoUs: Int64;
+      begin
+        if CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs) then
+        begin
+          lSlotsLock.Acquire;
+          try
+            lSlots := lSlots + [lUtcUs div cCronUsPerMs];
+          finally
+            lSlotsLock.Release;
+          end;
+        end else begin
+          // Main-thread inline RunNow holds the slot until the worker-thread tick finishes.
+          lEntered1.SetEvent;
+          Assert.IsTrue(lReleaseWorkers.WaitFor(10000) = wrSignaled, 'worker tick finished before RunNow returns');
+        end;
+      end;
+    SetMaxCronAdmissionHook(
+      procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+      var
+        lOrd: Integer;
+      begin
+        if aPoint = cCronBeforeExecutionForTests then
+        begin
+          lOrd := TInterlocked.Increment(lAdmissions);
+          if lOrd = 2 then
+            // Worker-thread tick opened expired [+1s, +2s] while main-thread RunNow holds fRunning inline.
+            lSavedRow := Saved;
+        end;
+      end);
+    fEvent.Run;
+    Inc(fNow, 3000000);
+    Inc(fMono, 3000000);
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          if lEntered1.WaitFor(10000) = wrSignaled then
+            fCron.TickAtUtcUs(fNow);
+        finally
+          lReleaseWorkers.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    fEvent.RunNow;
+    lPublisher.WaitFor;
+    SetMaxCronAdmissionHook(nil);
+    WaitLiveDrain(fCron, 'Part 5o live executions drained');
+    Assert.AreEqual<NativeInt>(0, Length(lSlots),
+      'live omSkipIfRunning worker batch skips all slots while main-thread RunNow holds the slot');
+    Assert.IsFalse(lSavedRow.Enabled, 'expired event stays disabled in snapshot');
+    Assert.AreEqual(0, lSavedRow.DetachedIntervalJournalVersion);
+    Assert.AreEqual<NativeInt>(0, Length(lSavedRow.DetachedIntervalDueUtcMs),
+      'journal must not replay slots skipped by omSkipIfRunning during an unrelated inline RunNow');
+  finally
+    lReleaseWorkers.SetEvent;
+    if lPublisher <> nil then
+    begin
+      lPublisher.WaitFor;
+      lPublisher.Free;
+    end;
+    SetMaxCronAdmissionHook(nil);
+    Finish;
+    lSlotsLock.Free;
+    lEntered1.Free;
+    lSlot2Held.Free;
+    lReleaseWorkers.Free;
+  end;
+
+  // Part 5p: A UTC clock jump before an admitted worker starts must not shift the journaled ticket identity.
+  Start;
+  lSlot2Held := TEvent.Create(nil, True, False, '');
+  lReleaseWorkers := TEvent.Create(nil, True, False, '');
+  lSlotsLock := TCriticalSection.Create;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 1000000);
+    fEvent.InvokeMode := imThread;
+    fEvent.OverlapMode := omSerialize;
+    lSlots := nil;
+    lHoldSlot2 := 1;
+    lSavedRow := Default(TMaxCronPersistedEvent);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lUtcUs, lMonoUs: Int64;
+      begin
+        Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+        lSlotsLock.Acquire;
+        try
+          lSlots := lSlots + [lUtcUs div cCronUsPerMs];
+        finally
+          lSlotsLock.Release;
+        end;
+      end;
+    SetMaxCronAdmissionHook(
+      procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+      begin
+        if aPoint = cCronWorkerClaimForTests then
+        begin
+          if TInterlocked.CompareExchange(lHoldSlot2, 2, 1) = 1 then
+          begin
+            lSlot2Held.SetEvent;
+            lReleaseWorkers.WaitFor(10000);
+          end;
+        end;
+      end);
+    fEvent.Run;
+    Inc(fNow, 2000000);
+    Inc(fMono, 2000000);
+    fCron.TickAtUtcUs(fNow);
+    Assert.IsTrue(lSlot2Held.WaitFor(10000) = wrSignaled, 'admitted worker paused before start');
+    // Advance UTC by 500 ms without advancing monotonic time before saving.
+    Inc(fNow, 500000);
+    lSavedRow := Saved;
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    WaitLiveDrain(fCron, 'Part 5p live executions drained');
+    AssertIntervalSlots([lBaseMs + 1000], lSlots,
+      'live callback reports original ticket UTC identity despite UTC jump before start');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots(lSlots, lSavedRow.DetachedIntervalDueUtcMs,
+      'journal preserves exact captured ticket UTC identity without shifting by later UTC correction');
+  finally
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    Finish;
+    lSlotsLock.Free;
+    lSlot2Held.Free;
+    lReleaseWorkers.Free;
+  end;
 end;
 
 procedure TTestRestartCatchUp.DetachedJournalValidationAndLegacyFallback;
