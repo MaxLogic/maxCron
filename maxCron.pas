@@ -2999,7 +2999,7 @@ begin
         if not aRearmSearch then Exit;
         lLimit := GetExecutionLimitLocked;
         if fPendingDestroy or fPaused or ((lLimit <> 0) and (fNumOfDue >= lLimit)) or
-          ((fScope = esShared) and ((fSharedState = nil) or not fSharedState.HasRunCoordinator)) then
+          ((fScope = esShared) and ((FName = '') or (fSharedState = nil) or not fSharedState.HasRunCoordinator)) then
         begin
           fNextDueUtcMs := Low(Int64);
           fResolveFromUtcMs := Low(Int64);
@@ -3091,7 +3091,8 @@ begin
   if (fNextDueUtcMs <> Low(Int64)) and (fContinuationKind <> TCronContinuationKind.cckRearm) then Exit(False);
   lLimit := GetExecutionLimitLocked;
   if (lLimit <> 0) and (fNumOfDue >= lLimit) then Exit(False);
-  Result := (fScope <> esShared) or ((fSharedState <> nil) and fSharedState.HasRunCoordinator);
+  Result := (fScope <> esShared) or
+    ((FName <> '') and (fSharedState <> nil) and fSharedState.HasRunCoordinator);
 end;
 
 procedure TmaxCronEvent.ResetCronExclusionsLocked(const aReset: Boolean; const aClock: TmaxCron.TIntervalPassClock);

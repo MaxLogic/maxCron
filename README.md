@@ -613,7 +613,8 @@ year 3000 or its `ValidTo`, whichever comes first.
 Re-enable the event or change its exclusions to search again. An exclusion
 edit on an exhausted event can continue searching across timer passes.
 `Enabled` stays `False` and `NextSchedule` stays zero until the search installs
-an eligible future occurrence.
+an eligible future occurrence. A shared event needs a nonempty name and a run
+coordinator to rearm after an exclusion edit.
 
 ### Retry/backoff and dead-letter hooks
 

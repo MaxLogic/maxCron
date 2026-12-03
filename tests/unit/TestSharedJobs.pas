@@ -46,7 +46,7 @@ type
       out aKey: string; const aUseStandardPlan: Boolean = False): IMaxCronEvent;
     procedure CheckContinuationRow(const aProvenance, aOutcome, aEdit: Integer;
       const aChange: Boolean; const aZone, aDates: string; const aDue: Int64;
-      const aRoute: string = '');
+      const aRoute: string = ''; const aEditInInstance: Boolean = False);
     procedure Finish;
     procedure Tick(const aCron: TmaxCron; const aSecond: Integer; const aMonoSecond: Integer = Low(Integer));
     function AddEvent(const aCron: TmaxCron; const aPlan: string = '0 2 * * *';
@@ -1086,6 +1086,7 @@ var
   lEvent: IMaxCronEvent;
   lObserved: TRecoveryObservations;
   lCallbackUtc: Int64;
+  lInactiveNext: TDateTime;
   lExpectedProbes: Integer;
 begin
   Start;
@@ -1112,9 +1113,10 @@ begin
     AssertRun(0, lEvent, cInstant, 1);
     Assert.AreEqual<Int64>(cInstant, lCallbackUtc);
     lEvent.Scope := esShared;
+    lInactiveNext := lEvent.NextSchedule;
     lObserved.Reset;
     lEvent.BlackoutEndTime := lEvent.BlackoutStartTime;
-    Assert.IsTrue(lEvent.Enabled, 'a real future due rearms the schedule');
+    Assert.AreEqual(aName <> '', lEvent.Enabled, 'only a named shared event rearms for a real due');
 
     Tick(fA, 31);
     lExpectedProbes := Ord(aName <> '');
@@ -1138,6 +1140,15 @@ begin
       AssertRun(1, lEvent, cInstant + 60 * cSecond, 1);
       Assert.AreEqual<Int64>(cInstant + 60 * cSecond, lCallbackUtc);
       Assert.AreEqual<UInt64>(2, lEvent.NumOfExecutionsPerformed);
+      Assert.AreEqual(0, fErrors);
+    end else begin
+      Tick(fA, 60);
+      Assert.IsFalse(lEvent.Enabled);
+      Assert.AreEqual<TDateTime>(lInactiveNext, lEvent.NextSchedule);
+      Assert.AreEqual(0, Integer(Length(lObserved.Keys)), 'unnamed shared events never claim a due');
+      Assert.AreEqual(0, Integer(Length(lObserved.Writes)));
+      Assert.AreEqual(1, Integer(Length(fRuns)));
+      Assert.AreEqual<UInt64>(1, lEvent.NumOfExecutionsPerformed);
       Assert.AreEqual(0, fErrors);
     end;
   finally
@@ -1313,7 +1324,8 @@ begin
 end;
 
 procedure TTestSharedJobs.CheckContinuationRow(const aProvenance, aOutcome, aEdit: Integer;
-  const aChange: Boolean; const aZone, aDates: string; const aDue: Int64; const aRoute: string);
+  const aChange: Boolean; const aZone, aDates: string; const aDue: Int64; const aRoute: string;
+  const aEditInInstance: Boolean);
 var
   lEvent: IMaxCronEvent;
   lObserved: TRecoveryObservations;
@@ -1326,7 +1338,7 @@ var
   lOutcome: TContinuationOutcome;
   lProvenance: TContinuationProvenance;
   lEditEnabled, lMidEnabled, lResolved: Boolean;
-  lEditNext, lMidNext, lResolvedNext, lCheckpoint, lAfterEdit, lAfterMid: TDateTime;
+  lBeforeEditNext, lEditNext, lMidNext, lResolvedNext, lCheckpoint, lAfterEdit, lAfterMid: TDateTime;
 begin
   Start;
   try
@@ -1337,14 +1349,17 @@ begin
     lEvent := BeginContinuation(aProvenance, aOutcome, aZone, aDates, lKey);
     lLocal := Length(fRuns);
     lPendingDue := (lOutcome in [boOneFound, boTwoFound]) and
-      not (lProvenance in [bpUsedInstance, bpUsedShared, bpStopped, bpDisabled]);
+      not (lProvenance in [bpUsedInstance, bpUsedShared, bpStopped, bpDisabled, bpUnnamed]);
     lRecovery := Ord(lProvenance = bpShared);
     lObserved.Reset;
     lCheckpoint := 0;
     lAfterEdit := 0;
     lAfterMid := 0;
     if lKey <> '' then lCheckpoint := Save(fA).CompletedThrough;
+    if aEditInInstance then lEvent.Scope := esInstance;
+    lBeforeEditNext := lEvent.NextSchedule;
     ApplyContinuationEdit(lEvent, aEdit, aChange);
+    if aEditInInstance then lEvent.Scope := esShared;
     lEdit := ContinuationSnapshot(lEvent);
     lEditEnabled := lEvent.Enabled;
     lEditNext := lEvent.NextSchedule;
@@ -1363,7 +1378,7 @@ begin
       Tick(fA, 36);
       Tick(fA, 37);
     end;
-    if (lKey = '') and lPendingDue then Tick(fA, 68);
+    if (lKey = '') and (aDue > 0) then Tick(fA, 68);
     lResolve := ContinuationSnapshot(lEvent);
     lResolved := lEvent.Enabled;
     lResolvedNext := lEvent.NextSchedule;
@@ -1384,13 +1399,18 @@ begin
     begin
       // Simulate the peer settling its orphan before the new scheduled occurrence.
       if lRecovery = 0 then fFake.Seed(lKey, cInstant, cInstant);
-      if lResolved then
-      begin
-        fUtcUs := aDue;
-        fMonoUs := cMonoBase + aDue - cInstant;
-        fA.TickAtUtcUs(fUtcUs);
-      end;
       lOrdinary := 1;
+    end;
+    if (lRealDue and lResolved) or ((lKey = '') and (aDue > 0)) then
+    begin
+      fUtcUs := aDue;
+      fMonoUs := cMonoBase + aDue - cInstant;
+      fA.TickAtUtcUs(fUtcUs);
+    end;
+    if lKey = '' then
+    begin
+      Assert.IsFalse(lEvent.Enabled, 'unnamed shared event stays disabled at the due');
+      Assert.AreEqual(0, Integer(Length(lObserved.Keys)), 'unnamed event does not claim shared work');
     end;
 
       TraceContinuation(Format('CRON143 ROW %d/%d/%d/%d/%s%s edit=%s mid=%s resolve=%s before=%s ' +
@@ -1402,7 +1422,9 @@ begin
     Assert.AreEqual<TDateTime>(lCheckpoint, lAfterEdit, 'unresolved edit must not advance the checkpoint');
     if not lMidEnabled then
       Assert.AreEqual<TDateTime>(lCheckpoint, lAfterMid, 'unresolved retry must not advance the checkpoint');
-    if not (lProvenance in [bpUsedInstance, bpUsedShared, bpStopped, bpDisabled]) then
+    if (lProvenance = bpUnnamed) and not aEditInInstance then
+      Assert.AreEqual<TDateTime>(lBeforeEditNext, lEditNext, 'ineligible edit leaves the previous marker intact')
+    else if not (lProvenance in [bpUsedInstance, bpUsedShared, bpStopped, bpDisabled]) then
       Assert.AreEqual<TDateTime>(0, lEditNext, 'a private retry has no public marker');
     if lOutcome = boTwoFound then
     begin
@@ -1457,6 +1479,9 @@ begin
               Format('%d/%d/%d/%d %s', [Ord(lProvenance), Ord(lOutcome), Ord(lEdit), Ord(lChange),
                 string(E.Message)]) + sLineBreak;
           end;
+    if lOutcome in [boOneFound, boTwoFound] then
+      CheckContinuationRow(Ord(bpUnnamed), Ord(lOutcome), Ord(beWeekdays), False,
+        'UTC', lDates, lDue, '/scope-during-rearm', True);
   end;
   Assert.AreEqual('', lFailures);
 end;

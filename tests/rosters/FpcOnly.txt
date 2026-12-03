@@ -1,7 +1,7 @@
 ﻿# Native test roster; regenerate explicitly with tests/Export-TestRosters.ps1.
 # SHA256 maxCron.Internal.TimeZoneNames.inc a7b2a3a92fae219595920f86868fb96a7b0e27d4d74f77556f1b975a23098d92
 # SHA256 maxCron.inc 14058025c3363d1666ed33384914e7044713ecf2c711e9a5cbc6f218fe7ae8af
-# SHA256 tests/PublicRouteReview.inc 7aef1ead2834b68451a2a5b366430f8e2d22d60e2e558b5775cfa30fa76183e5
+# SHA256 tests/PublicRouteReview.inc af8fea77f859f2b2e11c948d5a97185c630f9b835d3705886b7c7fcfb39408f3
 # SHA256 tests/data/F1LocalOverlapDeferredRows.jsonl 75a1cc6ea055aecc6c66f65352921e9bb32057c1d980c693d9a6ca294604fd40
 # SHA256 tests/data/cron-invalid.txt 9cc18bf1e5626dda87b09f66d9afb4548f8a7751d4e5d268300deea4e67b7060
 # SHA256 tests/data/cron-utils-unix-5field.txt 1d9300e89b5aea3e2638550486a546b1206f82198dd1e2682638a695673cbd39
@@ -625,7 +625,7 @@
 # SHA256 tests/unit/TestRunCoordination.pas aeccaae86c928aaf839f2dbdd44d72f550c1b9b1eaaac9fddf250a3c23e8bf26
 # SHA256 tests/unit/TestRunCoordinatorFakes.pas 3de4cca4277f2bddc809b343e7688a9eb8cd8043895b500d79cc796979d13710
 # SHA256 tests/unit/TestScheduleNext.pas 7ad62502859118b8241b94f1c66950289f8280ddd69cd77731e690224cece9ee
-# SHA256 tests/unit/TestSharedJobs.pas e01d8a1cb8da7e274d9a4867917ab308062bcea6711d060d727e3d2430902f07
+# SHA256 tests/unit/TestSharedJobs.pas 06aa203ebd3756d3e29092075a1c4a57c0f77e4cb5ec1640c1bd3c04b05e12f4
 # SHA256 tests/unit/TestSharedJobsMultiProcess.pas 007179a8ec02e49491aaa6e1cac91da6076931d2ae4f10caf13b2f3cf7bc1c35
 # SHA256 tests/unit/TestStress.pas fdffcadf9547312bfb89bf14ef1a69a5a864fed051da914ea1f3b75b4797ae5b
 # SHA256 tests/unit/TestTimeBoundaries.pas 12e6fe21e1b901e7c3eb82dcd38b69b22f6df0ee9fde0d9e90b80aa1a8d82450
