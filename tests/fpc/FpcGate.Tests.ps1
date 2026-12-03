@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Generator,
     [Parameter(Mandatory = $true)][string]$ScratchRoot,
-    [string]$Gate = (Join-Path $PSScriptRoot '..\..\build-and-run-tests-fpc.bat')
+    [string]$Gate
 )
 
 BeforeAll {
@@ -16,7 +16,7 @@ BeforeAll {
             if ($token.Groups[1].Success) { return $token.Value -replace '[^\r\n]', ' ' }
             return $token.Value
         })
-        $declaration = [regex]::Match($masked, '(?is)\bcUnits\s*:\s*array\s*\[.*?\]\s+of\s+string\s*=\s*\((.*?)\)\s*;')
+        $declaration = [regex]::Match($masked, '(?is)\bcUnits\s*:\s*array\s+of\s+string\s*=\s*\[(.*?)\]\s*;')
         if (-not $declaration.Success) { throw 'Cannot find the generator cUnits declaration' }
         # The generator used by this suite is a Windows executable.
         $windowsList = $declaration.Groups[1].Value -replace '(?is)\{\$IFDEF\s+MSWINDOWS\s*\}([^{}]*?)\{\$ELSE\s*\}[^{}]*\{\$ENDIF\s*\}', '$1'
@@ -56,17 +56,17 @@ end.
 Describe 'Registration must consume active fixture and test declarations' {
     It 'reads commented registry units and keeps the Windows conditional' {
         $source = @'
-cUnits: array[0..2] of string = (
-  'TestStart', { comment with a closing ); }
+cUnits: array of string = [
+  'TestStart', { comment with a closing ]; }
   'TestAdded', (* comment with a quoted 'name' *) // comment with a 'quote
   {$IFDEF MSWINDOWS}'TestWindows'{$ELSE}'TestUnix'{$ENDIF}
-);
+];
 '@
         (Get-RegistryUnitName $source) -join ',' | Should -BeExactly 'TestStart,TestAdded,TestWindows'
     }
 
     It 'rejects an empty registry unit list after masking comments' {
-        { Get-RegistryUnitName 'cUnits: array[0..0] of string = ({ empty });' } |
+        { Get-RegistryUnitName 'cUnits: array of string = [{ empty }];' } |
             Should -Throw '*Empty generator cUnits list*'
     }
 
@@ -116,7 +116,8 @@ Describe 'The gate rejects output aliases before writing' {
         $source = Join-Path $ScratchRoot 'path-source'
         $helperDir = Join-Path $source 'tests\fpc'
         New-Item -ItemType Directory -Path $helperDir -Force | Out-Null
-        Copy-Item -LiteralPath $Gate -Destination (Join-Path $source 'build-and-run-tests-fpc.bat')
+        $gatePath = if ($Gate) { $Gate } else { Join-Path $PSScriptRoot '..\..\build-and-run-tests-fpc.bat' }
+        Copy-Item -LiteralPath $gatePath -Destination (Join-Path $source 'build-and-run-tests-fpc.bat')
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Check-OutputPath.ps1') -Destination $helperDir
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Run-FpcGate.ps1') -Destination $helperDir
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\RosterManifest.ps1') -Destination (Join-Path $source 'tests\RosterManifest.ps1')
@@ -124,6 +125,23 @@ Describe 'The gate rejects output aliases before writing' {
         $junction = Join-Path $ScratchRoot 'source-junction'
         New-Item -ItemType Junction -Path $junction -Target $source | Out-Null
         $oldOutput = $env:MAXCRON_FPC_OUT
+        function Invoke-OutputPathGate {
+            # Windows PowerShell promotes native stderr to ErrorRecords. Keep
+            # those diagnostics and assert the child exit in the calling test.
+            $ErrorActionPreference = 'Continue'
+            $previousExitCode = Get-Variable -Name LASTEXITCODE -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+            Set-Variable -Name LASTEXITCODE -Scope Global -Value $null
+            try {
+                $messages = @(& $env:ComSpec /d /c (Join-Path $source 'build-and-run-tests-fpc.bat') 2>&1)
+                $exitCode = Get-Variable -Name LASTEXITCODE -Scope Global -ValueOnly
+                if ($null -eq $exitCode) { throw 'Output-path fixture did not report a native exit code.' }
+                [pscustomobject]@{ ExitCode = $exitCode; Messages = $messages }
+            } catch {
+                throw
+            } finally {
+                Set-Variable -Name LASTEXITCODE -Scope Global -Value $previousExitCode
+            }
+        }
     }
     AfterAll { $env:MAXCRON_FPC_OUT = $oldOutput }
     It 'rejects <Name> and creates no output' -ForEach @(
@@ -134,18 +152,30 @@ Describe 'The gate rejects output aliases before writing' {
         $destination = if ($Alias -eq 'direct') { $source } else { $junction }
         if ($Child) { $destination = Join-Path $destination 'forbidden-output\child' }
         $env:MAXCRON_FPC_OUT = $destination
-        $messages = & $env:ComSpec /d /c (Join-Path $source 'build-and-run-tests-fpc.bat') 2>&1
-        $LASTEXITCODE | Should -Be 2 -Because ($messages -join ' ')
+        $result = Invoke-OutputPathGate
+        $result.ExitCode | Should -Be 2 -Because ($result.Messages -join ' ')
         Test-Path -LiteralPath (Join-Path $source 'forbidden-output') | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $source 'check-public') | Should -BeFalse
     }
     It 'rejects a symbolic link to source and its missing child' {
         $link = Join-Path $ScratchRoot 'source-symlink'
-        New-Item -ItemType SymbolicLink -Path $link -Target $source | Out-Null
+        # mklink supports Developer Mode on Windows PowerShell 5.1 too.
+        $oldLink = $env:MAXCRON_TEST_LINK
+        $oldTarget = $env:MAXCRON_TEST_LINK_TARGET
+        try {
+            $env:MAXCRON_TEST_LINK = $link
+            $env:MAXCRON_TEST_LINK_TARGET = $source
+            $messages = @(& $env:ComSpec /d /v:off /c 'mklink /D "%MAXCRON_TEST_LINK%" "%MAXCRON_TEST_LINK_TARGET%"' 2>&1)
+            $LASTEXITCODE | Should -Be 0 -Because ($messages -join ' ')
+        } finally {
+            $env:MAXCRON_TEST_LINK = $oldLink
+            $env:MAXCRON_TEST_LINK_TARGET = $oldTarget
+        }
+        (Get-Item -LiteralPath $link).LinkType | Should -Be 'SymbolicLink'
         foreach ($destination in @($link, (Join-Path $link 'symlink-output\child'))) {
             $env:MAXCRON_FPC_OUT = $destination
-            $messages = & $env:ComSpec /d /c (Join-Path $source 'build-and-run-tests-fpc.bat') 2>&1
-            $LASTEXITCODE | Should -Be 2 -Because ($messages -join ' ')
+            $result = Invoke-OutputPathGate
+            $result.ExitCode | Should -Be 2 -Because ($result.Messages -join ' ')
         }
         Test-Path -LiteralPath (Join-Path $source 'symlink-output') | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $source 'check-public') | Should -BeFalse
@@ -158,8 +188,8 @@ Describe 'The gate rejects output aliases before writing' {
         try {
             foreach ($destination in @(($drive + '\'), ($drive + '\subst-output\child'))) {
                 $env:MAXCRON_FPC_OUT = $destination
-                $messages = & $env:ComSpec /d /c (Join-Path $source 'build-and-run-tests-fpc.bat') 2>&1
-                $LASTEXITCODE | Should -Be 2 -Because ($messages -join ' ')
+                $result = Invoke-OutputPathGate
+                $result.ExitCode | Should -Be 2 -Because ($result.Messages -join ' ')
             }
         } finally { & subst.exe $drive /d }
         Test-Path -LiteralPath (Join-Path $source 'subst-output') | Should -BeFalse
@@ -171,8 +201,8 @@ Describe 'The gate rejects output aliases before writing' {
         [IO.File]::WriteAllText((Join-Path $ScratchRoot 'short-path.txt'), "Long=$source`r`nShort=$shortPath`r`n")
         foreach ($destination in @($shortPath, (Join-Path $shortPath 'short-output\child'))) {
             $env:MAXCRON_FPC_OUT = $destination
-            $messages = & $env:ComSpec /d /c (Join-Path $source 'build-and-run-tests-fpc.bat') 2>&1
-            $LASTEXITCODE | Should -Be 2 -Because ($messages -join ' ')
+            $result = Invoke-OutputPathGate
+            $result.ExitCode | Should -Be 2 -Because ($result.Messages -join ' ')
         }
         Test-Path -LiteralPath (Join-Path $source 'short-output') | Should -BeFalse
     }
@@ -182,9 +212,9 @@ Describe 'The gate rejects output aliases before writing' {
         $externalAlias = Join-Path $ScratchRoot 'external-junction'
         New-Item -ItemType Junction -Path $externalAlias -Target $external | Out-Null
         $env:MAXCRON_FPC_OUT = Join-Path $externalAlias 'allowed-output'
-        $messages = & $env:ComSpec /d /c (Join-Path $source 'build-and-run-tests-fpc.bat') 2>&1
+        $result = Invoke-OutputPathGate
         # The deliberate compile error proves the safe destination was accepted.
-        $LASTEXITCODE | Should -Be 3 -Because ($messages -join ' ')
+        $result.ExitCode | Should -Be 3 -Because ($result.Messages -join ' ')
         $runs = @(Get-ChildItem -LiteralPath (Join-Path $external 'allowed-output') -Directory)
         $runs.Count | Should -Be 1
         $runs[0].Name | Should -Match '^run-[a-f0-9]{32}$'
