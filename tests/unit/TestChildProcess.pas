@@ -49,7 +49,9 @@ type
     procedure Start(const aMode, aLockFolder: string; aReapDescendants: Boolean = False);
     procedure StartInParentScope(const aMode, aLockFolder: string; aSentinel: NativeUInt);
     procedure LeaveToParentScope;
-    function ObserveDescendant(const aDirectory: string; aLaunchIdentity: NativeUInt): TTestChildProcess;
+    function ObserveDescendant(const aDirectory: string; const aProcessId: Cardinal): TTestChildProcess;
+    procedure VerifyDescendantLaunchIdentity(const aDescendant: TTestChildProcess;
+      const aLaunchIdentity: NativeUInt);
     function WaitForExit: Integer;
     procedure Terminate;
     property ProcessId: Cardinal read fProcessId;
@@ -126,6 +128,8 @@ function ChildQueryJob(aJob: THandle; aInfoClass: Integer; aInfo: Pointer;
   external 'kernel32.dll' name 'QueryInformationJobObject';
 function ChildIsInJob(aProcess, aJob: THandle; out aInJob: BOOL): BOOL; stdcall;
   external 'kernel32.dll' name 'IsProcessInJob';
+function ChildGetProcessId(aProcess: THandle): DWORD; stdcall;
+  external 'kernel32.dll' name 'GetProcessId';
 function ChildTerminateJob(aJob: THandle; aExitCode: DWORD): BOOL; stdcall;
   external 'kernel32.dll' name 'TerminateJobObject';
 {$ELSE}
@@ -493,23 +497,21 @@ begin
 end;
 
 function TTestChildProcess.ObserveDescendant(const aDirectory: string;
-  aLaunchIdentity: NativeUInt): TTestChildProcess;
+  const aProcessId: Cardinal): TTestChildProcess;
 {$IFDEF MSWINDOWS}
 var
   lHandle: THandle;
   lInJob: BOOL;
 {$ENDIF}
 begin
-  if aLaunchIdentity = 0 then
-    raise Exception.Create('Missing descendant launch identity');
+  if (aProcessId = 0) or (aProcessId = fProcessId) then
+    raise Exception.Create('Expected a descendant process ID');
   Result := TTestChildProcess.Create(aDirectory);
   Result.fScopeOwnsLifetime := True;
   try
     {$IFDEF MSWINDOWS}
-    // Duplicate the actual CreateProcess handle from the holder while it is
-    // alive. The duplicate grants only wait and exit-query access.
-    if not DuplicateHandle(THandle(fHandle), THandle(aLaunchIdentity), GetCurrentProcess,
-      @lHandle, SYNCHRONIZE or PROCESS_QUERY_INFORMATION, False, 0) then
+    lHandle := OpenProcess(SYNCHRONIZE or PROCESS_QUERY_INFORMATION, False, aProcessId);
+    if lHandle = 0 then
       RaiseLastOSError;
     Result.fHandle := NativeUInt(lHandle);
     if not ChildIsInJob(lHandle, THandle(fJob), lInJob) then
@@ -517,17 +519,44 @@ begin
     if not lInJob then
       raise Exception.Create('Descendant process handle is outside its launch job');
     {$ELSE}
-    // The holder supplies its fork result. The fixture can wait on that PID
-    // after the holder exits and the kernel reparents the sleeper here.
-    if (aLaunchIdentity > NativeUInt(High(Integer))) or (aLaunchIdentity = fHandle) or
-      (GetChildGroup(Integer(aLaunchIdentity)) <> Integer(fHandle)) then
+    // The fixture can wait on the verified child PID after the holder exits.
+    if (aProcessId > Cardinal(High(Integer))) or
+      (GetChildGroup(Integer(aProcessId)) <> Integer(fHandle)) then
       raise Exception.Create('Descendant PID is outside its launch group');
-    Result.fHandle := aLaunchIdentity;
+    Result.fHandle := aProcessId;
     {$ENDIF}
+    Result.fProcessId := aProcessId;
   except
     Result.Free;
     raise;
   end;
+end;
+
+procedure TTestChildProcess.VerifyDescendantLaunchIdentity(const aDescendant: TTestChildProcess;
+  const aLaunchIdentity: NativeUInt);
+{$IFDEF MSWINDOWS}
+var
+  lHandle: THandle;
+  lProcessId: Cardinal;
+{$ENDIF}
+begin
+  {$IFDEF MSWINDOWS}
+  if not DuplicateHandle(THandle(fHandle), THandle(aLaunchIdentity), GetCurrentProcess,
+    @lHandle, PROCESS_QUERY_INFORMATION, False, 0) then
+    RaiseLastOSError;
+  try
+    lProcessId := ChildGetProcessId(lHandle);
+    if lProcessId = 0 then
+      RaiseLastOSError;
+    if lProcessId <> aDescendant.ProcessId then
+      raise Exception.Create('Reported launch identity does not match the sleeper process');
+  finally
+    CloseHandle(lHandle);
+  end;
+  {$ELSE}
+  if aLaunchIdentity <> aDescendant.ProcessId then
+    raise Exception.Create('Reported launch identity does not match the sleeper process');
+  {$ENDIF}
 end;
 
 function TTestChildProcess.TryExited: Boolean;

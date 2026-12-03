@@ -22,6 +22,8 @@ uses
   {$ENDIF}
   {$IFDEF MSWINDOWS}
     {$IFDEF FPC}Windows,{$ELSE}Winapi.Windows,{$ENDIF}
+  {$ELSE}
+    {$IFDEF FPC}BaseUnix,{$ELSE}Posix.Unistd,{$ENDIF}
   {$ENDIF}
   maxCron, maxCron.Coordination, maxCron.Coordination.FileLock, maxCron.Internal.TimeZone,
   TestChildProcess, TestZoneFakes;
@@ -298,9 +300,13 @@ begin
       lReply := 'holding commands';
     end else if aSleeper then
     begin
-      if lCommand <> 'ping' then
+      if lCommand = 'process-id' then
+        lReply := UIntToStr(Cardinal(
+          {$IFDEF MSWINDOWS}GetCurrentProcessId{$ELSEIF Defined(FPC)}fpGetPid{$ELSE}getpid{$IFEND}))
+      else if lCommand = 'ping' then
+        lReply := 'alive'
+      else
         raise Exception.Create('Unexpected sleeper command: ' + lCommand);
-      lReply := 'alive';
     end else begin
       lReply := Execute(lCommand);
     end;

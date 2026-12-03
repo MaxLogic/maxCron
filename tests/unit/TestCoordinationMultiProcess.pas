@@ -318,13 +318,19 @@ end;
 procedure TTestCoordinationMultiProcess.ObserveSleeperExit;
 var
   lIdentity: UInt64;
+  lSleeperPid: Cardinal;
 begin
+  // The actual sleeper answers in its own unique command directory. Keep an
+  // observer for teardown even if the holder then reports the wrong identity.
+  Assert.IsTrue(TryStrToUInt(fSleeper.Request('process-id'), lSleeperPid) and (lSleeperPid <> 0),
+    'Invalid process ID from sleeper');
+  fSleeperExit := fHolder.ObserveDescendant(fSleeperDirectory, lSleeperPid);
   Assert.IsTrue(TryStrToUInt64(fHolder.Request('sleeper-launch-identity'), lIdentity),
     'Invalid sleeper launch identity');
   {$IF SizeOf(Pointer) = 4}
   Assert.IsTrue(lIdentity <= High(NativeUInt), 'Sleeper launch identity overflow');
   {$IFEND}
-  fSleeperExit := fHolder.ObserveDescendant(fSleeperDirectory, NativeUInt(lIdentity));
+  fHolder.VerifyDescendantLaunchIdentity(fSleeperExit, NativeUInt(lIdentity));
 end;
 
 function TTestCoordinationMultiProcess.SleeperLifeLockHeld: Boolean;
