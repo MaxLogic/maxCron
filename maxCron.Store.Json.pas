@@ -477,11 +477,31 @@ procedure TScheduleJsonObject.PutSignedArray(const aName: string; const aValues:
 var
   i: Integer;
   lArray: TJSONArray;
+  {$IFNDEF FPC}
+  lItem: TJSONString;
+  {$ENDIF}
 begin
   lArray := TJSONArray.Create;
-  fObject.{$IFDEF FPC}Add{$ELSE}AddPair{$ENDIF}({$IFDEF FPC}UTF8Encode(aName){$ELSE}aName{$ENDIF}, lArray);
+  try
+    fObject.{$IFDEF FPC}Add{$ELSE}AddPair{$ENDIF}({$IFDEF FPC}UTF8Encode(aName){$ELSE}aName{$ENDIF}, lArray);
+  except
+    lArray.Free;
+    raise;
+  end;
   for i := 0 to High(aValues) do
-    lArray.{$IFDEF FPC}Add(UTF8Encode(CronIntToStr(aValues[i]))){$ELSE}AddElement(TJSONString.Create(CronIntToStr(aValues[i]))){$ENDIF};
+  begin
+    {$IFDEF FPC}
+    lArray.Add(UTF8Encode(CronIntToStr(aValues[i])));
+    {$ELSE}
+    lItem := TJSONString.Create(CronIntToStr(aValues[i]));
+    try
+      lArray.AddElement(lItem);
+    except
+      lItem.Free;
+      raise;
+    end;
+    {$ENDIF}
+  end;
 end;
 
 function TScheduleJsonObject.ReadText(const aName: string; aRequired: Boolean): string;

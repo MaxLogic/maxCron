@@ -5693,6 +5693,130 @@ begin
     lReplay.Free;
     Finish;
   end;
+
+  // Part 5g: Live omSerializeCoalesce due arriving while detached B is queued behind detached A must not overwrite B.
+  Start;
+  lEntered1 := TEvent.Create(nil, True, False, '');
+  lReleaseWorkers := TEvent.Create(nil, True, False, '');
+  lSlotsLock := TCriticalSection.Create;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    lSeedRow := Default(TMaxCronPersistedEvent);
+    lSeedRow.Name := 'detached-coalesce-protect';
+    lSeedRow.EventPlan := '@every 1s';
+    lSeedRow.Enabled := True;
+    lSeedRow.InvokeMode := imThread;
+    lSeedRow.OverlapMode := omSerializeCoalesce;
+    lSeedRow.CompletedThrough := CronInstantUsToDateTime(fBase + 2000000);
+    lSeedRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lSeedRow.DetachedIntervalDueUtcMs := [lBaseMs + 1000, lBaseMs + 2000];
+    fStore.Save([lSeedRow]);
+    Inc(fNow, 3500000);
+    Inc(fMono, 3500000);
+    lSlots := nil;
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          var
+            lUtcUs, lMonoUs, lSlotMs: Int64;
+          begin
+            Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+            lSlotMs := lUtcUs div cCronUsPerMs;
+            lSlotsLock.Acquire;
+            try
+              lSlots := lSlots + [lSlotMs];
+            finally
+              lSlotsLock.Release;
+            end;
+            if lSlotMs = lBaseMs + 1000 then
+            begin
+              lEntered1.SetEvent;
+              lReleaseWorkers.WaitFor(10000);
+            end;
+          end;
+      end));
+    fCron.TickAtUtcUs(fNow);
+    Assert.IsTrue(lEntered1.WaitFor(10000) = wrSignaled, 'detached A started');
+    lReleaseWorkers.SetEvent;
+    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lSlots,
+      'live coalescing arrival must not overwrite queued detached occurrence B');
+  finally
+    lReleaseWorkers.SetEvent;
+    Finish;
+    lSlotsLock.Free;
+    lEntered1.Free;
+    lReleaseWorkers.Free;
+  end;
+
+  // Part 5h: Inline main-thread unlimited omSerializeCoalesce expired batch journals all 3 slots when saved in callback 1.
+  Start;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 3000000);
+    fEvent.InvokeMode := imMainThread;
+    fEvent.OverlapMode := omSerializeCoalesce;
+    lSlots := nil;
+    lCallbackCount := 0;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        CollectIntervalIdentity(lSlots);
+        Inc(lCallbackCount);
+        if lCallbackCount = 1 then
+          lSavedRow := Saved;
+      end;
+    fEvent.Run;
+    Advance(4000000);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lSlots,
+      'inline expired omSerializeCoalesce batch runs all 3 slots live');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lSavedRow.DetachedIntervalDueUtcMs,
+      'inline expired omSerializeCoalesce batch must journal all 3 slots, not drop middle slot');
+  finally
+    Finish;
+  end;
+
+  // Part 5i: Expired batch where callback 1 shifts host zone past ValidTo journals only started +1s, not rejected +2s/+3s.
+  Start;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 3000000);
+    fEvent.InvokeMode := imMainThread;
+    fEvent.OverlapMode := omAllowOverlap;
+    lSlots := nil;
+    lCallbackCount := 0;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        CollectIntervalIdentity(lSlots);
+        Inc(lCallbackCount);
+        if lCallbackCount = 1 then
+        begin
+          // Shift host zone to UTC+2 so local ValidTo moves 2h earlier in UTC, before +2s and +3s.
+          SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+            CreateCronZone('shifted +02', TCronFixedZoneSource.Create(2 * 3600000))));
+          lSavedRow := Saved;
+        end;
+      end;
+    fEvent.Run;
+    Advance(4000000);
+    AssertIntervalSlots([lBaseMs + 1000], lSlots, 'live expired batch rejects +2s and +3s after host offset shift');
+    Assert.IsFalse(lSavedRow.Enabled, 'expired event stays disabled in snapshot');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots([lBaseMs + 1000], lSavedRow.DetachedIntervalDueUtcMs,
+      'expired batch journal excludes unstarted slots made ineligible by host-zone shift');
+  finally
+    Finish;
+  end;
 end;
 
 procedure TTestRestartCatchUp.DetachedJournalValidationAndLegacyFallback;
