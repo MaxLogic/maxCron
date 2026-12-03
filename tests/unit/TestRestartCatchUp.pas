@@ -5105,7 +5105,7 @@ var
   lEvent: IMaxCronEvent;
   lPublisher: TThread;
   lPublished, lEntered1, lSlot2Held, lEntered3, lReleaseWorkers: TEvent;
-  lAction, lCallbackCount, lAdmissions, lHoldSlot2, lFreshCalls: Integer;
+  lAction, lCallbackCount, lAdmissions, lHoldSlot2, lFreshCalls, lActiveWorkers, lMaxConcurrent: Integer;
   lSlotsLock: TCriticalSection;
 begin
   // Part 1: Second save before first tick and mid-batch during detached replay.
@@ -5527,6 +5527,170 @@ begin
     Assert.AreEqual(1, lFreshCalls, 'ordinary interval due in same pass must invoke updated callback');
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000], lSlots, 'detached and ordinary slots both delivered');
   finally
+    Finish;
+  end;
+
+  // Part 5d: Expired omSerializeCoalesce with limit 2 saves [1s, 3s] (not [1s, 2s]) when saved before +3s admission.
+  Start;
+  lEntered1 := TEvent.Create(nil, True, False, '');
+  lReleaseWorkers := TEvent.Create(nil, True, False, '');
+  lSlotsLock := TCriticalSection.Create;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    fEvent.EventPlan := '@every 1s limit 2';
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 3000000);
+    fEvent.InvokeMode := imThread;
+    fEvent.OverlapMode := omSerializeCoalesce;
+    lSlots := nil;
+    lAdmissions := 0;
+    lSavedRow := Default(TMaxCronPersistedEvent);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lUtcUs, lMonoUs: Int64;
+      begin
+        Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+        lSlotsLock.Acquire;
+        try
+          lSlots := lSlots + [lUtcUs div cCronUsPerMs];
+        finally
+          lSlotsLock.Release;
+        end;
+        if (lUtcUs div cCronUsPerMs) = lBaseMs + 1000 then
+        begin
+          lEntered1.SetEvent;
+          lReleaseWorkers.WaitFor(10000);
+        end;
+      end;
+    SetMaxCronAdmissionHook(
+      procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+      var
+        lOrd: Integer;
+      begin
+        if aPoint = cCronBeforeExecutionForTests then
+        begin
+          lOrd := TInterlocked.Increment(lAdmissions);
+          if lOrd = 2 then
+            Assert.IsTrue(lEntered1.WaitFor(10000) = wrSignaled, 'coalesce +1s entered before +2s')
+          else if lOrd = 3 then
+          begin
+            // +1s is running, +2s holds the follower reservation, +3s is about to coalesce over +2s.
+            lSavedRow := Saved;
+          end;
+        end;
+      end);
+    fEvent.Run;
+    Inc(fNow, 4000000);
+    Inc(fMono, 4000000);
+    fCron.TickAtUtcUs(fNow);
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 3000], lSlots, 'live coalescing delivered +1s and +3s');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 3000], lSavedRow.DetachedIntervalDueUtcMs,
+      'coalesced expired save must journal +1s and +3s, not superseded +2s');
+  finally
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    Finish;
+    lSlotsLock.Free;
+    lEntered1.Free;
+    lReleaseWorkers.Free;
+  end;
+
+  // Part 5e: omSerialize preserves one-at-a-time FIFO execution across detached replay.
+  Start;
+  lSlotsLock := TCriticalSection.Create;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    lSeedRow := Default(TMaxCronPersistedEvent);
+    lSeedRow.Name := 'detached-serialized';
+    lSeedRow.EventPlan := '@every 1s';
+    lSeedRow.Enabled := False;
+    lSeedRow.InvokeMode := imThread;
+    lSeedRow.OverlapMode := omSerialize;
+    lSeedRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lSeedRow.DetachedIntervalDueUtcMs := [lBaseMs + 1000, lBaseMs + 2000];
+    fStore.Save([lSeedRow]);
+    lSlots := nil;
+    lActiveWorkers := 0;
+    lMaxConcurrent := 0;
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          var
+            lNowActive: Integer;
+            lUtcUs, lMonoUs: Int64;
+          begin
+            lNowActive := TInterlocked.Increment(lActiveWorkers);
+            lSlotsLock.Acquire;
+            try
+              if lNowActive > lMaxConcurrent then lMaxConcurrent := lNowActive;
+              Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+              lSlots := lSlots + [lUtcUs div cCronUsPerMs];
+            finally
+              lSlotsLock.Release;
+            end;
+            TThread.Sleep(50);
+            TInterlocked.Decrement(lActiveWorkers);
+          end;
+      end));
+    fCron.TickAtUtcUs(fNow);
+    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    Assert.AreEqual(1, lMaxConcurrent, 'omSerialize detached replay must execute one callback at a time');
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000], lSlots, 'omSerialize detached replay keeps FIFO order');
+  finally
+    Finish;
+    lSlotsLock.Free;
+  end;
+
+  // Part 5f: Host time-zone change moving ValidFrom past a started callback still journals it.
+  Start;
+  lReplay := nil;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.ValidFrom := CronInstantUsToDateTime(fBase + 1000000);
+    lCallbackCount := 0;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lCallbackCount);
+        if lCallbackCount = 1 then
+        begin
+          // Shift host zone to UTC-2 so the same local ValidFrom moves 2h later in UTC, past +1s.
+          SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+            CreateCronZone('shifted -02', TCronFixedZoneSource.Create(-2 * 3600000))));
+          lSavedRow := Saved;
+        end;
+      end;
+    fEvent.Run;
+    Advance(1500000);
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion,
+      'host zone shift moving ValidFrom past started callback must journal it');
+    AssertIntervalSlots([lBaseMs + 1000], lSavedRow.DetachedIntervalDueUtcMs,
+      'started callback before shifted ValidFrom is journaled');
+    lReplay := TmaxCron.Create(ctPortable);
+    lReplay.ScheduleStore := fStore;
+    lSlots := nil;
+    Assert.AreEqual(1, lReplay.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            CollectIntervalIdentity(lSlots);
+          end;
+      end));
+    lReplay.TickAtUtcUs(fNow);
+    AssertIntervalSlots([lBaseMs + 1000], lSlots, 'journaled callback replays despite shifted ValidFrom');
+  finally
+    lReplay.Free;
     Finish;
   end;
 end;

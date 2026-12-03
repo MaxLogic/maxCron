@@ -130,7 +130,13 @@ begin
     if fIndices.TryGetValue(aEventId, lIndex) then
       fHeap[lIndex] := lEntry
     else begin
-      lIndex := fHeap.Add(lEntry); fIndices.Add(aEventId, lIndex);
+      lIndex := fHeap.Add(lEntry);
+      try
+        fIndices.Add(aEventId, lIndex);
+      except
+        fHeap.Delete(lIndex);
+        raise;
+      end;
     end;
     SiftDown(SiftUp(lIndex));
     Result := (not lHadTop) or (lOldTop.EventId <> fHeap[0].EventId) or
@@ -173,6 +179,9 @@ begin
   aIds.Clear;
   fLock.Acquire;
   try
+    // Reserve capacity before mutating the heap so a growth failure cannot drop wakes.
+    if aIds.Capacity < fHeap.Count then
+      aIds.Capacity := fHeap.Count;
     while (fHeap.Count > 0) and (fHeap[0].WakeUs <= aNowUs) do
     begin
       aIds.Add(fHeap[0].EventId); RemoveAt(0);

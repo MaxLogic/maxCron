@@ -506,6 +506,7 @@ type
     fDefaultsLock: TCriticalSection;
     fUsePooledThreadDispatch: Boolean;
     fTimer: ICronTickSource;
+    fIntervalWakesDirty: Integer;
     fIntervalQueue: TCronDeadlineQueue;
     fLastCronPassKey: Int64;
     fCronHostZone: ICronZoneRules;
@@ -646,6 +647,8 @@ type
     procedure DispatchTickAt(const aClock: TIntervalPassClock; const aCalendarOncePerSecond: Boolean);
     procedure RestoreIntervalWakes(const aSnapshot: TArray<IMaxCronEvent>);
     procedure RestoreIntervalWakesByIds(const aIds: TList<Int64>);
+    procedure RepairIntervalWakesIfNeeded;
+    procedure MarkIntervalWakesDirty;
     procedure ProcessIntervalSnapshot(const aSnapshot: TArray<IMaxCronEvent>;
       const aClock: TIntervalPassClock; var aDispatchError: TObject);
     procedure RunIntervalSnapshot(const aSnapshot: TArray<IMaxCronEvent>;
@@ -1066,6 +1069,7 @@ type
     function GetCallbackDepth: Integer;
     procedure Attach(const aOwner: TmaxCron);
     procedure MarkHeapDirty;
+    procedure MarkIntervalWakesDirty;
     procedure PublishIntervalWake(const aEventId, aWakeUs: Int64; const aHasDeadline: Boolean);
     procedure KeepAsyncAlive(const aAsync: IInterface);
     procedure ReleaseAsyncAlive(const aAsync: IInterface);
@@ -1121,6 +1125,7 @@ type
     procedure DecrementCallbackDepth;
     function GetCallbackDepth: Integer;
     procedure MarkHeapDirty;
+    procedure MarkIntervalWakesDirty;
     procedure PublishIntervalWake(const aEventId, aWakeUs: Int64; const aHasDeadline: Boolean);
     procedure KeepAsyncAlive(const aAsync: IInterface);
     procedure ReleaseAsyncAlive(const aAsync: IInterface);
@@ -1313,15 +1318,18 @@ type
       const aDueUtcUs: Int64 = Low(Int64); const aIntervalGeneration: UInt64 = 0;
       const aBatchAnchorMs: Int64 = 0; const aSelectedBeforeExpiry: Boolean = False;
       const aDetachedReplay: Boolean = False): UInt64;
-    function IsDetachedIntervalEntryLocked(const aIndex: Integer): Boolean;
+    function IsDetachedIntervalEntryLocked(const aIndex: Integer;
+      const aHostZone: ICronZoneRules): Boolean;
     function HasPendingDetachedIntervalLocked: Boolean;
     function DetachedTicketEligibleLocked(const aSeq: UInt64): Boolean;
     procedure RevokeDetachedIntervalTicketsLocked;
     procedure CollectDetachedIntervalDueUtcMsLocked(const aClockCoherent: Boolean;
-      const aUtcUs, aMonoUs: Int64; out aDueUtcMs: TArray<Int64>);
+      const aUtcUs, aMonoUs: Int64; const aHostZone: ICronZoneRules;
+      out aDueUtcMs: TArray<Int64>);
     function PersistenceCheckpointLocked(const aClockCoherent: Boolean;
-      const aUtcUs, aMonoUs: Int64; out aEarliestUtcUs: Int64;
-      out aSkippedSettledStarts: UInt64; out aHasNonDetachedUnsettled: Boolean): Int64;
+      const aUtcUs, aMonoUs: Int64; const aHostZone: ICronZoneRules;
+      out aEarliestUtcUs: Int64; out aSkippedSettledStarts: UInt64;
+      out aHasNonDetachedUnsettled: Boolean): Int64;
     procedure MarkSettledThroughLocked(const aThroughUs: Int64);
     procedure DrainSettledPrefixLocked;
     procedure MarkExecutionStartedLocked(const aSeq: UInt64);
@@ -1444,7 +1452,8 @@ type
     procedure ProbeSharedRecovery(const aCoordinator: IMaxCronRunCoordinator;
       const aCoordinatorGeneration: Int64);
     procedure ExecuteOnce(const aExecution: TCronExecution);
-    function IntervalTicketEligibleLocked(const aSeq: UInt64): Boolean;
+    function IntervalTicketEligibleLocked(const aSeq: UInt64;
+      const aHostZone: ICronZoneRules = nil): Boolean;
     function CronTicketNeedsEligibilityCheckLocked(const aTicket: TCronDispatchTicket): Boolean;
     function CronTicketEligibleLocked(const aTicket: TCronDispatchTicket; const aHostZone: ICronZoneRules): Boolean;
     function TicketReservedLocked(const aTicket: TCronDispatchTicket): Boolean;
@@ -2627,9 +2636,11 @@ begin
     Result := aInstalledUtcUs;
 end;
 
-function TmaxCronEvent.IsDetachedIntervalEntryLocked(const aIndex: Integer): Boolean;
+function TmaxCronEvent.IsDetachedIntervalEntryLocked(const aIndex: Integer;
+  const aHostZone: ICronZoneRules): Boolean;
 var
   lEntry: TCronSettleEntry;
+  lSeq: UInt64;
 begin
   lEntry := fSettleEntries[aIndex];
   if lEntry.Settled then Exit(False);
@@ -2642,9 +2653,10 @@ begin
     if not fAutomaticallyDisabled then Exit(True);
     Exit(lEntry.ExecutionStarted or lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry);
   end;
-  // Every schedule-resetting edit on an enabled interval bumps fIntervalRunGeneration,
-  // changes fScheduleKind, or clears FEnabled, so matching active entries are not detached.
-  Result := False;
+  lSeq := fSettleHeadSeq + UInt64(aIndex);
+  // Retain the eligibility check with caller-resolved zone rules so a host
+  // time-zone shift that moves ValidFrom past a started callback still journals it.
+  Result := lEntry.ExecutionStarted and not IntervalTicketEligibleLocked(lSeq, aHostZone);
 end;
 
 function TmaxCronEvent.HasPendingDetachedIntervalLocked: Boolean;
@@ -2685,13 +2697,14 @@ begin
 end;
 
 procedure TmaxCronEvent.CollectDetachedIntervalDueUtcMsLocked(const aClockCoherent: Boolean;
-  const aUtcUs, aMonoUs: Int64; out aDueUtcMs: TArray<Int64>);
+  const aUtcUs, aMonoUs: Int64; const aHostZone: ICronZoneRules;
+  out aDueUtcMs: TArray<Int64>);
 var
-  lCount, i: Integer;
+  lCount, lLastUnreservedIndex, i: Integer;
   lEntry: TCronSettleEntry;
   lDueUs: Int64;
   lLimit, lUnreservedBudget: LongWord;
-  lUseLimit: Boolean;
+  lUseLimit, lHasReservedFollower, lCoalesceActive: Boolean;
 begin
   aDueUtcMs := nil;
   lLimit := GetExecutionLimitLocked;
@@ -2700,12 +2713,35 @@ begin
     lUnreservedBudget := lLimit - fNumOfDue
   else
     lUnreservedBudget := 0;
-  lCount := Length(fDetachedPendingUtcMs);
+  lLastUnreservedIndex := -1;
+  lHasReservedFollower := False;
   for i := 0 to fSettleEntries.Count - 1 do
-    if IsDetachedIntervalEntryLocked(i) then
+    if IsDetachedIntervalEntryLocked(i, aHostZone) then
     begin
       lEntry := fSettleEntries[i];
-      if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
+      if not lEntry.DetachedReplay and not lEntry.ExecutionStarted then
+      begin
+        if lEntry.ExecutionReserved then
+          lHasReservedFollower := True
+        else
+          lLastUnreservedIndex := i;
+      end;
+    end;
+  // When omSerializeCoalesce has unreserved slots queued after a follower, live
+  // dispatch coalesces them onto the follower reservation and keeps the last one.
+  lCoalesceActive := (fOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and
+    (lLastUnreservedIndex >= 0) and
+    (lHasReservedFollower or not lUseLimit or (lUnreservedBudget > 0));
+  lCount := Length(fDetachedPendingUtcMs);
+  for i := 0 to fSettleEntries.Count - 1 do
+    if IsDetachedIntervalEntryLocked(i, aHostZone) then
+    begin
+      lEntry := fSettleEntries[i];
+      if lCoalesceActive then
+      begin
+        if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and (i <> lLastUnreservedIndex) then
+          Continue;
+      end else if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
       begin
         if lUseLimit and (lUnreservedBudget = 0) then Continue;
         if lUseLimit then Dec(lUnreservedBudget);
@@ -2725,10 +2761,14 @@ begin
   else
     lUnreservedBudget := 0;
   for i := 0 to fSettleEntries.Count - 1 do
-    if IsDetachedIntervalEntryLocked(i) then
+    if IsDetachedIntervalEntryLocked(i, aHostZone) then
     begin
       lEntry := fSettleEntries[i];
-      if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
+      if lCoalesceActive then
+      begin
+        if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and (i <> lLastUnreservedIndex) then
+          Continue;
+      end else if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
       begin
         if lUseLimit and (lUnreservedBudget = 0) then Continue;
         if lUseLimit then Dec(lUnreservedBudget);
@@ -2743,8 +2783,9 @@ begin
 end;
 
 function TmaxCronEvent.PersistenceCheckpointLocked(const aClockCoherent: Boolean;
-  const aUtcUs, aMonoUs: Int64; out aEarliestUtcUs: Int64;
-  out aSkippedSettledStarts: UInt64; out aHasNonDetachedUnsettled: Boolean): Int64;
+  const aUtcUs, aMonoUs: Int64; const aHostZone: ICronZoneRules;
+  out aEarliestUtcUs: Int64; out aSkippedSettledStarts: UInt64;
+  out aHasNonDetachedUnsettled: Boolean): Int64;
 var
   lDueUs, lPredecessorUs, lBoundUs, lEffectiveThrough: Int64;
   lEntry: TCronSettleEntry;
@@ -2759,7 +2800,7 @@ begin
   aHasNonDetachedUnsettled := False;
   lEffectiveThrough := fCompletedThroughUtcUs;
   i := 0;
-  while (i < fSettleEntries.Count) and (fSettleEntries[i].Settled or IsDetachedIntervalEntryLocked(i)) do
+  while (i < fSettleEntries.Count) and (fSettleEntries[i].Settled or IsDetachedIntervalEntryLocked(i, aHostZone)) do
   begin
     if fSettleEntries[i].Settled then
     begin
@@ -2773,7 +2814,7 @@ begin
   if not aClockCoherent and (fScheduleKind = TCronScheduleKind.Interval) then
   begin
     for i := 0 to fSettleEntries.Count - 1 do
-      if not fSettleEntries[i].Settled and not IsDetachedIntervalEntryLocked(i) then
+      if not fSettleEntries[i].Settled and not IsDetachedIntervalEntryLocked(i, aHostZone) then
       begin
         aHasNonDetachedUnsettled := True;
         Break;
@@ -2793,7 +2834,7 @@ begin
   begin
     lEntry := fSettleEntries[i];
     if lEntry.Settled then Continue;
-    lDetached := IsDetachedIntervalEntryLocked(i);
+    lDetached := IsDetachedIntervalEntryLocked(i, aHostZone);
     if lDetached then Continue;
     aHasNonDetachedUnsettled := True;
     lDueUs := lEntry.DueUtcUs;
@@ -2969,6 +3010,7 @@ var
   lOnEvent: TmaxCronNotifyEvent;
   lOnProc: TmaxCronNotifyProc;
   lInvokeMode: TmaxCronInvokeMode;
+  lOverlap, lDispatchOverlap: TmaxCronOverlapMode;
   lTickets: TArray<TCronDispatchTicket>;
   lDueUs: Int64;
   lOldCount, i, j, lCount: Integer;
@@ -2977,7 +3019,6 @@ begin
   lTickets := nil;
   lOnEvent := nil;
   lOnProc := nil;
-  lInvokeMode := TmaxCronInvokeMode.imDefault;
   fLock.Acquire;
   try
     if fPendingDestroy or fPaused or (Length(fDetachedPendingUtcMs) = 0) or
@@ -2985,6 +3026,7 @@ begin
     lOnEvent := FOnScheduleEvent;
     lOnProc := FOnScheduleProc;
     lInvokeMode := fInvokeMode;
+    lOverlap := fOverlapMode;
     lCount := Length(fDetachedPendingUtcMs);
     SetLength(lTickets, lCount);
     if fSettleEntries.Capacity < fSettleEntries.Count + lCount then
@@ -3009,19 +3051,31 @@ begin
     end;
     fDetachedPendingUtcMs := nil;
     fDetachedWakeUs := 0;
-    PublishIntervalWakeLocked;
+    try
+      PublishIntervalWakeLocked;
+    except
+      // Never abandon opened detached tickets if wake queue growth fails; repair on next tick.
+      if aDispatchError = nil then
+        aDispatchError := TObject(AcquireExceptionObject);
+      if fSharedState <> nil then
+        fSharedState.MarkIntervalWakesDirty;
+    end;
   finally
     fLock.Release;
   end;
   if lInvokeMode = TmaxCronInvokeMode.imDefault then
     if (fSharedState = nil) or not fSharedState.TryGetDefaultInvokeMode(lInvokeMode) then
       lInvokeMode := TmaxCronInvokeMode.imMainThread;
+  // Preserve one-at-a-time execution for serialized jobs while never skipping or
+  // coalescing already-owed detached occurrences.
+  if lOverlap in [TmaxCronOverlapMode.omSerialize, TmaxCronOverlapMode.omSerializeCoalesce] then
+    lDispatchOverlap := TmaxCronOverlapMode.omSerialize
+  else
+    lDispatchOverlap := TmaxCronOverlapMode.omAllowOverlap;
   for i := 0 to High(lTickets) do
   begin
     try
-      // Journaled detached occurrences were already owed before replacement and must not
-      // be skipped or coalesced by the replacement schedule's overlap mode.
-      case DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, TmaxCronOverlapMode.omAllowOverlap, lTickets[i]) of
+      case DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, lDispatchOverlap, lTickets[i]) of
         TCronAdmission.cadNotAdmitted: FinishDispatch(lTickets[i], False);
         TCronAdmission.cadClosed: FinishDispatch(lTickets[i], True);
       end;
@@ -5060,6 +5114,19 @@ begin
     Exit;
   try
     lOwner.MarkHeapDirty;
+  finally
+    ReleaseOwner;
+  end;
+end;
+
+procedure TCronSharedState.MarkIntervalWakesDirty;
+var
+  lOwner: TmaxCron;
+begin
+  if not TryAcquireOwner(lOwner) then
+    Exit;
+  try
+    lOwner.MarkIntervalWakesDirty;
   finally
     ReleaseOwner;
   end;
@@ -7298,6 +7365,7 @@ var
   lSkippedSettledStarts: UInt64;
   lClockCoherent, lHasNonDetachedUnsettled: Boolean;
   lDetachedDueUtcMs: TArray<Int64>;
+  lHostZone: ICronZoneRules;
 begin
   Result := 0;
   lStore := GetScheduleStore;
@@ -7305,6 +7373,8 @@ begin
     Exit;
 
   lSnapshot := Snapshot;
+  // Resolve the host system time-zone rules outside all scheduler locks.
+  lHostZone := CronSystemZoneRules;
   SetLength(lStates, Length(lSnapshot));
   // P6-02b: one capture attempt sequence per save, shared by every event.
   // Corrections after its final UTC2 belong to the documented after-save case.
@@ -7382,14 +7452,14 @@ begin
         lState.NextScheduleNeedsResolve := lCronEvent.fContinuationKind = TCronContinuationKind.cckActive;
         if lCronEvent.fContinuationKind = TCronContinuationKind.cckRearm then lState.NextSchedule := 0;
         lCronEvent.CollectDetachedIntervalDueUtcMsLocked(
-          lClockCoherent, lSaveUtcUs, lSaveMonoUs, lDetachedDueUtcMs);
+          lClockCoherent, lSaveUtcUs, lSaveMonoUs, lHostZone, lDetachedDueUtcMs);
         if Length(lDetachedDueUtcMs) > 0 then
         begin
           lState.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
           lState.DetachedIntervalDueUtcMs := lDetachedDueUtcMs;
         end;
         lCheckpointUs := lCronEvent.PersistenceCheckpointLocked(
-          lClockCoherent, lSaveUtcUs, lSaveMonoUs, lEarliestUtcUs,
+          lClockCoherent, lSaveUtcUs, lSaveMonoUs, lHostZone, lEarliestUtcUs,
           lSkippedSettledStarts, lHasNonDetachedUnsettled);
         lState.CompletedThrough := CronInstantUsToDateTime(lCheckpointUs);
         if (lCheckpointUs = 0) and (lEarliestUtcUs <> High(Int64)) and
@@ -8049,6 +8119,8 @@ var
 begin
   if IsShutdownRequested or (TInterlocked.CompareExchange(fTickQueued, 0, 0) <> 0) then
     Exit(High(Int64));
+  if TInterlocked.CompareExchange(fIntervalWakesDirty, 0, 0) <> 0 then
+    Exit(0);
   lUtcUs := SchedulerUtcNowUs;
   lKey := CronPassKey(lUtcUs);
   if lKey <> TInterlocked.Read(fLastCronPassKey) then
@@ -8083,6 +8155,12 @@ begin
   end;
 end;
 
+procedure TmaxCron.MarkIntervalWakesDirty;
+begin
+  TInterlocked.Exchange(fIntervalWakesDirty, 1);
+  WakeTimer;
+end;
+
 procedure TmaxCron.RestoreIntervalWakes(const aSnapshot: TArray<IMaxCronEvent>);
 var
   lEvent: TmaxCronEvent;
@@ -8095,6 +8173,7 @@ begin
     try
       RestoreIntervalWakeSingle(lEvent);
     except
+      TInterlocked.Exchange(fIntervalWakesDirty, 1);
       if lFirstError = nil then
         lFirstError := TObject(AcquireExceptionObject);
     end;
@@ -8124,6 +8203,7 @@ begin
     try
       RestoreIntervalWakeSingle(lEvent);
     except
+      TInterlocked.Exchange(fIntervalWakesDirty, 1);
       if lFirstError = nil then
         lFirstError := TObject(AcquireExceptionObject);
     end;
@@ -8131,6 +8211,20 @@ begin
   end;
   if lFirstError <> nil then
     raise lFirstError;
+end;
+
+procedure TmaxCron.RepairIntervalWakesIfNeeded;
+var
+  lSnapshot: TArray<IMaxCronEvent>;
+begin
+  if TInterlocked.CompareExchange(fIntervalWakesDirty, 0, 1) <> 1 then Exit;
+  try
+    lSnapshot := Snapshot;
+    RestoreIntervalWakes(lSnapshot);
+  except
+    TInterlocked.Exchange(fIntervalWakesDirty, 1);
+    raise;
+  end;
 end;
 
 procedure TmaxCron.ProcessIntervalSnapshot(const aSnapshot: TArray<IMaxCronEvent>;
@@ -8193,6 +8287,7 @@ var
   lWakeUs: Int64;
 begin
   if IsShutdownRequested then Exit;
+  RepairIntervalWakesIfNeeded;
   if not fIntervalQueue.TryPeek(lWakeUs) or (lWakeUs > aClock.MonoUs) then Exit;
   lIds := TList<Int64>.Create;
   try
@@ -10159,7 +10254,8 @@ begin
   end;
 end;
 
-function TmaxCronEvent.IntervalTicketEligibleLocked(const aSeq: UInt64): Boolean;
+function TmaxCronEvent.IntervalTicketEligibleLocked(const aSeq: UInt64;
+  const aHostZone: ICronZoneRules): Boolean;
 var
   lWindow: TCronIntervalWindow;
   lEntry: TCronSettleEntry;
@@ -10173,7 +10269,10 @@ begin
     (not FEnabled and not (fAutomaticallyDisabled and (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry))) then Exit;
   if (FValidFrom = 0) and (FValidTo = 0) then Exit(True);
   lSlotMs := CronFloorDiv(lEntry.DueUtcUs, cCronUsPerMs);
-  lWindow := CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo);
+  if aHostZone <> nil then
+    lWindow := CronIntervalWindow(aHostZone, FValidFrom, FValidTo)
+  else
+    lWindow := CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo);
   lIndex := (lSlotMs - lEntry.IntervalBatchAnchorMs) div fIntervalMs;
   lFrom := 0;
   // A tightened upper bound can end the batch before a fold returns a later
@@ -10627,7 +10726,7 @@ begin
           lSlotAdmitted := False;
           try
             {$IFDEF MAXCRON_TESTS}
-            if Assigned(gMaxCronAdmissionHook) then
+            if not aTicket.DetachedInterval and Assigned(gMaxCronAdmissionHook) then
               gMaxCronAdmissionHook(Self, cCronSlotAcquiredForTests);
             {$ENDIF}
             if fPendingExecutions.Count > 0 then
