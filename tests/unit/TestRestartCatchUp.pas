@@ -5096,6 +5096,17 @@ begin
 end;
 
 procedure TTestRestartCatchUp.DetachedJournalSecondSaveAndPostRestoreRevocation;
+
+  procedure WaitLiveDrain(const aCron: TmaxCron; const aMessage: string);
+  var
+    lStarted: UInt64;
+  begin
+    lStarted := TThread.GetTickCount64;
+    while (GetMaxCronLiveExecutionsForTests(aCron) > 0) and (TThread.GetTickCount64 - lStarted < 10000) do
+      TThread.Sleep(1);
+    Assert.AreEqual(0, GetMaxCronLiveExecutionsForTests(aCron), aMessage);
+  end;
+
 var
   lBaseMs: Int64;
   lSeedRow, lSavedRow: TMaxCronPersistedEvent;
@@ -5269,7 +5280,7 @@ begin
     lSavedRow := Saved;
     lReleaseWorkers.SetEvent;
     SetMaxCronAdmissionHook(nil);
-    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    WaitLiveDrain(fCron, 'detached journal live executions must drain');
     Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 3000], lSavedRow.DetachedIntervalDueUtcMs,
       'only non-consecutive started slots +1s and +3s survive reset');
@@ -5453,7 +5464,7 @@ begin
     Assert.IsTrue(lEntered3.WaitFor(10000) = wrSignaled,
       'second detached occurrence ran despite omSkipIfRunning and replacement limit 1');
     lReleaseWorkers.SetEvent;
-    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    WaitLiveDrain(fCron, 'detached journal live executions must drain');
     Assert.AreEqual<NativeInt>(2, Length(lSlots), 'both journaled occurrences delivered');
   finally
     lReleaseWorkers.SetEvent;
@@ -5587,7 +5598,7 @@ begin
     fCron.TickAtUtcUs(fNow);
     lReleaseWorkers.SetEvent;
     SetMaxCronAdmissionHook(nil);
-    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    WaitLiveDrain(fCron, 'detached journal live executions must drain');
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 3000], lSlots, 'live coalescing delivered +1s and +3s');
     Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 3000], lSavedRow.DetachedIntervalDueUtcMs,
@@ -5641,7 +5652,7 @@ begin
           end;
       end));
     fCron.TickAtUtcUs(fNow);
-    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    WaitLiveDrain(fCron, 'detached journal live executions must drain');
     Assert.AreEqual(1, lMaxConcurrent, 'omSerialize detached replay must execute one callback at a time');
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000], lSlots, 'omSerialize detached replay keeps FIFO order');
   finally
@@ -5740,7 +5751,7 @@ begin
     fCron.TickAtUtcUs(fNow);
     Assert.IsTrue(lEntered1.WaitFor(10000) = wrSignaled, 'detached A started');
     lReleaseWorkers.SetEvent;
-    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    WaitLiveDrain(fCron, 'detached journal live executions must drain');
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lSlots,
       'live coalescing arrival must not overwrite queued detached occurrence B');
   finally
@@ -5879,12 +5890,42 @@ begin
     fCron.TickAtUtcUs(fNow);
     lReleaseWorkers.SetEvent;
     SetMaxCronAdmissionHook(nil);
-    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    WaitLiveDrain(fCron, 'detached journal live executions must drain');
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 3000], lSlots,
       'live execution delivers admitted head +1s and coalesced follower +3s');
     Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
-    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lSavedRow.DetachedIntervalDueUtcMs,
-      'save after head admission and before worker start must keep head +1s and remaining slots');
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 3000], lSavedRow.DetachedIntervalDueUtcMs,
+      'save after head admission coalesces pending +2s into +3s while preserving admitted head +1s');
+    // Restore saved snapshot into a fresh scheduler and verify restored deliveries match live.
+    fStore.Save([lSavedRow]);
+    lAfterFirstSlots := nil;
+    lReplay := TmaxCron.Create(ctPortable);
+    try
+      lReplay.ScheduleStore := fStore;
+      Assert.AreEqual(1, lReplay.RestoreScheduleState(True,
+        procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            var
+              lUtcUs, lMonoUs: Int64;
+            begin
+              Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+              lSlotsLock.Acquire;
+              try
+                lAfterFirstSlots := lAfterFirstSlots + [lUtcUs div cCronUsPerMs];
+              finally
+                lSlotsLock.Release;
+              end;
+            end;
+        end));
+      lReplay.TickAtUtcUs(fNow);
+      WaitLiveDrain(lReplay, 'Part 5j restored executions drained');
+      AssertIntervalSlots(lSlots, lAfterFirstSlots,
+        'restored deliveries after head-admission save must match live deliveries');
+    finally
+      lReplay.Free;
+    end;
   finally
     lReleaseWorkers.SetEvent;
     SetMaxCronAdmissionHook(nil);
@@ -5961,7 +6002,7 @@ begin
     fCron.TickAtUtcUs(fNow);
     lReleaseWorkers.SetEvent;
     SetMaxCronAdmissionHook(nil);
-    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    WaitLiveDrain(fCron, 'detached journal live executions must drain');
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000, lBaseMs + 4000, lBaseMs + 5000], lSlots,
       'live dispatch preserves all live followers queued behind detached work');
     Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
@@ -6036,7 +6077,7 @@ begin
     fCron.TickAtUtcUs(fNow);
     lReleaseWorkers.SetEvent;
     SetMaxCronAdmissionHook(nil);
-    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    WaitLiveDrain(fCron, 'detached journal live executions must drain');
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 3000], lSlots,
       'live dispatch transfers RunNow reservation credit to expiring +2s then coalesces to +3s');
     Assert.IsFalse(lSavedRow.Enabled, 'expired event stays disabled in snapshot');
@@ -6129,7 +6170,7 @@ begin
     fCron.TickAtUtcUs(fNow);
     lReleaseWorkers.SetEvent;
     SetMaxCronAdmissionHook(nil);
-    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    WaitLiveDrain(fCron, 'detached journal live executions must drain');
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 5000, lBaseMs + 6000], lSlots,
       'live queue rotation replaces +3s with +5s and +4s with +6s');
     Assert.IsFalse(lSavedRow.Enabled, 'expired event stays disabled in snapshot');
@@ -6206,7 +6247,7 @@ begin
     fCron.TickAtUtcUs(fNow);
     lReleaseWorkers.SetEvent;
     SetMaxCronAdmissionHook(nil);
-    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    WaitLiveDrain(fCron, 'detached journal live executions must drain');
     AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lSlots,
       'in-flight omSerialize batch admits +2s and +3s even after OverlapMode changes mid-batch');
     Assert.IsFalse(lSavedRow.Enabled, 'expired event stays disabled in snapshot');

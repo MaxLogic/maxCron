@@ -1186,6 +1186,7 @@ end;
 procedure TTestDispatchStartFailures.IntervalTickAllocationFailureRestoresTickDepth;
 begin
   RunIsolatedAllocChild('interval-tick:0');
+  RunIsolatedAllocChild('interval-batch:0');
 end;
 
 
