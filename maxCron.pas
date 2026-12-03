@@ -1040,8 +1040,15 @@ type
     ThroughUs, MonoDueUs, DueUtcUs: Int64;
     IntervalGeneration: UInt64;
     IntervalBatchAnchorMs: Int64;
+    BatchOverlap: TmaxCronOverlapMode;
     SelectedBeforeExpiry, ExecutionReserved, DetachedReplay: Boolean;
     Settled, ThroughAtSettle, ExecutionStarted: Boolean;
+  end;
+
+  TCronPendingSlot = record
+    Detached: Boolean;
+    SettleSeq: UInt64;
+    Reserved: Boolean;
   end;
 
   ICronSharedState = interface
@@ -1317,7 +1324,8 @@ type
       const aThroughAtSettle: Boolean = False; const aMonoDueUs: Int64 = Low(Int64);
       const aDueUtcUs: Int64 = Low(Int64); const aIntervalGeneration: UInt64 = 0;
       const aBatchAnchorMs: Int64 = 0; const aSelectedBeforeExpiry: Boolean = False;
-      const aDetachedReplay: Boolean = False): UInt64;
+      const aDetachedReplay: Boolean = False;
+      const aBatchOverlap: TmaxCronOverlapMode = TmaxCronOverlapMode.omAllowOverlap): UInt64;
     function ClassifySettleEntryLocked(const aIndex: Integer;
       const aHostZone: ICronZoneRules): Byte;
     procedure ClassifySettleEntriesLocked(const aHostZone: ICronZoneRules;
@@ -1779,7 +1787,7 @@ end;
 function TmaxCronEvent.OpenSettleTicketLocked(const aThroughUs: Int64;
   const aThroughAtSettle: Boolean; const aMonoDueUs, aDueUtcUs: Int64; const aIntervalGeneration: UInt64;
   const aBatchAnchorMs: Int64; const aSelectedBeforeExpiry: Boolean;
-  const aDetachedReplay: Boolean): UInt64;
+  const aDetachedReplay: Boolean; const aBatchOverlap: TmaxCronOverlapMode): UInt64;
 var
   lEntry: TCronSettleEntry;
 begin
@@ -1787,6 +1795,7 @@ begin
   lEntry.ThroughUs := aThroughUs;
   lEntry.IntervalGeneration := aIntervalGeneration;
   lEntry.IntervalBatchAnchorMs := aBatchAnchorMs;
+  lEntry.BatchOverlap := aBatchOverlap;
   lEntry.SelectedBeforeExpiry := aSelectedBeforeExpiry;
   lEntry.DetachedReplay := aDetachedReplay;
   lEntry.MonoDueUs := aMonoDueUs;
@@ -2727,12 +2736,16 @@ procedure TmaxCronEvent.CollectDetachedIntervalDueUtcMsLocked(const aClockCohere
   const aUtcUs, aMonoUs: Int64; const aKinds: TArray<Byte>;
   out aDueUtcMs: TArray<Int64>);
 var
-  lCount, lLastUnreservedIndex, i: Integer;
+  lCount, lQueueCount, i, j, lReplacedIndex: Integer;
   lEntry: TCronSettleEntry;
   lDueUs: Int64;
   lLimit, lUnreservedBudget: LongWord;
-  lReplaceableFollowerSeq, lSeq: UInt64;
-  lUseLimit, lCoalesceActive: Boolean;
+  lSeq, lReplacedSeq: UInt64;
+  lUseLimit, lTransfer: Boolean;
+  lKeep: TArray<Boolean>;
+  lQueue: TArray<TCronPendingSlot>;
+  lPending: ICronExecution;
+  lTicket: TCronDispatchTicket;
 begin
   aDueUtcMs := nil;
   lLimit := GetExecutionLimitLocked;
@@ -2741,42 +2754,77 @@ begin
     lUnreservedBudget := lLimit - fNumOfDue
   else
     lUnreservedBudget := 0;
-  lLastUnreservedIndex := -1;
+
+  SetLength(lKeep, fSettleEntries.Count);
   for i := 0 to fSettleEntries.Count - 1 do
     if aKinds[i] = cSettleEntryDetached then
     begin
       lEntry := fSettleEntries[i];
-      if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
-        lLastUnreservedIndex := i;
+      if lEntry.DetachedReplay or lEntry.ExecutionStarted or lEntry.ExecutionReserved then
+        lKeep[i] := True;
     end;
-  // Mirror DispatchScheduledCallbacks exactly: only a live (non-detached) follower at
-  // the front of fPendingExecutions is replaceable by coalescing; an admitted head or
-  // followers queued behind detached work are preserved.
-  lReplaceableFollowerSeq := 0;
-  if (fOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and
-    (fPendingExecutions.Count > 0) and
-    not fPendingExecutions.Peek.AsObject.fTicket.DetachedInterval then
-    lReplaceableFollowerSeq := fPendingExecutions.Peek.AsObject.fTicket.SettleSeq;
-  lCoalesceActive := (lReplaceableFollowerSeq <> 0) and (lLastUnreservedIndex >= 0);
-  lCount := Length(fDetachedPendingUtcMs);
-  for i := 0 to fSettleEntries.Count - 1 do
-    if aKinds[i] = cSettleEntryDetached then
+
+  // Snapshot fPendingExecutions in FIFO order using value fields only; fPendingExecutions
+  // keeps owning every ICronExecution so no user reference is released under fLock.
+  lQueueCount := fPendingExecutions.Count;
+  if lQueueCount > 0 then
+  begin
+    SetLength(lQueue, lQueueCount);
+    i := 0;
+    for lPending in fPendingExecutions do
     begin
-      lEntry := fSettleEntries[i];
-      lSeq := fSettleHeadSeq + UInt64(i);
-      if lCoalesceActive then
-      begin
-        if (lSeq = lReplaceableFollowerSeq) or
-          (not lEntry.DetachedReplay and not lEntry.ExecutionStarted and
-            not lEntry.ExecutionReserved and (i <> lLastUnreservedIndex)) then
-          Continue;
-      end else if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
+      lTicket := lPending.AsObject.fTicket;
+      lQueue[i].Detached := lTicket.DetachedInterval;
+      lQueue[i].SettleSeq := lTicket.SettleSeq;
+      lQueue[i].Reserved := TicketReservedLocked(lTicket);
+      Inc(i);
+    end;
+    lPending := nil;
+  end;
+
+  // Replay unreserved detached entries against the live follower queue using each
+  // entry's batch-captured overlap mode so coalescing, queue rotation, manual-follower
+  // credit transfer, and execution limits match DispatchScheduledCallbacks.
+  for i := 0 to fSettleEntries.Count - 1 do
+  begin
+    if aKinds[i] <> cSettleEntryDetached then Continue;
+    lEntry := fSettleEntries[i];
+    if lEntry.DetachedReplay or lEntry.ExecutionStarted or lEntry.ExecutionReserved then Continue;
+    lSeq := fSettleHeadSeq + UInt64(i);
+    if (lEntry.BatchOverlap = TmaxCronOverlapMode.omSerializeCoalesce) and
+      (lQueueCount > 0) and not lQueue[0].Detached then
+    begin
+      lTransfer := lQueue[0].Reserved;
+      if not lTransfer then
       begin
         if lUseLimit and (lUnreservedBudget = 0) then Continue;
         if lUseLimit then Dec(lUnreservedBudget);
       end;
-      Inc(lCount);
+      lReplacedSeq := lQueue[0].SettleSeq;
+      if (lReplacedSeq <> 0) and (lReplacedSeq >= fSettleHeadSeq) and (lReplacedSeq < fSettleNextSeq) then
+      begin
+        lReplacedIndex := Integer(lReplacedSeq - fSettleHeadSeq);
+        lKeep[lReplacedIndex] := False;
+      end;
+      if lQueueCount > 1 then
+      begin
+        for j := 0 to lQueueCount - 2 do
+          lQueue[j] := lQueue[j + 1];
+      end;
+      lQueue[lQueueCount - 1].Detached := False;
+      lQueue[lQueueCount - 1].SettleSeq := lSeq;
+      lQueue[lQueueCount - 1].Reserved := True;
+      lKeep[i] := True;
+    end else begin
+      if lUseLimit and (lUnreservedBudget = 0) then Continue;
+      if lUseLimit then Dec(lUnreservedBudget);
+      lKeep[i] := True;
     end;
+  end;
+
+  lCount := Length(fDetachedPendingUtcMs);
+  for i := 0 to fSettleEntries.Count - 1 do
+    if lKeep[i] then Inc(lCount);
   if lCount = 0 then Exit;
   SetLength(aDueUtcMs, lCount);
   lCount := 0;
@@ -2785,33 +2833,17 @@ begin
     aDueUtcMs[lCount] := fDetachedPendingUtcMs[i];
     Inc(lCount);
   end;
-  if lUseLimit and (fNumOfDue < lLimit) then
-    lUnreservedBudget := lLimit - fNumOfDue
-  else
-    lUnreservedBudget := 0;
   for i := 0 to fSettleEntries.Count - 1 do
-    if aKinds[i] = cSettleEntryDetached then
-    begin
-      lEntry := fSettleEntries[i];
-      lSeq := fSettleHeadSeq + UInt64(i);
-      if lCoalesceActive then
-      begin
-        if (lSeq = lReplaceableFollowerSeq) or
-          (not lEntry.DetachedReplay and not lEntry.ExecutionStarted and
-            not lEntry.ExecutionReserved and (i <> lLastUnreservedIndex)) then
-          Continue;
-      end else if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
-      begin
-        if lUseLimit and (lUnreservedBudget = 0) then Continue;
-        if lUseLimit then Dec(lUnreservedBudget);
-      end;
-      lDueUs := lEntry.DueUtcUs;
-      // Preserve the original UTC due identity already observed by a started callback.
-      if aClockCoherent and not lEntry.ExecutionStarted and (lEntry.MonoDueUs <> Low(Int64)) then
-        lDueUs := IntervalDueAtSample(lEntry.DueUtcUs, lEntry.MonoDueUs, aUtcUs, aMonoUs);
-      aDueUtcMs[lCount] := CronFloorDiv(lDueUs, cCronUsPerMs);
-      Inc(lCount);
-    end;
+  begin
+    if not lKeep[i] then Continue;
+    lEntry := fSettleEntries[i];
+    lDueUs := lEntry.DueUtcUs;
+    // Preserve the original UTC due identity already observed by a started callback.
+    if aClockCoherent and not lEntry.ExecutionStarted and (lEntry.MonoDueUs <> Low(Int64)) then
+      lDueUs := IntervalDueAtSample(lEntry.DueUtcUs, lEntry.MonoDueUs, aUtcUs, aMonoUs);
+    aDueUtcMs[lCount] := CronFloorDiv(lDueUs, cCronUsPerMs);
+    Inc(lCount);
+  end;
 end;
 
 function TmaxCronEvent.PersistenceCheckpointLocked(const aClockCoherent: Boolean;
@@ -3218,7 +3250,8 @@ begin
           lTickets[lTicketIndex].ScheduledUtcUs := lLastUtcUs;
           lTickets[lTicketIndex].SettleSeq := OpenSettleTicketLocked(
             lLastUtcUs, fIntervalFixedDelay, lDueUs + lSlotDeltaUs, lLastUtcUs,
-            fIntervalRunGeneration, lAnchorMs, lPick.After = TCronIntervalAfter.ciaExpire);
+            fIntervalRunGeneration, lAnchorMs, lPick.After = TCronIntervalAfter.ciaExpire,
+            False, lOverlap);
           Inc(lTicketIndex);
         end;
       lPeriod := lWindow.Zone.GetPeriod(CronFloorDiv(lLastUtcUs, cCronUsPerMs));

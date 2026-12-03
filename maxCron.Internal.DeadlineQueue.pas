@@ -175,13 +175,33 @@ begin
 end;
 
 procedure TCronDeadlineQueue.PopDue(const aNowUs: Int64; const aIds: TList<Int64>);
+
+  function CountDue(const aIndex: Integer): Integer;
+  var
+    lLeft: Integer;
+  begin
+    if (aIndex >= fHeap.Count) or (fHeap[aIndex].WakeUs > aNowUs) then Exit(0);
+    Result := 1;
+    lLeft := aIndex * 2 + 1;
+    if lLeft < fHeap.Count then
+    begin
+      Inc(Result, CountDue(lLeft));
+      if lLeft + 1 < fHeap.Count then
+        Inc(Result, CountDue(lLeft + 1));
+    end;
+  end;
+
+var
+  lDueCount: Integer;
 begin
   aIds.Clear;
   fLock.Acquire;
   try
-    // Reserve capacity before mutating the heap so a growth failure cannot drop wakes.
-    if aIds.Capacity < fHeap.Count then
-      aIds.Capacity := fHeap.Count;
+    lDueCount := CountDue(0);
+    if lDueCount = 0 then Exit;
+    // Reserve exact due capacity before mutating the heap so a growth failure cannot drop wakes.
+    if aIds.Capacity < lDueCount then
+      aIds.Capacity := lDueCount;
     while (fHeap.Count > 0) and (fHeap[0].WakeUs <= aNowUs) do
     begin
       aIds.Add(fHeap[0].EventId); RemoveAt(0);
