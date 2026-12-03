@@ -6295,7 +6295,9 @@ begin
             lSlotsLock.Release;
           end;
         end else begin
-          // Main-thread inline RunNow holds the slot until the worker-thread tick finishes.
+          // Main-thread inline RunNow holds the slot before ValidTo, then advances clock for the worker tick.
+          Inc(fNow, 3000000);
+          Inc(fMono, 3000000);
           lEntered1.SetEvent;
           Assert.IsTrue(lReleaseWorkers.WaitFor(10000) = wrSignaled, 'worker tick finished before RunNow returns');
         end;
@@ -6314,8 +6316,6 @@ begin
         end;
       end);
     fEvent.Run;
-    Inc(fNow, 3000000);
-    Inc(fMono, 3000000);
     lPublisher := TThread.CreateAnonymousThread(
       procedure
       begin
@@ -6328,10 +6328,11 @@ begin
       end);
     lPublisher.FreeOnTerminate := False;
     lPublisher.Start;
-    fEvent.RunNow;
+    Assert.IsTrue(fEvent.RunNow, 'main-thread inline RunNow must succeed before ValidTo');
     lPublisher.WaitFor;
     SetMaxCronAdmissionHook(nil);
     WaitLiveDrain(fCron, 'Part 5o live executions drained');
+    Assert.AreEqual(fEvent.Name, lSavedRow.Name, 'worker admission hook must capture a real snapshot row');
     Assert.AreEqual<NativeInt>(0, Length(lSlots),
       'live omSkipIfRunning worker batch skips all slots while main-thread RunNow holds the slot');
     Assert.IsFalse(lSavedRow.Enabled, 'expired event stays disabled in snapshot');
@@ -6417,6 +6418,118 @@ begin
     lSlotsLock.Free;
     lSlot2Held.Free;
     lReleaseWorkers.Free;
+  end;
+
+  // Part 5q: Inline omSerializeCoalesce head with a queued detached follower promotes the detached
+  // follower on return so +3s coalesces over +2s; journal must match live and not emit +2s.
+  Start;
+  lEntered1 := TEvent.Create(nil, True, False, '');
+  lSlot2Held := TEvent.Create(nil, True, False, '');
+  lEntered3 := TEvent.Create(nil, True, False, '');
+  lSlotsLock := TCriticalSection.Create;
+  lPublisher := nil;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    lSeedRow := Default(TMaxCronPersistedEvent);
+    lSeedRow.Name := 'inline-handoff-detached-coalesce';
+    lSeedRow.EventPlan := '@every 1s';
+    lSeedRow.Enabled := True;
+    lSeedRow.ValidTo := CronInstantUsToDateTime(fBase + 3000000);
+    lSeedRow.InvokeMode := imMainThread;
+    lSeedRow.OverlapMode := omSerializeCoalesce;
+    lSeedRow.CompletedThrough := CronInstantUsToDateTime(fBase);
+    lSeedRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lSeedRow.DetachedIntervalDueUtcMs := [lBaseMs + 500];
+    fStore.Save([lSeedRow]);
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    lSlots := nil;
+    lAdmissions := 0;
+    lSavedRow := Default(TMaxCronPersistedEvent);
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          var
+            lUtcUs, lMonoUs, lSlotMs: Int64;
+          begin
+            Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+            lSlotMs := lUtcUs div cCronUsPerMs;
+            lSlotsLock.Acquire;
+            try
+              lSlots := lSlots + [lSlotMs];
+            finally
+              lSlotsLock.Release;
+            end;
+            if lSlotMs = lBaseMs + 1000 then
+            begin
+              // Release worker thread to enqueue detached +500ms behind inline +1s, then save.
+              lSlot2Held.SetEvent;
+              Assert.IsTrue(lEntered3.WaitFor(10000) = wrSignaled, 'detached +500ms queued behind inline +1s');
+              lSavedRow := Saved;
+            end;
+          end;
+      end));
+    SetMaxCronAdmissionHook(
+      procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+      var
+        lOrd: Integer;
+      begin
+        if aPoint = cCronBeforeExecutionForTests then
+        begin
+          lOrd := TInterlocked.Increment(lAdmissions);
+          if lOrd = 1 then
+          begin
+            // Hold worker thread right after opening detached +500ms, before admission.
+            lEntered1.SetEvent;
+            Assert.IsTrue(lSlot2Held.WaitFor(10000) = wrSignaled, 'main thread inline +1s entered');
+          end;
+        end;
+      end);
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          fCron.TickAtUtcUs(fNow);
+        finally
+          lEntered3.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    Assert.IsTrue(lEntered1.WaitFor(10000) = wrSignaled, 'worker opened detached +500ms');
+    Inc(fNow, 4000000);
+    Inc(fMono, 4000000);
+    fCron.TickAtUtcUs(fNow);
+    lPublisher.WaitFor;
+    while CheckSynchronize(0) do
+    begin
+      // Pump promoted detached +500ms and coalesced +3s on the main thread.
+    end;
+    SetMaxCronAdmissionHook(nil);
+    WaitLiveDrain(fCron, 'Part 5q live executions drained');
+    Assert.AreEqual('inline-handoff-detached-coalesce', lSavedRow.Name, 'inline callback captured snapshot row');
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 500, lBaseMs + 3000], lSlots,
+      'live inline return promotes detached +500ms and coalesces +2s into +3s');
+    Assert.IsFalse(lSavedRow.Enabled, 'expired event stays disabled in snapshot');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots([lBaseMs + 500, lBaseMs + 1000, lBaseMs + 3000], lSavedRow.DetachedIntervalDueUtcMs,
+      'journal simulates inline head handoff to detached +500ms and omits coalesced +2s');
+  finally
+    lSlot2Held.SetEvent;
+    lEntered3.SetEvent;
+    if lPublisher <> nil then
+    begin
+      lPublisher.WaitFor;
+      lPublisher.Free;
+    end;
+    SetMaxCronAdmissionHook(nil);
+    Finish;
+    lSlotsLock.Free;
+    lEntered1.Free;
+    lSlot2Held.Free;
+    lEntered3.Free;
   end;
 end;
 
