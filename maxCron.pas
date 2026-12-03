@@ -639,6 +639,13 @@ type
     procedure WakeTimer;
     procedure SetIntervalWake(const aEventId, aWakeUs: Int64; const aHasDeadline: Boolean);
     procedure DispatchTickAt(const aClock: TIntervalPassClock; const aCalendarOncePerSecond: Boolean);
+    procedure RestoreIntervalWakes(const aSnapshot: TArray<IMaxCronEvent>);
+    procedure ProcessIntervalSnapshot(const aSnapshot: TArray<IMaxCronEvent>;
+      const aClock: TIntervalPassClock; var aDispatchError: TObject);
+    procedure RunIntervalSnapshot(const aSnapshot: TArray<IMaxCronEvent>;
+      const aClock: TIntervalPassClock; var aDispatchError: TObject);
+    procedure ExecuteIntervalTickIds(const aIds: TList<Int64>;
+      const aClock: TIntervalPassClock; var aDispatchError: TObject);
     procedure DoIntervalTickAt(const aClock: TIntervalPassClock; var aDispatchError: TObject);
     function GetActiveTimerResolution: TmaxCronTimerResolution;
     procedure DoTickAtUs(const aNowUtcUs: TCronInstantUs; var aDispatchError: TObject);
@@ -7722,13 +7729,73 @@ begin
   if lChanged then WakeTimer;
 end;
 
+procedure TmaxCron.RestoreIntervalWakes(const aSnapshot: TArray<IMaxCronEvent>);
+var
+  lEvent: TmaxCronEvent;
+  i: Integer;
+begin
+  for i := 0 to Length(aSnapshot) - 1 do
+    if TryGetCronEvent(aSnapshot[i], lEvent) then
+    begin
+      lEvent.fLock.Acquire;
+      try
+        if (lEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval) and lEvent.FEnabled then
+          lEvent.PublishIntervalWakeLocked;
+      finally
+        lEvent.fLock.Release;
+      end;
+    end;
+end;
+
+procedure TmaxCron.ProcessIntervalSnapshot(const aSnapshot: TArray<IMaxCronEvent>;
+  const aClock: TIntervalPassClock; var aDispatchError: TObject);
+var
+  lEvent: TmaxCronEvent;
+  i: Integer;
+begin
+  try
+    for i := 0 to Length(aSnapshot) - 1 do
+      if TryGetCronEvent(aSnapshot[i], lEvent) then
+        lEvent.ProcessIntervalDue(aClock, aDispatchError);
+  finally
+    RestoreIntervalWakes(aSnapshot);
+  end;
+end;
+
+procedure TmaxCron.RunIntervalSnapshot(const aSnapshot: TArray<IMaxCronEvent>;
+  const aClock: TIntervalPassClock; var aDispatchError: TObject);
+begin
+  try
+    // Separate nested cleanup routines keep outer finally blocks active if wake reinsertion raises.
+    ProcessIntervalSnapshot(aSnapshot, aClock, aDispatchError);
+  finally
+    LeaveTick;
+  end;
+end;
+
+procedure TmaxCron.ExecuteIntervalTickIds(const aIds: TList<Int64>;
+  const aClock: TIntervalPassClock; var aDispatchError: TObject);
+var
+  lSnapshot: TArray<IMaxCronEvent>;
+  i, lIndex: Integer;
+begin
+  SetLength(lSnapshot, aIds.Count);
+  fItemsLock.Acquire;
+  try
+    for i := 0 to aIds.Count - 1 do
+      if fItemsById.TryGetValue(aIds[i], lIndex) then
+        lSnapshot[i] := fItems[lIndex];
+    Inc(fTickDepth);
+  finally
+    fItemsLock.Release;
+  end;
+  RunIntervalSnapshot(lSnapshot, aClock, aDispatchError);
+end;
+
 procedure TmaxCron.DoIntervalTickAt(const aClock: TIntervalPassClock; var aDispatchError: TObject);
 var
   lIds: TList<Int64>;
-  lSnapshot: TArray<IMaxCronEvent>;
-  lEvent: TmaxCronEvent;
   lWakeUs: Int64;
-  i, lIndex: Integer;
 begin
   if IsShutdownRequested then Exit;
   if not fIntervalQueue.TryPeek(lWakeUs) or (lWakeUs > aClock.MonoUs) then Exit;
@@ -7736,33 +7803,7 @@ begin
   try
     // PopDue releases the leaf queue lock before acquiring fItemsLock.
     fIntervalQueue.PopDue(aClock.MonoUs, lIds);
-    fItemsLock.Acquire;
-    try
-      Inc(fTickDepth);
-      SetLength(lSnapshot, lIds.Count);
-      for i := 0 to lIds.Count - 1 do
-        if fItemsById.TryGetValue(lIds[i], lIndex) then lSnapshot[i] := fItems[lIndex];
-    finally
-      fItemsLock.Release;
-    end;
-    try
-      for i := 0 to Length(lSnapshot) - 1 do
-        if TryGetCronEvent(lSnapshot[i], lEvent) then
-          lEvent.ProcessIntervalDue(aClock, aDispatchError);
-    finally
-      for i := 0 to Length(lSnapshot) - 1 do
-        if TryGetCronEvent(lSnapshot[i], lEvent) then
-        begin
-          lEvent.fLock.Acquire;
-          try
-            if (lEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval) and lEvent.FEnabled then
-              lEvent.PublishIntervalWakeLocked;
-          finally
-            lEvent.fLock.Release;
-          end;
-        end;
-      LeaveTick;
-    end;
+    ExecuteIntervalTickIds(lIds, aClock, aDispatchError);
   finally
     lIds.Free;
   end;

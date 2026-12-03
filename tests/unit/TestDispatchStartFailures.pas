@@ -1,11 +1,16 @@
 unit TestDispatchStartFailures;
+{$I maxCron.inc}
 
 interface
 
 uses
-  System.Classes, System.DateUtils, System.Diagnostics, System.SyncObjs, System.SysUtils,
+  {$IFDEF FPC}
+  Classes, DateUtils, SyncObjs, SysUtils,
+  {$ELSE}
+  System.Classes, System.DateUtils, System.Diagnostics, System.IOUtils, System.SyncObjs, System.SysUtils,
+  {$ENDIF}
   DUnitX.TestFramework,
-  maxCron, TestEnvironment;
+  maxCron, TestChildMain, TestChildProcess, TestEnvironment;
 
 type
   [TestFixture]
@@ -15,6 +20,7 @@ type
     procedure RunDispatchStartFailureExecutionLimitRetry(const aInvokeMode: TmaxCronInvokeMode);
     procedure RunQueuedMainThreadAcquireFailureExecutionLimitRetry;
     procedure RunSerializeChainDispatchStartFailureRetry(const aInvokeMode: TmaxCronInvokeMode);
+    procedure RunIsolatedAllocChild(const aSpec: string);
   public
     [Test]
     procedure DispatchStartFailure_TTask_ReleasesOverlapState;
@@ -58,6 +64,26 @@ type
     [TestCase('Serialize', 'False')]
     [TestCase('Coalesce', 'True')]
     procedure FollowerPublicationFailurePreservesQueue(const aCoalesce: Boolean);
+
+    [TestCase('QueueControl', 'queue,0')]
+    [TestCase('QueueAlloc1', 'queue,1')]
+    [TestCase('QueueAlloc2', 'queue,2')]
+    [TestCase('PoolControl', 'pool,0')]
+    [TestCase('PoolAlloc1', 'pool,1')]
+    [TestCase('PoolAlloc2', 'pool,2')]
+    [TestCase('ThreadControl', 'thread,0')]
+    [TestCase('ThreadAlloc1', 'thread,1')]
+    [TestCase('ThreadAlloc2', 'thread,2')]
+    procedure DispatchLaunchAllocationFailureReleasesExecution(const aMode: string; const aOrdinal: Integer);
+
+    [Test]
+    procedure QueuedMainThread_CallbackWinsBeforePublishRollback;
+
+    [Test]
+    procedure QueuedMainThread_RollbackWinsDuringQueuedAcquire;
+
+    [Test]
+    procedure IntervalTickAllocationFailureRestoresTickDepth;
 
   end;
 
@@ -1087,6 +1113,72 @@ begin
       lDrained.Free;
     end;
   end;
+end;
+
+procedure TTestDispatchStartFailures.RunIsolatedAllocChild(const aSpec: string);
+var
+  lBaseTemp, lDir, lLogPath, lDiagnostic: string;
+  lId: TGUID;
+  lChild: TTestChildProcess;
+  lExitCode: Integer;
+  lLog: TStringList;
+begin
+  if CreateGUID(lId) <> 0 then
+    raise Exception.Create('Could not create unique temp directory GUID');
+  {$IFDEF FPC}
+  lBaseTemp := GetTempDir(False);
+  {$ELSE}
+  lBaseTemp := TPath.GetTempPath;
+  {$ENDIF}
+  lDir := TestChildPath(ExcludeTrailingPathDelimiter(lBaseTemp),
+    'maxcron-alloc-' + StringReplace(StringReplace(GUIDToString(lId), '{', '', [rfReplaceAll]), '}', '', [rfReplaceAll]));
+  if not ForceDirectories(lDir) then
+    raise Exception.Create('Could not create temp directory: ' + lDir);
+  lChild := TTestChildProcess.Create(lDir);
+  try
+    lChild.Start(cAllocChildMode, aSpec);
+    lExitCode := lChild.WaitForExit;
+    lDiagnostic := '';
+    lLogPath := TestChildPath(lDir, 'out.log');
+    if FileExists(lLogPath) then
+    begin
+      lLog := TStringList.Create;
+      try
+        lLog.LoadFromFile(lLogPath);
+        lDiagnostic := lLog.Text;
+      finally
+        lLog.Free;
+      end;
+    end;
+    Assert.AreEqual(0, lExitCode, Format('Alloc child %s failed (exit=%d): %s', [aSpec, lExitCode, lDiagnostic]));
+  finally
+    lChild.Free;
+    lLogPath := TestChildPath(lDir, 'out.log');
+    if FileExists(lLogPath) then
+      DeleteFile(lLogPath);
+    RemoveTestChildDirectory(lDir);
+  end;
+end;
+
+procedure TTestDispatchStartFailures.DispatchLaunchAllocationFailureReleasesExecution(
+  const aMode: string; const aOrdinal: Integer);
+begin
+  RunIsolatedAllocChild(aMode + ':' + IntToStr(aOrdinal));
+end;
+
+procedure TTestDispatchStartFailures.QueuedMainThread_CallbackWinsBeforePublishRollback;
+begin
+  RunIsolatedAllocChild('winner:1');
+end;
+
+procedure TTestDispatchStartFailures.QueuedMainThread_RollbackWinsDuringQueuedAcquire;
+begin
+  RunIsolatedAllocChild('rollback-wins:1');
+end;
+
+procedure TTestDispatchStartFailures.IntervalTickAllocationFailureRestoresTickDepth;
+begin
+  RunIsolatedAllocChild('interval-tick:0');
 end;
 
 

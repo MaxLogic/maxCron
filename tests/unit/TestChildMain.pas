@@ -7,6 +7,7 @@ const
   cCoordChildMode = '--maxcron-coord-child';
   cSharedChildMode = '--maxcron-shared-child';
   cSleeperChildMode = '--maxcron-coord-sleeper';
+  cAllocChildMode = '--maxcron-alloc-child';
   cSleeperLifeKey = 'sleeper-life';
 
 function IsTestChildMode: Boolean;
@@ -16,9 +17,9 @@ implementation
 
 uses
   {$IFDEF FPC}
-  Classes, SysUtils, TypInfo,
+  Classes, SyncObjs, SysUtils, TypInfo,
   {$ELSE}
-  System.Classes, System.SysUtils, System.TypInfo,
+  System.Classes, System.SyncObjs, System.SysUtils, System.TypInfo,
   {$ENDIF}
   {$IFDEF MSWINDOWS}
     {$IFDEF FPC}Windows,{$ELSE}Winapi.Windows,{$ENDIF}
@@ -26,7 +27,7 @@ uses
     {$IFDEF FPC}BaseUnix,{$ELSE}Posix.Unistd,{$ENDIF}
   {$ENDIF}
   maxCron, maxCron.Coordination, maxCron.Coordination.FileLock, maxCron.Internal.TimeZone,
-  TestChildProcess, TestZoneFakes;
+  TestChildProcess, TestEnvironment, TestZoneFakes;
 
 type
   TCoordChild = class
@@ -76,7 +77,7 @@ const
 function IsTestChildMode: Boolean;
 begin
   Result := (ParamStr(1) = cCoordChildMode) or (ParamStr(1) = cSleeperChildMode) or
-    (ParamStr(1) = cSharedChildMode);
+    (ParamStr(1) = cSharedChildMode) or (ParamStr(1) = cAllocChildMode);
 end;
 
 constructor TCoordChild.Create(const aDirectory, aLockFolder: string);
@@ -492,6 +493,443 @@ begin
   raise Exception.Create('Shared child lifetime expired');
 end;
 
+type
+  TAllocProbeMode = (apmQueue, apmPool, apmThread, apmWinner, apmRollbackWins, apmIntervalTick);
+  TAllocProbeManager = {$IFDEF FPC}TMemoryManager{$ELSE}TMemoryManagerEx{$ENDIF};
+  TAllocProbeSize = {$IFDEF FPC}PtrUInt{$ELSE}NativeInt{$ENDIF};
+
+  TAllocReleaseMarker = class(TInterfacedObject)
+  public
+    destructor Destroy; override;
+  end;
+
+  TAllocWakeProbe = class
+  public
+    procedure Notify(aSender: TObject);
+  end;
+
+var
+  gAllocPrior: TAllocProbeManager;
+  gAllocMode: TAllocProbeMode;
+  gAllocUtc, gAllocMono: Int64;
+  gAllocCount, gAllocOrdinal, gAllocFailedAt, gAllocReleased, gAllocCalls: Integer;
+  gAllocFired, gAllocWakeEntered, gAllocWakeReturn: TEvent;
+  gAllocAcquireEntered, gAllocAcquireRelease: TEvent;
+  gAllocCaught, gAllocShutdown, gAllocWonBeforeReturn, gAllocAcquireObserved: Boolean;
+  gAllocIssue: string;
+  {$IFNDEF FPC}
+  gAllocCapturedProc: TThreadProcedure;
+  {$ENDIF}
+
+threadvar
+  gAllocProducer, gAllocObserve: Boolean;
+
+destructor TAllocReleaseMarker.Destroy;
+begin
+  TInterlocked.Increment(gAllocReleased);
+  inherited Destroy;
+end;
+
+function FailAllocProbe(const aSize: TAllocProbeSize): Boolean;
+begin
+  Result := False;
+  if not gAllocObserve then
+    Exit;
+  Inc(gAllocCount);
+  if gAllocCount <> gAllocOrdinal then
+    Exit;
+  gAllocFailedAt := gAllocCount;
+  gAllocObserve := False;
+  {$IFDEF FPC}
+  OutOfMemoryError;
+  {$ENDIF}
+  Result := True;
+end;
+
+function AllocFaultGet(aSize: TAllocProbeSize): Pointer;
+begin
+  if FailAllocProbe(aSize) then
+    Exit(nil);
+  Result := gAllocPrior.GetMem(aSize);
+end;
+
+function AllocFaultAlloc(aSize: TAllocProbeSize): Pointer;
+begin
+  if FailAllocProbe(aSize) then
+    Exit(nil);
+  Result := gAllocPrior.AllocMem(aSize);
+end;
+
+function AllocFaultRealloc({$IFDEF FPC}var{$ENDIF} aMemory: Pointer; aSize: TAllocProbeSize): Pointer;
+begin
+  if (aSize <> 0) and FailAllocProbe(aSize) then
+    Exit(nil);
+  Result := gAllocPrior.ReallocMem(aMemory, aSize);
+end;
+
+function AllocClockUtc: Int64;
+begin
+  Result := gAllocUtc;
+end;
+
+function AllocClockMono: Int64;
+begin
+  Result := gAllocMono;
+end;
+
+procedure ArmAllocDispatch(const aMode: TmaxCronInvokeMode);
+begin
+  if gAllocProducer and (aMode in [imTTask, imThread]) then
+    gAllocObserve := True;
+end;
+
+procedure ArmAllocQueue(const aEvent: IMaxCronEvent; const aPoint: Integer);
+begin
+  if gAllocProducer and (gAllocMode = apmQueue) and (aPoint = cCronBeforePublishForTests) then
+    gAllocObserve := True;
+end;
+
+procedure TriggerInjectedAllocFailure;
+var
+  lPointer: Pointer;
+begin
+  gAllocObserve := True;
+  GetMem(lPointer, 64);
+  try
+    if lPointer = nil then
+      raise EOutOfMemory.Create('injected allocation failure after publication');
+  finally
+    if lPointer <> nil then
+      FreeMem(lPointer);
+  end;
+end;
+
+procedure TAllocWakeProbe.Notify(aSender: TObject);
+begin
+  if not gAllocProducer then
+    Exit;
+  gAllocWakeEntered.SetEvent;
+  if gAllocMode = apmRollbackWins then
+  begin
+    if gAllocAcquireEntered.WaitFor(5000) <> wrSignaled then
+      raise Exception.Create('rollback-wins acquire wait expired');
+  end else begin
+    if gAllocWakeReturn.WaitFor(5000) <> wrSignaled then
+      raise Exception.Create('callback-wins wake wait expired');
+  end;
+  TriggerInjectedAllocFailure;
+end;
+
+function CreateAllocCallback: TmaxCronNotifyProc;
+var
+  lAnchor: IInterface;
+begin
+  lAnchor := TAllocReleaseMarker.Create;
+  Result :=
+    procedure(aEvent: IMaxCronEvent)
+    begin
+      if lAnchor = nil then
+        raise Exception.Create('callback lost owning marker');
+      TInterlocked.Increment(gAllocCalls);
+      gAllocFired.SetEvent;
+    end;
+end;
+
+function RunAllocProbeOnce(const aDirectory, aModeText: string; const aMode: TAllocProbeMode;
+  const aOrdinal: Integer): Integer;
+var
+  lExpectedCalls, lPendingFree: Integer;
+  lSavedPool: TTestEnvSnapshot;
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lCallback: TmaxCronNotifyProc;
+  lWorker: TThread;
+  lWake: TAllocWakeProbe;
+  lManager: TAllocProbeManager;
+  lPreviousWake: TNotifyEvent;
+  {$IFNDEF FPC}
+  lProcToRun: TThreadProcedure;
+  {$ENDIF}
+  lCounts: TMaxCronExecutionCountsForTests;
+  lSummary: string;
+begin
+  gAllocMode := aMode;
+  gAllocOrdinal := aOrdinal;
+  gAllocCount := 0;
+  gAllocFailedAt := 0;
+  gAllocReleased := 0;
+  gAllocCalls := 0;
+  gAllocCaught := False;
+  gAllocShutdown := False;
+  gAllocWonBeforeReturn := False;
+  gAllocAcquireObserved := False;
+  gAllocIssue := '';
+  {$IFNDEF FPC}
+  gAllocCapturedProc := nil;
+  {$ENDIF}
+  lPendingFree := 0;
+  ResetMaxCronExecutionCountsForTests;
+
+  lSavedPool := SaveTestEnvironmentVariable('MAXCRON_THREAD_DISPATCH_POOL');
+  gAllocUtc := CronDateTimeToInstantUs(EncodeDate(2036, 1, 1));
+  gAllocMono := 10000000;
+  SetMaxCronUtcClockHook(AllocClockUtc);
+  SetMaxCronMonotonicClockHook(AllocClockMono);
+  lCron := nil;
+  lWorker := nil;
+  lWake := nil;
+  lPreviousWake := WakeMainThread;
+  {$IFNDEF FPC}
+  // Isolated child processes start without an OnSynchronize hook; restore to nil in finally.
+  if Assigned(TThread.OnSynchronize) then
+    raise Exception.Create('Unexpected TThread.OnSynchronize hook in isolated alloc child');
+  {$ENDIF}
+  gAllocFired := TEvent.Create(nil, True, False, '');
+  gAllocWakeEntered := TEvent.Create(nil, True, False, '');
+  gAllocWakeReturn := TEvent.Create(nil, True, False, '');
+  gAllocAcquireEntered := TEvent.Create(nil, True, False, '');
+  gAllocAcquireRelease := TEvent.Create(nil, True, False, '');
+  try
+    if gAllocMode = apmThread then
+      SetTestEnvironmentVariable('MAXCRON_THREAD_DISPATCH_POOL', '0');
+    lCron := TmaxCron.Create(ctPortable);
+    lWake := TAllocWakeProbe.Create;
+    lCallback := CreateAllocCallback();
+    lEvent := lCron.AddInterval('allocation', 1000, lCallback, ivFixedDelay);
+    lCallback := nil;
+    lEvent.UserDataInterface := TAllocReleaseMarker.Create;
+    case gAllocMode of
+      apmQueue, apmWinner, apmRollbackWins, apmIntervalTick: lEvent.InvokeMode := imMainThread;
+      apmPool: lEvent.InvokeMode := imTTask;
+      apmThread: lEvent.InvokeMode := imThread;
+    end;
+    lEvent.OverlapMode := omSerialize;
+    lEvent.Run;
+    if gAllocMode = apmIntervalTick then
+      // Warm up timezone/clock caches before arming allocation faults inside DoIntervalTickAt.
+      lCron.TickAtUtcUs(gAllocUtc);
+    Inc(gAllocUtc, cCronUsPerSecond);
+    Inc(gAllocMono, cCronUsPerSecond);
+
+    if gAllocMode = apmQueue then
+      SetMaxCronAdmissionHook(ArmAllocQueue);
+    if gAllocMode in [apmPool, apmThread] then
+      SetMaxCronBeforeDispatchHook(ArmAllocDispatch);
+    if gAllocMode = apmRollbackWins then
+      SetMaxCronBeforeQueuedAcquireHook(
+        procedure(const aTarget: IMaxCronEvent)
+        begin
+          gAllocAcquireObserved := True;
+          gAllocAcquireEntered.SetEvent;
+          if gAllocAcquireRelease.WaitFor(5000) <> wrSignaled then
+            raise Exception.Create('rollback-wins release wait expired');
+        end);
+
+    if gAllocMode in [apmWinner, apmRollbackWins] then
+    begin
+      {$IFDEF FPC}
+      WakeMainThread := lWake.Notify;
+      {$ELSE}
+      TThread.OnSynchronize :=
+        procedure(aThreadId: TThreadID; var aQueue, aForce: Boolean;
+          var aMethod: TThreadMethod; var aProc: TThreadProcedure)
+        begin
+          if gAllocProducer and aQueue and aForce then
+          begin
+            gAllocCapturedProc := aProc;
+            aProc :=
+              procedure
+              begin
+                // Handled directly on the main thread before publish unwinds.
+              end;
+            lWake.Notify(nil);
+          end;
+        end;
+      {$ENDIF}
+    end;
+
+    lWorker := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        gAllocProducer := True;
+        try
+          try
+            if gAllocMode = apmIntervalTick then
+              gAllocObserve := True;
+            lCron.TickAtUtcUs(gAllocUtc);
+          except
+            on E: EOutOfMemory do
+              gAllocCaught := True;
+            on E: Exception do
+              gAllocIssue := E.ClassName + ': ' + E.Message;
+          end;
+        finally
+          gAllocProducer := False;
+          gAllocObserve := False;
+          if gAllocMode = apmRollbackWins then
+            gAllocAcquireRelease.SetEvent;
+        end;
+      end);
+    lWorker.FreeOnTerminate := False;
+
+    GetMemoryManager(gAllocPrior);
+    lManager := gAllocPrior;
+    lManager.GetMem := AllocFaultGet;
+    lManager.AllocMem := AllocFaultAlloc;
+    lManager.ReallocMem := AllocFaultRealloc;
+    SetMemoryManager(lManager);
+    try
+      lWorker.Start;
+      if gAllocMode in [apmWinner, apmRollbackWins] then
+      begin
+        if gAllocWakeEntered.WaitFor(5000) = wrSignaled then
+        begin
+          {$IFDEF FPC}
+          CheckSynchronize(0);
+          {$ELSE}
+          lProcToRun := gAllocCapturedProc;
+          gAllocCapturedProc := nil;
+          if Assigned(lProcToRun) then
+          begin
+            lProcToRun();
+            lProcToRun := nil;
+          end;
+          {$ENDIF}
+          if gAllocMode = apmWinner then
+            gAllocWonBeforeReturn := gAllocFired.WaitFor(0) = wrSignaled;
+        end;
+        gAllocWakeReturn.SetEvent;
+      end;
+      lWorker.WaitFor;
+    finally
+      SetMemoryManager(gAllocPrior);
+      WakeMainThread := lPreviousWake;
+      {$IFNDEF FPC}
+      TThread.OnSynchronize := nil;
+      gAllocCapturedProc := nil;
+      {$ENDIF}
+    end;
+
+    while CheckSynchronize(0) do
+    begin
+      // Drain any queued closures after producer completion.
+    end;
+    if (gAllocMode <> apmIntervalTick) and not gAllocCaught then
+      gAllocFired.WaitFor(3000);
+    if gAllocMode = apmIntervalTick then
+    begin
+      lCron.Delete(lEvent);
+      lEvent := nil;
+      lPendingFree := GetMaxCronPendingFreeCountForTests(lCron);
+      if lPendingFree = 0 then
+        gAllocShutdown := lCron.Shutdown(5000, spWait)
+      else
+        gAllocShutdown := False;
+    end else
+      gAllocShutdown := lCron.Shutdown(5000, spWait);
+  finally
+    WakeMainThread := lPreviousWake;
+    {$IFNDEF FPC}
+    TThread.OnSynchronize := nil;
+    gAllocCapturedProc := nil;
+    {$ENDIF}
+    SetMaxCronBeforeQueuedAcquireHook(nil);
+    SetMaxCronBeforeDispatchHook(nil);
+    SetMaxCronAdmissionHook(nil);
+    lWorker.Free;
+    if (gAllocMode <> apmIntervalTick) or (lPendingFree = 0) then
+      lCron.Free;
+    lEvent := nil;
+    lCallback := nil;
+    lWake.Free;
+    gAllocAcquireRelease.Free;
+    gAllocAcquireEntered.Free;
+    gAllocWakeReturn.Free;
+    gAllocWakeEntered.Free;
+    gAllocFired.Free;
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+    RestoreTestEnvironmentVariable(lSavedPool);
+  end;
+
+  lCounts := GetMaxCronExecutionCountsForTests;
+  lSummary := Format('PROBE %s ordinal=%d failedAt=%d caught=%s shutdown=%s calls=%d freed=%d ' +
+    'pendingFree=%d won=%s acq=%s admitted=%d completed=%d rolledback=%d discarded=%d leaked=%d issue=%s',
+    [aModeText, gAllocOrdinal, gAllocFailedAt, BoolToStr(gAllocCaught, True),
+     BoolToStr(gAllocShutdown, True), gAllocCalls, gAllocReleased, lPendingFree,
+     BoolToStr(gAllocWonBeforeReturn, True), BoolToStr(gAllocAcquireObserved, True),
+     lCounts.Admitted, lCounts.Completed, lCounts.RolledBack, lCounts.Discarded, lCounts.Leaked, gAllocIssue]);
+  WriteChildLog(aDirectory, lSummary);
+
+  if gAllocMode = apmIntervalTick then
+  begin
+    if (gAllocIssue <> '') or not gAllocShutdown or (lPendingFree <> 0) or
+      (gAllocReleased <> 2) or (lCounts.Leaked <> 0) or
+      ((gAllocFailedAt <> 0) and ((gAllocFailedAt <> gAllocOrdinal) or not gAllocCaught)) then
+      Exit(1);
+    Exit(0);
+  end;
+
+  lExpectedCalls := Ord((gAllocOrdinal = 0) or (gAllocMode = apmWinner));
+  if (gAllocIssue <> '') or not gAllocShutdown or (gAllocReleased <> 2) or
+    (gAllocCalls <> lExpectedCalls) or (lCounts.Admitted <> 1) or
+    (lCounts.Leaked <> 0) or (lCounts.Discarded <> 0) or
+    (lCounts.Completed <> lExpectedCalls) or (lCounts.RolledBack <> 1 - lExpectedCalls) or
+    (gAllocFailedAt <> gAllocOrdinal) or (gAllocCaught <> (gAllocOrdinal <> 0)) or
+    ((gAllocMode = apmWinner) and not gAllocWonBeforeReturn) or
+    ((gAllocMode = apmRollbackWins) and not gAllocAcquireObserved) then
+    Exit(1);
+  Result := 0;
+end;
+
+function RunAllocChild(const aDirectory, aSpec: string): Integer;
+var
+  lColon, lOrdinal, i: Integer;
+  lModeText: string;
+  lMode: TAllocProbeMode;
+begin
+  lColon := Pos(':', aSpec);
+  if lColon <= 1 then
+    raise Exception.Create('Invalid alloc probe spec: ' + aSpec);
+  lModeText := Copy(aSpec, 1, lColon - 1);
+  if not TryStrToInt(Copy(aSpec, lColon + 1, MaxInt), lOrdinal) or (lOrdinal < 0) then
+    raise Exception.Create('Invalid alloc probe ordinal: ' + aSpec);
+  if lModeText = 'queue' then
+    lMode := apmQueue
+  else if lModeText = 'pool' then
+    lMode := apmPool
+  else if lModeText = 'thread' then
+    lMode := apmThread
+  else if lModeText = 'winner' then
+    lMode := apmWinner
+  else if lModeText = 'rollback-wins' then
+    lMode := apmRollbackWins
+  else if lModeText = 'interval-tick' then
+    lMode := apmIntervalTick
+  else
+    raise Exception.Create('Unknown alloc probe mode: ' + lModeText);
+
+  if (lMode = apmIntervalTick) and (lOrdinal = 0) then
+  begin
+    for i := 1 to 64 do
+    begin
+      Result := RunAllocProbeOnce(aDirectory, lModeText, lMode, i);
+      if Result <> 0 then
+        Exit;
+      if gAllocFailedAt = 0 then
+      begin
+        if i <= 1 then
+          Exit(1);
+        Exit(0);
+      end;
+    end;
+    // Fail closed if the sweep hits its cap without reaching a clean pass.
+    Exit(1);
+  end;
+
+  Result := RunAllocProbeOnce(aDirectory, lModeText, lMode, lOrdinal);
+end;
+
 function RunTestChild: Integer;
 var
   {$IFDEF MSWINDOWS}
@@ -518,6 +956,8 @@ begin
       (ParamStr(6) <> '--max-life-ms') or not TryStrToInt(ParamStr(7), lLifetime) or
       (lLifetime <= 0) or (lLifetime > cChildMaxLifeMs) or not DirectoryExists(lDirectory) then
       raise Exception.Create('Invalid test child arguments');
+    if ParamStr(1) = cAllocChildMode then
+      Exit(RunAllocChild(lDirectory, ParamStr(5)));
     if ParamStr(1) = cSharedChildMode then
     begin
       lShared := TSharedChild.Create(lDirectory, ParamStr(5));
