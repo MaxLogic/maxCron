@@ -818,6 +818,16 @@ begin
       gAllocFired.WaitFor(3000);
     if gAllocMode = apmIntervalTick then
     begin
+      // Verify the interval wake was not stranded by the injected allocation failure.
+      Inc(gAllocUtc, cCronUsPerSecond);
+      Inc(gAllocMono, cCronUsPerSecond);
+      lCron.TickAtUtcUs(gAllocUtc);
+      while CheckSynchronize(0) do
+      begin
+        // Drain any callback queued by the recovery tick.
+      end;
+      if (gAllocCalls = 0) and (gAllocIssue = '') then
+        gAllocIssue := 'interval wake stranded';
       lCron.Delete(lEvent);
       lEvent := nil;
       lPendingFree := GetMaxCronPendingFreeCountForTests(lCron);

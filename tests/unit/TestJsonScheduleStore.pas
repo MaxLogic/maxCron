@@ -738,7 +738,9 @@ end;
 
 procedure TTestJsonScheduleStore.DetachedJournalVersioningAndValidation;
 const
-  cBadV2: array[0..10] of UTF8String = (
+  cBadV2: array[0..12] of UTF8String = (
+    '{"version":1,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":1}]}',
+    '{"version":1,"events":[{"Name":"a","EventPlan":"","DetachedIntervalDueUtcMs":["1000"]}]}',
     '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":-1}]}',
     '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":2}]}',
     '{"version":2,"events":[{"Name":"a","EventPlan":"","DetachedIntervalJournalVersion":"1"}]}',

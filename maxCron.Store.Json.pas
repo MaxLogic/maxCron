@@ -664,8 +664,13 @@ begin
   aEvent.ExceptPlan := aObject.ReadText('ExceptPlan');
   aEvent.DetachedIntervalJournalVersion := 0;
   aEvent.DetachedIntervalDueUtcMs := nil;
-  if aVersion >= cVersionDetachedJournal then
+  if aVersion < cVersionDetachedJournal then
   begin
+    if aObject.Value('DetachedIntervalJournalVersion') <> nil then
+      aObject.InvalidField('DetachedIntervalJournalVersion');
+    if aObject.Value('DetachedIntervalDueUtcMs') <> nil then
+      aObject.InvalidField('DetachedIntervalDueUtcMs');
+  end else begin
     aEvent.DetachedIntervalJournalVersion := aObject.ReadInteger(
       'DetachedIntervalJournalVersion', 0, cMaxCronDetachedJournalVersion);
     if aEvent.DetachedIntervalJournalVersion = 0 then
