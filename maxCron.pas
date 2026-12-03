@@ -2731,7 +2731,8 @@ var
   lEntry: TCronSettleEntry;
   lDueUs: Int64;
   lLimit, lUnreservedBudget: LongWord;
-  lUseLimit, lHasReservedFollower, lCoalesceActive: Boolean;
+  lReplaceableFollowerSeq, lSeq: UInt64;
+  lUseLimit, lCoalesceActive: Boolean;
 begin
   aDueUtcMs := nil;
   lLimit := GetExecutionLimitLocked;
@@ -2741,31 +2742,33 @@ begin
   else
     lUnreservedBudget := 0;
   lLastUnreservedIndex := -1;
-  lHasReservedFollower := False;
   for i := 0 to fSettleEntries.Count - 1 do
     if aKinds[i] = cSettleEntryDetached then
     begin
       lEntry := fSettleEntries[i];
-      if not lEntry.DetachedReplay and not lEntry.ExecutionStarted then
-      begin
-        if lEntry.ExecutionReserved then
-          lHasReservedFollower := True
-        else
-          lLastUnreservedIndex := i;
-      end;
+      if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
+        lLastUnreservedIndex := i;
     end;
-  // Coalescing only supersedes an already-reserved pending follower while a head
-  // callback holds the execution slot; inline main-thread batches run sequentially.
-  lCoalesceActive := (fOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and
-    (lLastUnreservedIndex >= 0) and lHasReservedFollower;
+  // Mirror DispatchScheduledCallbacks exactly: only a live (non-detached) follower at
+  // the front of fPendingExecutions is replaceable by coalescing; an admitted head or
+  // followers queued behind detached work are preserved.
+  lReplaceableFollowerSeq := 0;
+  if (fOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and
+    (fPendingExecutions.Count > 0) and
+    not fPendingExecutions.Peek.AsObject.fTicket.DetachedInterval then
+    lReplaceableFollowerSeq := fPendingExecutions.Peek.AsObject.fTicket.SettleSeq;
+  lCoalesceActive := (lReplaceableFollowerSeq <> 0) and (lLastUnreservedIndex >= 0);
   lCount := Length(fDetachedPendingUtcMs);
   for i := 0 to fSettleEntries.Count - 1 do
     if aKinds[i] = cSettleEntryDetached then
     begin
       lEntry := fSettleEntries[i];
+      lSeq := fSettleHeadSeq + UInt64(i);
       if lCoalesceActive then
       begin
-        if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and (i <> lLastUnreservedIndex) then
+        if (lSeq = lReplaceableFollowerSeq) or
+          (not lEntry.DetachedReplay and not lEntry.ExecutionStarted and
+            not lEntry.ExecutionReserved and (i <> lLastUnreservedIndex)) then
           Continue;
       end else if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
       begin
@@ -2790,9 +2793,12 @@ begin
     if aKinds[i] = cSettleEntryDetached then
     begin
       lEntry := fSettleEntries[i];
+      lSeq := fSettleHeadSeq + UInt64(i);
       if lCoalesceActive then
       begin
-        if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and (i <> lLastUnreservedIndex) then
+        if (lSeq = lReplaceableFollowerSeq) or
+          (not lEntry.DetachedReplay and not lEntry.ExecutionStarted and
+            not lEntry.ExecutionReserved and (i <> lLastUnreservedIndex)) then
           Continue;
       end else if not lEntry.DetachedReplay and not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
       begin

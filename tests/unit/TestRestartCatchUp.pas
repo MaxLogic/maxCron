@@ -5817,6 +5817,154 @@ begin
   finally
     Finish;
   end;
+
+  // Part 5j: Saving before an expired omSerializeCoalesce head starts preserves the admitted head (+1s) and remaining slots.
+  Start;
+  lEntered1 := TEvent.Create(nil, True, False, '');
+  lReleaseWorkers := TEvent.Create(nil, True, False, '');
+  lSlotsLock := TCriticalSection.Create;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 3000000);
+    fEvent.InvokeMode := imThread;
+    fEvent.OverlapMode := omSerializeCoalesce;
+    lSlots := nil;
+    lAdmissions := 0;
+    lSavedRow := Default(TMaxCronPersistedEvent);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lUtcUs, lMonoUs: Int64;
+      begin
+        Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+        lSlotsLock.Acquire;
+        try
+          lSlots := lSlots + [lUtcUs div cCronUsPerMs];
+        finally
+          lSlotsLock.Release;
+        end;
+        if (lUtcUs div cCronUsPerMs) = lBaseMs + 1000 then
+        begin
+          lEntered1.SetEvent;
+          lReleaseWorkers.WaitFor(10000);
+        end;
+      end;
+    SetMaxCronAdmissionHook(
+      procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+      var
+        lOrd: Integer;
+      begin
+        if aPoint = cCronBeforeExecutionForTests then
+        begin
+          lOrd := TInterlocked.Increment(lAdmissions);
+          if lOrd = 1 then
+            // +1s is reserved as the head before its worker starts, with no pending follower yet.
+            lSavedRow := Saved;
+        end;
+      end);
+    fEvent.Run;
+    Inc(fNow, 4000000);
+    Inc(fMono, 4000000);
+    fCron.TickAtUtcUs(fNow);
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lSavedRow.DetachedIntervalDueUtcMs,
+      'save before head starts must keep the admitted head +1s instead of treating it as a replaceable follower');
+  finally
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    Finish;
+    lSlotsLock.Free;
+    lEntered1.Free;
+    lReleaseWorkers.Free;
+  end;
+
+  // Part 5k: Live expired followers queued behind a detached follower are preserved in save, matching dispatch.
+  Start;
+  lEntered1 := TEvent.Create(nil, True, False, '');
+  lReleaseWorkers := TEvent.Create(nil, True, False, '');
+  lSlotsLock := TCriticalSection.Create;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    lSeedRow := Default(TMaxCronPersistedEvent);
+    lSeedRow.Name := 'detached-behind-live-expired';
+    lSeedRow.EventPlan := '@every 1s';
+    lSeedRow.Enabled := True;
+    lSeedRow.ValidTo := CronInstantUsToDateTime(fBase + 5000000);
+    lSeedRow.InvokeMode := imThread;
+    lSeedRow.OverlapMode := omSerializeCoalesce;
+    lSeedRow.CompletedThrough := CronInstantUsToDateTime(fBase + 2000000);
+    lSeedRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lSeedRow.DetachedIntervalDueUtcMs := [lBaseMs + 1000, lBaseMs + 2000];
+    fStore.Save([lSeedRow]);
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    Inc(fNow, 6000000);
+    Inc(fMono, 6000000);
+    lSlots := nil;
+    lAdmissions := 0;
+    lSavedRow := Default(TMaxCronPersistedEvent);
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          var
+            lUtcUs, lMonoUs, lSlotMs: Int64;
+          begin
+            Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+            lSlotMs := lUtcUs div cCronUsPerMs;
+            lSlotsLock.Acquire;
+            try
+              lSlots := lSlots + [lSlotMs];
+            finally
+              lSlotsLock.Release;
+            end;
+            if lSlotMs = lBaseMs + 1000 then
+            begin
+              lEntered1.SetEvent;
+              lReleaseWorkers.WaitFor(10000);
+            end;
+          end;
+      end));
+    SetMaxCronAdmissionHook(
+      procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+      var
+        lOrd: Integer;
+      begin
+        if aPoint = cCronBeforeExecutionForTests then
+        begin
+          lOrd := TInterlocked.Increment(lAdmissions);
+          if lOrd = 2 then
+            Assert.IsTrue(lEntered1.WaitFor(10000) = wrSignaled, 'detached +1s holds head before detached +2s')
+          else if lOrd = 5 then
+            // Detached +1s running, detached +2s at queue front, live +3s/+4s queued behind it, +5s pending.
+            lSavedRow := Saved;
+        end;
+      end);
+    fCron.TickAtUtcUs(fNow);
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    while GetMaxCronLiveExecutionsForTests(fCron) > 0 do TThread.Sleep(1);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000, lBaseMs + 4000, lBaseMs + 5000], lSlots,
+      'live dispatch preserves all live followers queued behind detached work');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000, lBaseMs + 4000, lBaseMs + 5000],
+      lSavedRow.DetachedIntervalDueUtcMs,
+      'save preserves all live followers queued behind detached work instead of coalescing them');
+  finally
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    Finish;
+    lSlotsLock.Free;
+    lEntered1.Free;
+    lReleaseWorkers.Free;
+  end;
 end;
 
 procedure TTestRestartCatchUp.DetachedJournalValidationAndLegacyFallback;

@@ -477,30 +477,41 @@ procedure TScheduleJsonObject.PutSignedArray(const aName: string; const aValues:
 var
   i: Integer;
   lArray: TJSONArray;
-  {$IFNDEF FPC}
   lItem: TJSONString;
+  {$IFNDEF FPC}
+  lKey: TJSONString;
+  lPair: TJSONPair;
   {$ENDIF}
 begin
   lArray := TJSONArray.Create;
   try
-    fObject.{$IFDEF FPC}Add{$ELSE}AddPair{$ENDIF}({$IFDEF FPC}UTF8Encode(aName){$ELSE}aName{$ENDIF}, lArray);
+    for i := 0 to High(aValues) do
+    begin
+      lItem := TJSONString.Create({$IFDEF FPC}UTF8Encode({$ENDIF}CronIntToStr(aValues[i]){$IFDEF FPC}){$ENDIF});
+      try
+        lArray.{$IFDEF FPC}Add{$ELSE}AddElement{$ENDIF}(lItem);
+      except
+        lItem.Free;
+        raise;
+      end;
+    end;
+    {$IFDEF FPC}
+    fObject.Add(UTF8Encode(aName), lArray);
+    {$ELSE}
+    lKey := TJSONString.Create(aName);
+    try
+      lPair := TJSONPair.Create(lKey, lArray);
+    except
+      lKey.Free;
+      raise;
+    end;
+    // TJSONPair now owns lKey and lArray; AddPair frees lPair on insertion failure.
+    lArray := nil;
+    fObject.AddPair(lPair);
+    {$ENDIF}
   except
     lArray.Free;
     raise;
-  end;
-  for i := 0 to High(aValues) do
-  begin
-    {$IFDEF FPC}
-    lArray.Add(UTF8Encode(CronIntToStr(aValues[i])));
-    {$ELSE}
-    lItem := TJSONString.Create(CronIntToStr(aValues[i]));
-    try
-      lArray.AddElement(lItem);
-    except
-      lItem.Free;
-      raise;
-    end;
-    {$ENDIF}
   end;
 end;
 
