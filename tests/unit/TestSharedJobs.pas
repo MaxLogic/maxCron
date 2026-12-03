@@ -76,6 +76,7 @@ type
     [Test] procedure UnnamedRearmedScheduleDoesNotProbeRecovery;
     [Test] procedure ExhaustedContinuationRespectsSharedActivation;
     [Test] procedure ContinuationPendingEditsAndInvalidations;
+    [Test] procedure PausedExclusionEditsDoNotRearmExhaustedSharedEvent;
     [Test] procedure ContinuationEngineAndSearchVariantParity;
     [Test] procedure ContinuationSaveRestoreAndHostRefresh;
     [Test] procedure PauseResumeKeepsOnlyCommittedRecovery;
@@ -1713,6 +1714,122 @@ begin
         [Ord(lUseRun), string(E.Message)]) + sLineBreak;
     end;
   Assert.AreEqual('', lFailures);
+end;
+
+procedure TTestSharedJobs.PausedExclusionEditsDoNotRearmExhaustedSharedEvent;
+var
+  lEvent: IMaxCronEvent;
+  lObserved: TRecoveryObservations;
+  lCoordinator: IMaxCronRunCoordinator;
+  lHeld: IMaxCronRunLock;
+  lDates, lKey: string;
+  lDue, lNextDue: Int64;
+  lInactiveNext, lExpectedNext: TDateTime;
+  lMode: Integer;
+begin
+  // Mode 0: paused exhausted shared event, immediate exclusion edit -> stays disabled on Resume
+  // Mode 1: paused exhausted shared event, multi-chunk exclusion edit -> stays disabled on Resume
+  // Mode 2: rearm search pending BEFORE Pause, no edit while paused -> resumes and rearms on Resume
+  // Mode 3: rearm search pending BEFORE Pause, edited again DURING Pause -> stays disabled on Resume
+  for lMode := 0 to 3 do
+  begin
+    Start;
+    try
+      lObserved := TRecoveryObservations.Create(fFake);
+      lCoordinator := lObserved;
+      fA.RunCoordinator := lCoordinator;
+      lDates := ContinuationDates(8260, lDue);
+      lKey := 'paused-edit-' + IntToStr(lMode);
+      lEvent := fA.Add(lKey);
+      lEvent.TimeZoneId := 'UTC';
+      lEvent.EventPlan := '0 2 * * 1,3 2026-2120';
+      lEvent.InvokeMode := imMainThread;
+      lEvent.Scope := esShared;
+      lEvent.CrashPolicy := cpRerun;
+      lEvent.ValidTo := CronInstantUsToDateTime(cInstant);
+      lEvent.OnScheduleEvent := RecordRun;
+      fFake.Seed(lKey, cInstant, 0);
+      lHeld := fFake.TryLock(lKey);
+      lEvent.Run;
+      Tick(fA, -1);
+      Tick(fA, 0);
+      lHeld := nil;
+      Assert.IsFalse(lEvent.Enabled, Format('mode %d exhausted before edit', [lMode]));
+      lEvent.ValidTo := 0;
+      lInactiveNext := lEvent.NextSchedule;
+
+      if lMode in [2, 3] then
+      begin
+        // Start a multi-chunk rearm search before Pause.
+        lEvent.ExcludedDatesCsv := lDates;
+        Assert.IsFalse(lEvent.Enabled, Format('mode %d pending rearm stays disabled', [lMode]));
+        Assert.AreEqual<TDateTime>(0, lEvent.NextSchedule, Format('mode %d pending rearm hides NextSchedule', [lMode]));
+      end;
+
+      lObserved.Reset;
+      Assert.IsTrue(lEvent.Pause, Format('mode %d Pause succeeds', [lMode]));
+      if lMode = 0 then
+        lEvent.ExcludedDatesCsv := ''
+      else if lMode = 1 then
+        lEvent.ExcludedDatesCsv := lDates
+      else if lMode = 3 then
+        lEvent.ExcludedDatesCsv := '';
+
+      Assert.IsFalse(lEvent.Enabled, Format('mode %d stays disabled while paused', [lMode]));
+      Assert.AreEqual<TDateTime>(0, lEvent.NextSchedule, Format('mode %d NextSchedule=0 while paused', [lMode]));
+
+      // While paused, ticks suppress both coordinator recovery and continuation.
+      Tick(fA, 35);
+      Assert.AreEqual(0, Integer(Length(lObserved.Keys)), Format('mode %d Pause suppresses coordinator probes', [lMode]));
+      Assert.AreEqual(0, Integer(Length(fRuns)), Format('mode %d Pause suppresses callbacks', [lMode]));
+
+      Assert.IsTrue(lEvent.Resume, Format('mode %d Resume succeeds', [lMode]));
+      // Tick across multiple resolution passes; recovery of the peer orphan at cInstant runs once.
+      Tick(fA, 36);
+      Tick(fA, 37);
+      Tick(fA, 70);
+
+      if lMode = 2 then
+      begin
+        Assert.IsTrue(lEvent.Enabled, 'already-pending rearm search resumes on Resume');
+        Assert.AreEqual<TDateTime>(CronInstantUsToDateTime(lDue), lEvent.NextSchedule,
+          'already-pending rearm resolves to expected due');
+        Assert.AreEqual(1, Integer(Length(fRuns)), 'orphan recovered once before future due');
+        AssertRun(0, lEvent, cInstant, 1);
+        fUtcUs := lDue;
+        fMonoUs := cMonoBase + lDue - cInstant;
+        fA.TickAtUtcUs(fUtcUs);
+        Assert.AreEqual(2, Integer(Length(fRuns)), 'rearmed event fires at future due');
+        AssertRun(1, lEvent, lDue, 1);
+      end else begin
+        lExpectedNext := lInactiveNext;
+        if lMode = 3 then
+          lExpectedNext := 0;
+        Assert.IsFalse(lEvent.Enabled, Format('mode %d paused exclusion edit must stay disabled after Resume', [lMode]));
+        Assert.AreEqual<TDateTime>(lExpectedNext, lEvent.NextSchedule, Format('mode %d NextSchedule stays intact after Resume', [lMode]));
+        // Recovery of the original orphan at cInstant ran once after Resume, no future dues ran.
+        Assert.AreEqual(1, Integer(Length(fRuns)), Format('mode %d only original orphan recovered', [lMode]));
+        AssertRun(0, lEvent, cInstant, 1);
+        lObserved.Reset;
+        if lMode = 1 then
+          lNextDue := lDue
+        else
+          lNextDue := cInstant + 2 * cDay * Int64(cSecond);
+        fUtcUs := lNextDue;
+        fMonoUs := cMonoBase + lNextDue - cInstant;
+        fA.TickAtUtcUs(fUtcUs);
+        Assert.IsFalse(lEvent.Enabled, Format('mode %d stays disabled at future due', [lMode]));
+        Assert.AreEqual<TDateTime>(lExpectedNext, lEvent.NextSchedule, Format('mode %d NextSchedule stays intact at future due', [lMode]));
+        Assert.AreEqual(0, Integer(Length(lObserved.Writes)), Format('mode %d no coordinator writes at future due', [lMode]));
+        Assert.AreEqual(1, Integer(Length(fRuns)), Format('mode %d no future run after paused edit', [lMode]));
+      end;
+      Assert.AreEqual(0, fErrors, Format('mode %d no coordination errors', [lMode]));
+    finally
+      lHeld := nil;
+      lEvent := nil;
+      Finish;
+    end;
+  end;
 end;
 
 procedure TTestSharedJobs.ContinuationSaveRestoreAndHostRefresh;

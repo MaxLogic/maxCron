@@ -64,6 +64,7 @@ All notable user-visible changes to this project will be documented in this file
 - Failed replacement binding releases every unpublished candidate, prevents discarded handles from reacquiring callback, user-data or calendar references, keeps the incumbent schedules, and propagates the binder exception at its original address even if candidate cleanup raises.
 - Shared cron events using `cpRerun` recover a peer's unfinished final occurrence after local schedule expiry. Pause, Stop, explicit disable, leaving shared scope and Delete suppress recovery. After an exclusion edit, an exhausted schedule stays disabled with `NextSchedule = 0` while its bounded search continues. It can activate when the search finds a future occurrence.
 - An exclusion edit leaves an unnamed shared event disabled and does not probe the coordinator with an empty key.
+- An exclusion edit made while an exhausted shared cron event is paused leaves it disabled after `Resume` whether a future due would be found immediately or across bounded search chunks; a rearm search already pending before `Pause` still resumes.
 - Free Pascal releases the scheduled run and its callback if allocating a dedicated dispatch thread fails.
 - An allocation failure while snapshotting or re-arming due interval events no longer wedges scheduler tick depth or blocks event cleanup.
 - On Windows, shared-job state writes can recover from error 1224 when a reader has a mapped view of a stale temporary state file. Failed writes preserve the last committed state.

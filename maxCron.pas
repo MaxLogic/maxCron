@@ -3059,6 +3059,15 @@ begin
       begin
         if aRearmSearch then
         begin
+          if fPendingDestroy or fPaused then
+          begin
+            fContinuationKind := TCronContinuationKind.cckNone;
+            fNextDueUtcMs := Low(Int64);
+            fResolveFromUtcMs := Low(Int64);
+            fNextSchedule := 0;
+            fDueHostZone := nil;
+            Exit;
+          end;
           fContinuationKind := TCronContinuationKind.cckRearm;
           fNextSchedule := 0;
         end else if FEnabled then
@@ -3120,7 +3129,7 @@ var
 begin
   if fScheduleKind <> TCronScheduleKind.Cron then Exit(False);
   if FEnabled then Exit(True);
-  if not fAutomaticallyDisabled or fPendingDestroy then Exit(False);
+  if not fAutomaticallyDisabled or fPendingDestroy or fPaused then Exit(False);
   if (fNextDueUtcMs <> Low(Int64)) and (fContinuationKind <> TCronContinuationKind.cckRearm) then Exit(False);
   lLimit := GetExecutionLimitLocked;
   if (lLimit <> 0) and (fNumOfDue >= lLimit) then Exit(False);
