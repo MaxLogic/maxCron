@@ -13,12 +13,14 @@ type
     [Test] procedure LifetimeLifo;
     [Test] procedure AssertionsRejectUnequal;
     [Test] procedure FloatToleranceMatchesDUnitX;
+    [Test] procedure DedicatedThreadAllocationFailureReleasesExecution;
   end;
 
 implementation
 
 uses
-  SysUtils, AutoFree;
+  Classes, SysUtils,
+  AutoFree, TestChildMain, TestChildProcess;
 
 type
   TRecordedObject = class
@@ -106,6 +108,52 @@ begin
       on E: ETestFailure do Inc(lCaught);
     end;
   Assert.AreEqual(3, lCaught);
+end;
+
+procedure TTestFpcShims.DedicatedThreadAllocationFailureReleasesExecution;
+const
+  cSpecs: array[0..2] of string = ('thread:0', 'thread:1', 'thread:2');
+var
+  i, lExitCode: Integer;
+  lDir, lLogPath, lDiagnostic: string;
+  lId: TGUID;
+  lChild: TTestChildProcess;
+  lLog: TStringList;
+begin
+  for i := Low(cSpecs) to High(cSpecs) do
+  begin
+    if CreateGUID(lId) <> 0 then
+      raise Exception.Create('Could not create unique temp directory GUID');
+    lDir := TestChildPath(ExcludeTrailingPathDelimiter(GetTempDir(False)),
+      'maxcron-fpc-alloc-' + StringReplace(StringReplace(GUIDToString(lId), '{', '', [rfReplaceAll]), '}', '', [rfReplaceAll]));
+    if not ForceDirectories(lDir) then
+      raise Exception.Create('Could not create temp directory: ' + lDir);
+    lChild := TTestChildProcess.Create(lDir);
+    try
+      lChild.Start(cAllocChildMode, cSpecs[i]);
+      lExitCode := lChild.WaitForExit;
+      lDiagnostic := '';
+      lLogPath := TestChildPath(lDir, 'out.log');
+      if FileExists(lLogPath) then
+      begin
+        lLog := TStringList.Create;
+        try
+          lLog.LoadFromFile(lLogPath);
+          lDiagnostic := lLog.Text;
+        finally
+          lLog.Free;
+        end;
+      end;
+      Assert.AreEqual(0, lExitCode, Format('FPC alloc child %s failed (exit=%d): %s',
+        [cSpecs[i], lExitCode, lDiagnostic]));
+    finally
+      lChild.Free;
+      lLogPath := TestChildPath(lDir, 'out.log');
+      if FileExists(lLogPath) then
+        DeleteFile(lLogPath);
+      RemoveTestChildDirectory(lDir);
+    end;
+  end;
 end;
 
 end.
