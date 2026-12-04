@@ -6997,6 +6997,31 @@ begin
         end;
         TInterlocked.Exchange(lReleaseThrowArmed, 0);
         Assert.IsTrue(lManualOk, 'Scenario S5f Part 2 expected throwing zone release during staging');
+        // Second-thread lock probe: verifies fLock was NOT left held by the failing main-thread Resume.
+        lZoneSawLockFree := False;
+        lWorker2Done := TEvent.Create(nil, True, False, '');
+        lWorker := nil;
+        try
+          lWorker := TThread.CreateAnonymousThread(
+            procedure
+            begin
+              try
+                lZoneSawLockFree := MaxCronEventLockAvailableForTests(lEvent);
+              finally
+                lWorker2Done.SetEvent;
+              end;
+            end);
+          lWorker.FreeOnTerminate := False;
+          lWorker.Start;
+          Assert.AreEqual(TWaitResult.wrSignaled, lWorker2Done.WaitFor(5000),
+            'Scenario S5f Part 2 second-thread lock probe timed out');
+          lWorker.WaitFor;
+          Assert.IsTrue(lZoneSawLockFree,
+            'Scenario S5f Part 2 failing Resume left fLock held');
+        finally
+          lWorker.Free;
+          lWorker2Done.Free;
+        end;
         Assert.IsTrue(lEvent.Enabled and lEvent.Paused,
           'Scenario S5f Part 2 expected event to remain paused after pre-commit staging failure');
         Assert.IsTrue(lEvent.Resume, 'Scenario S5f Part 2 retry Resume after staging failure');
@@ -7015,6 +7040,208 @@ begin
           lCron := nil;
         end;
         lEvent := nil;
+      end;
+
+      // Scenario S5g:
+      // Part 1: SetEventPlan, SetDialect, and SetExceptPlan must free the displaced TCronSchedulePlan
+      // even when releasing a displaced zone reference throws, preserving the original release exception.
+      // Part 2: Concurrent heap rebuild interleaved with continuation rescheduling must keep heap
+      // reinsertion idempotent so a subsequent overdue tick respects the per-tick catch-up limit.
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lReleaseThrowArmed := 0;
+      lEvent := nil;
+      lCron := nil;
+      try
+        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+          TThrowingReleaseZoneRules.Create(
+            CreateCronZone('s5g-utc0', TCronFixedZoneSource.Create(0)),
+            function: Boolean
+            var
+              lMode: Integer;
+            begin
+              Result := False;
+              if lEvent = nil then Exit;
+              lMode := TInterlocked.CompareExchange(lReleaseThrowArmed, 0, 0);
+              if (lMode = 1) and (lEvent.EventPlan = '* * * * *') then
+                Result := TInterlocked.CompareExchange(lReleaseThrowArmed, 0, 1) = 1
+              else if (lMode = 2) and (lEvent.Dialect = cdStandard) then
+                Result := TInterlocked.CompareExchange(lReleaseThrowArmed, 0, 2) = 2
+              else if (lMode = 3) and (lEvent.ExceptPlan = '0 0 1 1 *') then
+                Result := TInterlocked.CompareExchange(lReleaseThrowArmed, 0, 3) = 3;
+            end)));
+        lCron := TmaxCron.Create(ctPortable);
+        lEvent := lCron.Add('plan-swap-release-throw', '* * * * * * * 0',
+          procedure(aSender: IMaxCronEvent)
+          begin
+          end);
+        lEvent.InvokeMode := imMainThread;
+        lEvent.Run;
+        // 1) SetEventPlan throwing displaced zone release after SwapCronSchedulerLocked.
+        TInterlocked.Exchange(lReleaseThrowArmed, 1);
+        lManualOk := False;
+        try
+          lEvent.EventPlan := '* * * * *';
+        except
+          on E: EAdmissionFailure do
+            lManualOk := E.Message = 'retired target release boom';
+        end;
+        TInterlocked.Exchange(lReleaseThrowArmed, 0);
+        Assert.IsTrue(lManualOk, 'Scenario S5g Part 1 expected throwing zone release in SetEventPlan');
+        Assert.AreEqual('* * * * *', lEvent.EventPlan, 'Scenario S5g Part 1 EventPlan commit');
+        // 2) SetDialect throwing displaced zone release after SwapCronSchedulerLocked.
+        TInterlocked.Exchange(lReleaseThrowArmed, 2);
+        lManualOk := False;
+        try
+          lEvent.Dialect := cdStandard;
+        except
+          on E: EAdmissionFailure do
+            lManualOk := E.Message = 'retired target release boom';
+        end;
+        TInterlocked.Exchange(lReleaseThrowArmed, 0);
+        Assert.IsTrue(lManualOk, 'Scenario S5g Part 1 expected throwing zone release in SetDialect');
+        Assert.AreEqual(cdStandard, lEvent.Dialect, 'Scenario S5g Part 1 Dialect commit');
+        // 3) SetExceptPlan throwing displaced zone release after SwapCronSchedulerLocked.
+        TInterlocked.Exchange(lReleaseThrowArmed, 3);
+        lManualOk := False;
+        try
+          lEvent.ExceptPlan := '0 0 1 1 *';
+        except
+          on E: EAdmissionFailure do
+            lManualOk := E.Message = 'retired target release boom';
+        end;
+        TInterlocked.Exchange(lReleaseThrowArmed, 0);
+        Assert.IsTrue(lManualOk, 'Scenario S5g Part 1 expected throwing zone release in SetExceptPlan');
+        Assert.AreEqual('0 0 1 1 *', lEvent.ExceptPlan, 'Scenario S5g Part 1 ExceptPlan commit');
+        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S5g Part 1 shutdown');
+      finally
+        TInterlocked.Exchange(lReleaseThrowArmed, 0);
+        if lCron <> nil then
+        begin
+          lCron.Shutdown(5000, spWait);
+          lCron.Free;
+          lCron := nil;
+        end;
+        lEvent := nil;
+      end;
+
+      // Scenario S5g Part 2: interleave a concurrent heap rebuild with continuation rescheduling.
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lFollowerCalls := 0;
+      lWorkerError := '';
+      lEvent := nil;
+      lEvent2 := nil;
+      lStoreObj := TDispatchMemoryStore.Create;
+      lStore := lStoreObj;
+      lCron := nil;
+      try
+        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+          CreateCronZone('s5g-p2-utc0', TCronFixedZoneSource.Create(0))));
+        lCron := TmaxCron.Create(ctPortable);
+        lCron.ScheduleStore := lStore;
+        lCron.DefaultMisfirePolicy := mpCatchUpAll;
+        lCron.DefaultMisfireCatchUpLimit := 1;
+        lSeed := Default(TMaxCronPersistedEvent);
+        lSeed.Name := 'cont-heap-dedup';
+        lSeed.EventPlan := '* * * * * * * 0';
+        lSeed.Dialect := cdMaxCron;
+        lSeed.Enabled := True;
+        lSeed.MisfirePolicy := mpCatchUpAll;
+        lSeed.InvokeMode := imMainThread;
+        lSeed.NextSchedule := CronInstantUsToDateTime(lBaseUtcUs + cCronUsPerSecond);
+        lSeed.NextScheduleNeedsResolve := True;
+        lStoreObj.Save([lSeed]);
+        Assert.AreEqual(1, lCron.RestoreScheduleState(True,
+          procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+          begin
+            lEvent := aTarget;
+            aTarget.OnScheduleProc :=
+              procedure(aSender: IMaxCronEvent)
+              begin
+                TInterlocked.Increment(lCalls);
+              end;
+          end), 'Scenario S5g Part 2 restore failed');
+        // Event 2 has higher ID and is due at the same T+1s instant; its callback runs inside
+        // Tick A's DoTickAtHeap batch AFTER Event 1 resolves its continuation (marking heap dirty
+        // with future due T+2s) and BEFORE Tick A reinserts Event 1 into the heap.
+        lEvent2 := lCron.Add('cont-rebuild-interleaver', '* * * * * * * 0',
+          procedure(aSender: IMaxCronEvent)
+          var
+            lTickB: TThread;
+            lTickBDone: TEvent;
+            lVisitedBefore, lRebuildsBefore, lVisitedAfter, lRebuildsAfter: UInt64;
+          begin
+            if TInterlocked.Increment(lFollowerCalls) <> 1 then Exit;
+            lCron.GetTickMetricsForTests(lVisitedBefore, lRebuildsBefore);
+            lTickBDone := TEvent.Create(nil, True, False, '');
+            lTickB := nil;
+            try
+              lTickB := TThread.CreateAnonymousThread(
+                procedure
+                begin
+                  try
+                    try
+                      // Tick B observes fHeapDirty=1 set by Event 1's ResolvePendingCronContinuation
+                      // and runs RebuildHeapLocked, already inserting (T+2s, Event 1) into the heap.
+                      lCron.TickAtUtcUs(lBaseUtcUs + cCronUsPerSecond);
+                    except
+                      on E: Exception do
+                        lWorkerError := E.ClassName + ': ' + E.Message;
+                    end;
+                  finally
+                    lTickBDone.SetEvent;
+                  end;
+                end);
+              lTickB.FreeOnTerminate := False;
+              lTickB.Start;
+              Assert.AreEqual(TWaitResult.wrSignaled, lTickBDone.WaitFor(5000),
+                'Scenario S5g Part 2 concurrent Tick B timed out');
+              lTickB.WaitFor;
+              lCron.GetTickMetricsForTests(lVisitedAfter, lRebuildsAfter);
+              Assert.AreEqual(lRebuildsBefore + 1, lRebuildsAfter,
+                'Scenario S5g Part 2 expected Tick B to execute RebuildHeapLocked during Tick A');
+              Assert.IsTrue(lVisitedAfter >= lVisitedBefore, 'Scenario S5g Part 2 visited monotonic');
+            finally
+              lTickB.Free;
+              lTickBDone.Free;
+            end;
+          end);
+        lEvent2.InvokeMode := imMainThread;
+        lEvent2.MisfirePolicy := mpSkip;
+        lEvent2.Run;
+        // Prime heap at T+0s with both Event 1 (T+1s continuation) and Event 2 (T+1s due).
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0), 'Scenario S5g Part 2 prime calls');
+        // Tick A at T+1s: pops both events, resolves Event 1's continuation to T+2s, interleaves
+        // Tick B's RebuildHeapLocked inside Event 2's callback, then reinserts Event 1 idempotently.
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.AreEqual('', lWorkerError, 'Scenario S5g Part 2 Tick B error: ' + lWorkerError);
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lFollowerCalls, 0, 0),
+          'Scenario S5g Part 2 expected Event 2 interleaver to run once');
+        Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario S5g Part 2 continuation resolve at T+1s should not dispatch yet');
+        // Advance to overdue T+5s (3 seconds past T+2s); with catch-up limit 1, Event 1 must fire
+        // exactly ONCE (a duplicate heap entry would invoke checkTimer twice and fire 2 callbacks).
+        lUtcUs := lBaseUtcUs + 5 * cCronUsPerSecond;
+        Inc(lMonoUs, 4 * cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario S5g Part 2 duplicate heap entry caused overdue tick to exceed catch-up limit 1');
+        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S5g Part 2 shutdown');
+      finally
+        if lCron <> nil then
+        begin
+          lCron.Shutdown(5000, spWait);
+          lCron.Free;
+          lCron := nil;
+        end;
+        lEvent := nil;
+        lEvent2 := nil;
+        lStore := nil;
       end;
     finally
       lZoneProbeArmed := False;

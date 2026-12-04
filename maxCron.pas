@@ -523,6 +523,7 @@ type
     fItemsById: TDictionary<Int64, Integer>;
     fItemsByName: TDictionary<string, Integer>;
     fHeapItems: TList<TCronHeapEntry>;
+    fHeapIndexById: TDictionary<Int64, Integer>;
     fHeapDirty: Integer;
     fSchedulerEngine: TSchedulerEngine;
     fAutoEffectiveEngine: TSchedulerEngine;
@@ -5906,10 +5907,10 @@ begin
     end;
   finally
     fLock.Release;
+    lPrepared.Free;
     lDeferredZones.ReleaseAll;
     lCronStaged.Outcome.EventZone := nil;
     lCronStaged.Outcome.DueHostZone := nil;
-    lPrepared.Free;
   end;
 end;
 
@@ -7126,6 +7127,7 @@ begin
   fItemsById := TDictionary<Int64, Integer>.Create;
   fItemsByName := TDictionary<string, Integer>.Create;
   fHeapItems := TList<TCronHeapEntry>.Create;
+  fHeapIndexById := TDictionary<Int64, Integer>.Create;
   fAutoSwitchHistory := TQueue<UInt64>.Create;
   fAutoLock := TCriticalSection.Create;
   fWatchdogLock := TCriticalSection.Create;
@@ -8443,6 +8445,8 @@ begin
     lTemp := fHeapItems[lChildIndex];
     fHeapItems[lChildIndex] := fHeapItems[lParentIndex];
     fHeapItems[lParentIndex] := lTemp;
+    fHeapIndexById.AddOrSetValue(fHeapItems[lChildIndex].EventId, lChildIndex);
+    fHeapIndexById.AddOrSetValue(fHeapItems[lParentIndex].EventId, lParentIndex);
     lChildIndex := lParentIndex;
   end;
 end;
@@ -8475,6 +8479,8 @@ begin
     lTemp := fHeapItems[lParentIndex];
     fHeapItems[lParentIndex] := fHeapItems[lSmallestIndex];
     fHeapItems[lSmallestIndex] := lTemp;
+    fHeapIndexById.AddOrSetValue(fHeapItems[lParentIndex].EventId, lParentIndex);
+    fHeapIndexById.AddOrSetValue(fHeapItems[lSmallestIndex].EventId, lSmallestIndex);
     lParentIndex := lSmallestIndex;
   end;
 end;
@@ -8482,11 +8488,34 @@ end;
 procedure TmaxCron.HeapPushLocked(const aDueAtUs: Int64; const aEventId: Int64);
 var
   lEntry: TCronHeapEntry;
+  lExistingIndex, lNewIndex: Integer;
+  lOldDueAtUs: Int64;
 begin
+  if fHeapIndexById.TryGetValue(aEventId, lExistingIndex) then
+  begin
+    lEntry := fHeapItems[lExistingIndex];
+    if lEntry.DueAtUs = aDueAtUs then
+      Exit;
+    lOldDueAtUs := lEntry.DueAtUs;
+    lEntry.DueAtUs := aDueAtUs;
+    fHeapItems[lExistingIndex] := lEntry;
+    if aDueAtUs < lOldDueAtUs then
+      HeapSiftUpLocked(lExistingIndex)
+    else
+      HeapSiftDownLocked(lExistingIndex);
+    Exit;
+  end;
   lEntry.DueAtUs := aDueAtUs;
   lEntry.EventId := aEventId;
+  lNewIndex := fHeapItems.Count;
   fHeapItems.Add(lEntry);
-  HeapSiftUpLocked(fHeapItems.Count - 1);
+  try
+    fHeapIndexById.Add(aEventId, lNewIndex);
+  except
+    fHeapItems.Delete(lNewIndex);
+    raise;
+  end;
+  HeapSiftUpLocked(lNewIndex);
 end;
 
 function TmaxCron.HeapPeekLocked(out aEntry: TCronHeapEntry): Boolean;
@@ -8505,6 +8534,7 @@ begin
     Exit(False);
 
   aEntry := fHeapItems[0];
+  fHeapIndexById.Remove(aEntry.EventId);
   lLastIndex := fHeapItems.Count - 1;
   if lLastIndex = 0 then
   begin
@@ -8514,6 +8544,7 @@ begin
 
   fHeapItems[0] := fHeapItems[lLastIndex];
   fHeapItems.Delete(lLastIndex);
+  fHeapIndexById.AddOrSetValue(fHeapItems[0].EventId, 0);
   HeapSiftDownLocked(0);
 end;
 
@@ -8525,6 +8556,7 @@ var
   lEvent: TmaxCronEvent;
 begin
   fHeapItems.Clear;
+  fHeapIndexById.Clear;
   Inc(fHeapRebuildCount);
   Inc(fTickEventsVisited, fItems.Count);
 
@@ -8534,6 +8566,7 @@ begin
       Continue;
     if lEvent.TryGetHeapScheduleSnapshot(lEntry.EventId, lEntry.DueAtUs) then
     begin
+      fHeapIndexById.AddOrSetValue(lEntry.EventId, fHeapItems.Count);
       fHeapItems.Add(lEntry);
     end;
   end;
@@ -8626,7 +8659,12 @@ begin
     fItemsLock.Acquire;
     try
       if TInterlocked.Exchange(fHeapDirty, 0) = 1 then
+      try
         RebuildHeapLocked;
+      except
+        MarkHeapDirty;
+        raise;
+      end;
       CollectScanDueIdsLocked(aNowUs, lScanIds);
       CollectHeapDueIdsLocked(aNowUs, lHeapIds);
     finally
@@ -9067,6 +9105,7 @@ begin
   fItemsById.Free;
   fItemsByName.Free;
   fHeapItems.Free;
+  fHeapIndexById.Free;
   fIntervalQueue.Free;
   fAutoSwitchHistory.Free;
   fAutoLock.Free;
@@ -10666,7 +10705,12 @@ begin
       Inc(fTickDepth);
       lDepthIncreased := True;
       if TInterlocked.Exchange(fHeapDirty, 0) = 1 then
+      try
         RebuildHeapLocked;
+      except
+        MarkHeapDirty;
+        raise;
+      end;
 
       while HeapPeekLocked(lEntry) and (lEntry.DueAtUs <= aNowUs) do
       begin
@@ -12952,10 +12996,10 @@ begin
     end;
   finally
     fLock.Release;
+    lPrepared.Free;
     lDeferredZones.ReleaseAll;
     lCronStaged.Outcome.EventZone := nil;
     lCronStaged.Outcome.DueHostZone := nil;
-    lPrepared.Free;
   end;
 end;
 
@@ -13051,10 +13095,10 @@ begin
     end;
   finally
     fLock.Release;
+    lPrepared.Free;
     lDeferredZones.ReleaseAll;
     lCronStaged.Outcome.EventZone := nil;
     lCronStaged.Outcome.DueHostZone := nil;
-    lPrepared.Free;
   end;
 end;
 
