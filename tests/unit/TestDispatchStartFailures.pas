@@ -95,7 +95,7 @@ uses
   Posix.Unistd,
   {$ENDIF}
   {$ENDIF}
-  maxCron.Internal.TimeZone, TestZoneFakes;
+  maxCron.Coordination, maxCron.Internal.TimeZone, TestZoneFakes;
 
 procedure TTestDispatchStartFailures.RunDispatchStartFailureRecovery(const aInvokeMode: TmaxCronInvokeMode);
 var
@@ -2301,18 +2301,44 @@ type
   TZoneLockProbeTimeZone = class(TInterfacedObject, ICronTimeZone)
   private
     fOnToLocal: TProc;
+    fOnDestroy: TProc;
   public
-    constructor Create(const aOnToLocal: TProc);
+    constructor Create(const aOnToLocal: TProc; const aOnDestroy: TProc = nil);
+    destructor Destroy; override;
     function ToUniversalTime(const aLocal: TDateTime; const aForceDaylight: Boolean): TDateTime;
     function ToLocalTime(const aUtc: TDateTime): TDateTime;
     function IsAmbiguousTime(const aLocal: TDateTime): Boolean;
     function IsInvalidTime(const aLocal: TDateTime): Boolean;
   end;
 
-constructor TZoneLockProbeTimeZone.Create(const aOnToLocal: TProc);
+  TNoOpRunCoordinator = class(TInterfacedObject, IMaxCronRunCoordinator)
+  public
+    function TryLock(const aKey: string): IMaxCronRunLock;
+  end;
+
+constructor TZoneLockProbeTimeZone.Create(const aOnToLocal: TProc; const aOnDestroy: TProc);
 begin
   inherited Create;
   fOnToLocal := aOnToLocal;
+  fOnDestroy := aOnDestroy;
+end;
+
+destructor TZoneLockProbeTimeZone.Destroy;
+begin
+  if Assigned(fOnDestroy) then
+    fOnDestroy();
+  inherited;
+end;
+
+function TNoOpRunCoordinator.TryLock(const aKey: string): IMaxCronRunLock;
+begin
+  Result := nil;
+end;
+
+procedure InstallReleaseProbeSystemZone(const aOnDestroy: TProc);
+begin
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+    CreateCronProbeZoneForTests(TZoneLockProbeTimeZone.Create(nil, aOnDestroy))));
 end;
 
 function TZoneLockProbeTimeZone.ToUniversalTime(const aLocal: TDateTime;
@@ -2350,8 +2376,9 @@ var
   lCalls, lHookHits, lModeIndex: Integer;
   lSavedCount: Integer;
   lOverlapMode: TmaxCronOverlapMode;
-  lWorker: TThread;
-  lHeadHold, lHeadEntered: TEvent;
+  lWorker, lWorker2: TThread;
+  lHeadHold, lHeadEntered, lWorker2Done: TEvent;
+  lFollowerArmed, lFollowerRaised, lFollowerCalls, lZoneDestroyCount: Integer;
   lSlotLockFree, lGateLockFree, lPendingLockFree, lGateHit, lSlotHit, lPendingHit, lManualOk: Boolean;
   lHeadMode, lZoneProbeArmed, lZoneProbeHit, lZoneSawLockFree, lZoneSawItemsLockFree, lShiftZoneOnUtc: Boolean;
   lOrdinaryDone: TEvent;
@@ -4063,6 +4090,141 @@ begin
       end;
       Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario O4 shutdown');
       Assert.AreEqual(0, GetMaxCronExecutionCountsForTests.Leaked, 'Scenario O4 leaked execution');
+
+      // O4b: two detached tickets A and B in omSerialize; fail B once pre-admission,
+      // then retry B behind A with a callback whose final release throws. Replace the
+      // callback, switch to omSkipIfRunning, reassert Enabled := True, and call RunNow
+      // before pumping A. If draining revoked B throws, the admitted RunNow head must
+      // roll back cleanly so a later RunNow and Shutdown both succeed.
+      lCron.Free;
+      lCron := TmaxCron.Create(ctPortable);
+      lCron.ScheduleStore := lStore;
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lHookHits := 0;
+      lFollowerArmed := 0;
+      lFollowerRaised := 0;
+      lFollowerCalls := 0;
+      lEvent := nil;
+      lHeadEntered.ResetEvent;
+      lWorker2Done := TEvent.Create(nil, True, False, '');
+      ResetMaxCronExecutionCountsForTests;
+      lSeed := Default(TMaxCronPersistedEvent);
+      lSeed.Name := 'reenable-throwing-revoked-follower';
+      lSeed.EventPlan := '@every 1s';
+      lSeed.Dialect := cdMaxCron;
+      lSeed.Enabled := True;
+      lSeed.CompletedThrough := CronInstantUsToDateTime(lBaseUtcUs);
+      lSeed.InvokeMode := imMainThread;
+      lSeed.OverlapMode := omSerialize;
+      lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+      lSeed.DetachedIntervalDueUtcMs := [
+        (lBaseUtcUs + 200 * cCronUsPerMs) div cCronUsPerMs,
+        (lBaseUtcUs + 400 * cCronUsPerMs) div cCronUsPerMs
+      ];
+      lStoreObj.Save([lSeed]);
+      Assert.AreEqual(1, lCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          lEvent := aTarget;
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              TInterlocked.Increment(lCalls);
+            end;
+        end), 'Scenario O4b restore failed');
+      SetMaxCronAdmissionHook(
+        procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+        begin
+          if (aTarget = lEvent) and (aPoint = cCronBeforeExecutionForTests) then
+          begin
+            if TInterlocked.Increment(lHookHits) = 2 then
+              raise EAdmissionFailure.Create('Scenario O4b inject B retry');
+          end;
+        end);
+      lWorker := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            try
+              lCron.TickAtUtcUs(lUtcUs);
+            except
+              on EAdmissionFailure do
+              begin
+                // Expected injected pre-admission failure for detached ticket B.
+              end;
+            end;
+          finally
+            lHeadEntered.SetEvent;
+          end;
+        end);
+      lWorker.FreeOnTerminate := False;
+      lWorker2 := nil;
+      try
+        lWorker.Start;
+        Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+          'Scenario O4b first worker tick timed out');
+        SetMaxCronAdmissionHook(nil);
+        // Retry B behind still-queued A using a callback whose final release will throw.
+        AssignFollowerMarkerCallback(lEvent, @lFollowerArmed, @lFollowerRaised, @lFollowerCalls);
+        lWorker2 := TThread.CreateAnonymousThread(
+          procedure
+          begin
+            try
+              lCron.TickAtUtcUs(lUtcUs);
+            finally
+              lWorker2Done.SetEvent;
+            end;
+          end);
+        lWorker2.FreeOnTerminate := False;
+        lWorker2.Start;
+        Assert.AreEqual(TWaitResult.wrSignaled, lWorker2Done.WaitFor(5000),
+          'Scenario O4b second worker retry tick timed out');
+        // Replace event callback so B holds the sole remaining reference to the throwing closure.
+        lEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            TInterlocked.Increment(lCalls);
+          end;
+        TInterlocked.Exchange(lFollowerArmed, 1);
+        lEvent.OverlapMode := omSkipIfRunning;
+        lEvent.Enabled := True;
+        lManualOk := False;
+        try
+          lEvent.RunNow;
+        except
+          on E: EAdmissionFailure do
+            lManualOk := E.Message = 'follower callback release boom';
+        end;
+        Assert.IsTrue(lManualOk, 'Scenario O4b expected throwing revoked follower exception');
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lFollowerRaised, 0, 0),
+          'Scenario O4b throwing follower release did not fire');
+        Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario O4b rolled-back RunNow should not have executed');
+        // After rolling back the admitted replacement on drain failure, a later RunNow must succeed.
+        Assert.IsTrue(lEvent.RunNow, 'Scenario O4b follow-up RunNow stranded after drain exception');
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario O4b follow-up RunNow callback did not run');
+        while CheckSynchronize(0) do
+        begin
+          // Drain revoked detached head A from the main-thread queue.
+        end;
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario O4b revoked detached head A should not execute when drained');
+        Assert.AreEqual(0, TInterlocked.CompareExchange(lFollowerCalls, 0, 0),
+          'Scenario O4b revoked follower B should not execute');
+        lWorker.WaitFor;
+        lWorker2.WaitFor;
+      finally
+        SetMaxCronAdmissionHook(nil);
+        TInterlocked.Exchange(lFollowerArmed, 0);
+        lWorker.Free;
+        lWorker2.Free;
+        lWorker2Done.Free;
+      end;
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario O4b shutdown stranded after drain exception');
+      Assert.AreEqual(0, GetMaxCronExecutionCountsForTests.Leaked, 'Scenario O4b leaked execution');
     finally
       lHeadHold.SetEvent;
       lCron.ScheduleStore := nil;
@@ -4245,6 +4407,76 @@ begin
       lHeadHold.SetEvent;
       Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario Q source shutdown');
       Assert.IsTrue(lRestoredCron.Shutdown(5000, spWait), 'Scenario Q restored shutdown');
+
+      // Scenario Q2: capped still-enabled variant of Q. Start and hold a cron callback,
+      // replace its plan with "@every 1s limit 1", and save before the first interval
+      // deadline. Both live and restored events carry the prior start charge and retire
+      // at limit 1 without firing an extra interval callback.
+      lCron.ScheduleStore := nil;
+      lRestoredCron.ScheduleStore := nil;
+      lCron.Free;
+      lRestoredCron.Free;
+      lCron := TmaxCron.Create(ctPortable);
+      lRestoredCron := TmaxCron.Create(ctPortable);
+      lCron.ScheduleStore := lStore;
+      lRestoredCron.ScheduleStore := lStore;
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lEvent := nil;
+      lHeadHold.ResetEvent;
+      lHeadEntered.ResetEvent;
+      lEvent := lCron.Add('cron-replaced-by-capped-interval', '* * * * * * * 0',
+        procedure(aSender: IMaxCronEvent)
+        begin
+          if TInterlocked.Increment(lCalls) = 1 then
+          begin
+            lHeadEntered.SetEvent;
+            lHeadHold.WaitFor(5000);
+          end;
+        end);
+      lEvent.TimeZoneId := 'UTC';
+      lEvent.InvokeMode := imThread;
+      lEvent.OverlapMode := omAllowOverlap;
+      lEvent.Run;
+      Inc(lUtcUs, cCronUsPerSecond);
+      Inc(lMonoUs, cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+        'Scenario Q2 cron callback did not start');
+      lEvent.InvokeMode := imMainThread;
+      lEvent.EventPlan := '@every 1s limit 1';
+      Assert.IsTrue(lEvent.Enabled, 'Scenario Q2 replacement interval should still be enabled before deadline');
+      // Save while the prior cron callback is open and before the first interval deadline.
+      lCron.SaveScheduleState;
+      Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario Q2 saved row count');
+      Assert.AreEqual(UInt64(1), lStoreObj.Saved[0].NumOfExecutionsPerformed,
+        'Scenario Q2 saved row dropped prior-plan cron execution charge');
+      Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+        'Scenario Q2 saved row should not journal prior-plan cron start as detached interval');
+      // Restore into a fresh scheduler and advance both live and restored past the interval deadline.
+      lFollowerCalls := 0;
+      Assert.AreEqual(1, lRestoredCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              TInterlocked.Increment(lFollowerCalls);
+            end;
+        end), 'Scenario Q2 restore failed');
+      Inc(lUtcUs, 3 * cCronUsPerSecond);
+      Inc(lMonoUs, 3 * cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+      lRestoredCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+        'Scenario Q2 live capped interval should not fire beyond limit 1');
+      Assert.IsFalse(lEvent.Enabled, 'Scenario Q2 live capped interval should retire at limit 1');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lFollowerCalls, 0, 0),
+        'Scenario Q2 restored capped interval executed an extra callback past limit 1');
+      lHeadHold.SetEvent;
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario Q2 source shutdown');
+      Assert.IsTrue(lRestoredCron.Shutdown(5000, spWait), 'Scenario Q2 restored shutdown');
     finally
       lHeadHold.SetEvent;
       lCron.ScheduleStore := nil;
@@ -4257,6 +4489,248 @@ begin
       lStore := nil;
       lHeadHold.Free;
       lHeadEntered.Free;
+    end;
+
+    // Scenario R1: event removal (Delete, Clear, replacement RestoreScheduleState) must
+    // defer releasing retained host zone references until BOTH fItemsLock and fLock are unlocked.
+    for lModeIndex := 0 to 2 do
+    begin
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lEvent := nil;
+      lZoneDestroyCount := 0;
+      lZoneSawItemsLockFree := True;
+      lZoneSawLockFree := True;
+      lCron := TmaxCron.Create(ctPortable);
+      lStoreObj := TDispatchMemoryStore.Create;
+      lStore := lStoreObj;
+      try
+        lCron.ScheduleStore := lStore;
+        InstallReleaseProbeSystemZone(
+          procedure
+          var
+            lThread: TThread;
+            lDone: TEvent;
+            lItemsFreeNow, lEventFreeNow: Boolean;
+          begin
+            TInterlocked.Increment(lZoneDestroyCount);
+            lItemsFreeNow := False;
+            lEventFreeNow := False;
+            lDone := TEvent.Create(nil, True, False, '');
+            try
+              lThread := TThread.CreateAnonymousThread(
+                procedure
+                begin
+                  try
+                    lItemsFreeNow := MaxCronLocksAvailableForTests(lCron);
+                    if lEvent <> nil then
+                      lEventFreeNow := MaxCronEventLockAvailableForTests(lEvent)
+                    else
+                      lEventFreeNow := True;
+                  finally
+                    lDone.SetEvent;
+                  end;
+                end);
+              lThread.FreeOnTerminate := False;
+              try
+                lThread.Start;
+                Assert.AreEqual(TWaitResult.wrSignaled, lDone.WaitFor(3000),
+                  'Scenario R1 release lock witness timed out');
+                lThread.WaitFor;
+              finally
+                lThread.Free;
+              end;
+            finally
+              lDone.Free;
+            end;
+            if not lItemsFreeNow then
+              lZoneSawItemsLockFree := False;
+            if not lEventFreeNow then
+              lZoneSawLockFree := False;
+          end);
+        lEvent := lCron.Add('remove-continuation-zone');
+        lEvent.EventPlan := '0 12 * * * * 0 0';
+        lEvent.BlackoutStartTime := EncodeTime(11, 0, 0, 0);
+        lEvent.BlackoutEndTime := EncodeTime(13, 0, 0, 0);
+        lEvent.TimeZoneId := 'UTC';
+        // Daily 12:00 inside [11:00, 13:00] blackout exhausts cMaxCronExclusionSearchAttempts
+        // and leaves a pending cckActive continuation retaining fDueHostZone.
+        lEvent.Run;
+        // Replace global system zone so lEvent.fDueHostZone holds the sole reference to the probe zone.
+        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+          CreateCronZone('r1-plain UTC', TCronFixedZoneSource.Create(0))));
+        Assert.AreEqual(0, TInterlocked.CompareExchange(lZoneDestroyCount, 0, 0),
+          'Scenario R1 probe zone should still be retained by pending continuation');
+        case lModeIndex of
+          0: Assert.IsTrue(lCron.Delete(lEvent.Id), 'Scenario R1 Delete failed');
+          1: lCron.Clear;
+          2:
+            begin
+              lSeed := Default(TMaxCronPersistedEvent);
+              lSeed.Name := 'r1-replacement';
+              lSeed.EventPlan := '@every 10s';
+              lSeed.Dialect := cdMaxCron;
+              lStoreObj.Save([lSeed]);
+              Assert.AreEqual(1, lCron.RestoreScheduleState(True),
+                'Scenario R1 replacement restore failed');
+            end;
+        end;
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lZoneDestroyCount, 0, 0),
+          'Scenario R1 removal did not release retained continuation host zone');
+        Assert.IsTrue(lZoneSawItemsLockFree,
+          'Scenario R1 event removal released retained zone while fItemsLock was held');
+        Assert.IsTrue(lZoneSawLockFree,
+          'Scenario R1 event removal released retained zone while event fLock was held');
+        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario R1 shutdown');
+      finally
+        lCron.ScheduleStore := nil;
+        lCron.Shutdown(5000, spWait);
+        lCron.Free;
+        lEvent := nil;
+        lStore := nil;
+      end;
+    end;
+
+    // Scenario R2: exclusion edits must stage cron searches outside fLock and release
+    // any cancelled pending-rearm host zone outside fLock.
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 10000000;
+    lEvent := nil;
+    lZoneProbeArmed := False;
+    lZoneProbeHit := False;
+    lZoneSawLockFree := True;
+    lZoneDestroyCount := 0;
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      // R2a: enabled cron event exclusion and schedule property edits with uncached probe zone.
+      SetCronSystemTimeZoneForTests(TZoneLockProbeTimeZone.Create(
+        procedure
+        var
+          lThread: TThread;
+          lDone: TEvent;
+          lFreeNow: Boolean;
+        begin
+          if not lZoneProbeArmed or (lEvent = nil) then Exit;
+          lZoneProbeHit := True;
+          lFreeNow := False;
+          lDone := TEvent.Create(nil, True, False, '');
+          try
+            lThread := TThread.CreateAnonymousThread(
+              procedure
+              begin
+                try
+                  lFreeNow := MaxCronEventLockAvailableForTests(lEvent);
+                finally
+                  lDone.SetEvent;
+                end;
+              end);
+            lThread.FreeOnTerminate := False;
+            try
+              lThread.Start;
+              Assert.AreEqual(TWaitResult.wrSignaled, lDone.WaitFor(3000),
+                'Scenario R2a lock witness timed out');
+              lThread.WaitFor;
+            finally
+              lThread.Free;
+            end;
+          finally
+            lDone.Free;
+          end;
+          if not lFreeNow then
+            lZoneSawLockFree := False;
+        end));
+      lEvent := lCron.Add('exclusion-edit-unlocked');
+      lEvent.EventPlan := '* * * * * * * 0';
+      lEvent.Run;
+      lZoneProbeArmed := True;
+      try
+        lEvent.WeekdaysOnly := True;
+        lEvent.ExcludedDatesCsv := '2036-06-02';
+        lEvent.BlackoutStartTime := EncodeTime(1, 0, 0, 0);
+        lEvent.BlackoutEndTime := EncodeTime(2, 0, 0, 0);
+        lEvent.DstSpringPolicy := dspRunAtNextValidTime;
+        lEvent.DayMatchMode := dmOr;
+      finally
+        lZoneProbeArmed := False;
+      end;
+      Assert.IsTrue(lZoneProbeHit, 'Scenario R2a exclusion edit did not exercise probe zone');
+      Assert.IsTrue(lZoneSawLockFree, 'Scenario R2a exclusion edit invoked zone callback under fLock');
+
+      // R2b: paused shared cron event with pending cckRearm releases fDueHostZone outside fLock
+      // when WeekdaysOnly takes the cancellation route.
+      lCron.RunCoordinator := TNoOpRunCoordinator.Create;
+      SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+        CreateCronZone('r2b-setup UTC', TCronFixedZoneSource.Create(0))));
+      lEvent := lCron.Add('paused-rearm-cancel-zone');
+      lEvent.EventPlan := '0 12 * * * * 0 0';
+      lEvent.BlackoutStartTime := EncodeTime(11, 0, 0, 0);
+      lEvent.BlackoutEndTime := EncodeTime(13, 0, 0, 0);
+      lEvent.Scope := esShared;
+      lEvent.CrashPolicy := cpRerun;
+      lEvent.TimeZoneId := 'UTC';
+      lEvent.ValidTo := EncodeDate(2036, 5, 1);
+      lEvent.Run;
+      Assert.IsFalse(lEvent.Enabled, 'Scenario R2b event should auto-disable when ValidTo is in the past');
+      lEvent.ValidTo := 0;
+      lZoneDestroyCount := 0;
+      lZoneSawLockFree := True;
+      InstallReleaseProbeSystemZone(
+        procedure
+        var
+          lThread: TThread;
+          lDone: TEvent;
+          lFreeNow: Boolean;
+        begin
+          TInterlocked.Increment(lZoneDestroyCount);
+          lFreeNow := False;
+          lDone := TEvent.Create(nil, True, False, '');
+          try
+            lThread := TThread.CreateAnonymousThread(
+              procedure
+              begin
+                try
+                  lFreeNow := MaxCronEventLockAvailableForTests(lEvent);
+                finally
+                  lDone.SetEvent;
+                end;
+              end);
+            lThread.FreeOnTerminate := False;
+            try
+              lThread.Start;
+              Assert.AreEqual(TWaitResult.wrSignaled, lDone.WaitFor(3000),
+                'Scenario R2b release witness timed out');
+              lThread.WaitFor;
+            finally
+              lThread.Free;
+            end;
+          finally
+            lDone.Free;
+          end;
+          if not lFreeNow then
+            lZoneSawLockFree := False;
+        end);
+      // Trigger rearm search (hits 4-year horizon -> cckRearm with fDueHostZone retained).
+      lEvent.WeekdaysOnly := True;
+      // Pause while cckRearm is active (allowed via CanRecoverSharedLocked), then swap system zone
+      // so fDueHostZone is the sole reference to the probe zone.
+      Assert.IsTrue(lEvent.Pause, 'Scenario R2b Pause with pending rearm failed');
+      SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+        CreateCronZone('r2b-plain UTC', TCronFixedZoneSource.Create(0))));
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lZoneDestroyCount, 0, 0),
+        'Scenario R2b probe zone should still be retained by pending rearm');
+      // Editing WeekdaysOnly on the paused event cancels the pending rearm and releases fDueHostZone.
+      lEvent.WeekdaysOnly := False;
+      Assert.AreEqual(1, TInterlocked.CompareExchange(lZoneDestroyCount, 0, 0),
+        'Scenario R2b paused WeekdaysOnly edit did not release pending rearm zone');
+      Assert.IsTrue(lZoneSawLockFree,
+        'Scenario R2b paused WeekdaysOnly edit released pending rearm zone under fLock');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario R2 shutdown');
+    finally
+      lZoneProbeArmed := False;
+      lCron.RunCoordinator := nil;
+      lCron.Shutdown(5000, spWait);
+      lCron.Free;
+      lEvent := nil;
     end;
   finally
     SetMaxCronUtcClockHook(nil);
