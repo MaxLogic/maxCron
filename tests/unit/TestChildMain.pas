@@ -495,12 +495,14 @@ end;
 
 type
   TAllocProbeMode = (apmQueue, apmPool, apmThread, apmWinner, apmRollbackWins, apmIntervalTick,
-    apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped);
+    apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped,
+    apmDetachedHandoffRace, apmFixedDelayComplete, apmRestoreReplace);
   TAllocProbeManager = {$IFDEF FPC}TMemoryManager{$ELSE}TMemoryManagerEx{$ENDIF};
   TAllocProbeSize = {$IFDEF FPC}PtrUInt{$ELSE}NativeInt{$ENDIF};
 
   TAllocReleaseMarker = class(TInterfacedObject)
   public
+    constructor Create;
     destructor Destroy; override;
   end;
 
@@ -520,7 +522,8 @@ var
   gAllocPrior: TAllocProbeManager;
   gAllocMode: TAllocProbeMode;
   gAllocUtc, gAllocMono: Int64;
-  gAllocCount, gAllocOrdinal, gAllocFailedAt, gAllocReleased, gAllocCalls: Integer;
+  gAllocCount, gAllocOrdinal, gAllocFailedAt, gAllocCreated, gAllocReleased, gAllocCalls: Integer;
+  gAllocDispatchHits: Integer;
   gAllocSeenUtcUs: TArray<Int64>;
   gAllocFired, gAllocWakeEntered, gAllocWakeReturn: TEvent;
   gAllocAcquireEntered, gAllocAcquireRelease: TEvent;
@@ -533,6 +536,12 @@ var
 
 threadvar
   gAllocProducer, gAllocObserve: Boolean;
+
+constructor TAllocReleaseMarker.Create;
+begin
+  inherited Create;
+  TInterlocked.Increment(gAllocCreated);
+end;
 
 destructor TAllocReleaseMarker.Destroy;
 begin
@@ -658,7 +667,8 @@ begin
       try
         if lAnchor = nil then
           raise Exception.Create('callback lost owning marker');
-        if (gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped]) and
+        if (gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff,
+          apmDetachedCapped, apmDetachedHandoffRace, apmFixedDelayComplete, apmRestoreReplace]) and
           CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs) then
         begin
           SetLength(gAllocSeenUtcUs, Length(gAllocSeenUtcUs) + 1);
@@ -706,14 +716,26 @@ begin
   Result := lRestored;
 end;
 
+function RestoreReplaceAllocRows(const aCron: TmaxCron;
+  const aCallback: TmaxCronNotifyProc): Integer;
+begin
+  Result := aCron.RestoreScheduleState(True,
+    procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+    begin
+      aTarget.OnScheduleProc := aCallback;
+      aTarget.UserDataInterface := TAllocReleaseMarker.Create;
+    end);
+end;
+
 function RunAllocProbeOnce(const aDirectory, aModeText: string; const aMode: TAllocProbeMode;
   const aOrdinal: Integer): Integer;
 var
-  lExpectedCalls, lPendingFree, i: Integer;
+  lExpectedCalls, lPendingFree, lRestoredCount, i: Integer;
   lBaseUtcUs: Int64;
   lSavedPool: TTestEnvSnapshot;
   lCron: TmaxCron;
   lEvent: IMaxCronEvent;
+  lSnap: TArray<IMaxCronEvent>;
   lStoreObj: TAllocMemoryStore;
   lStore: IMaxCronScheduleStore;
   lCallback: TmaxCronNotifyProc;
@@ -726,15 +748,18 @@ var
   lProcToRun: TThreadProcedure;
   {$ENDIF}
   lCounts: TMaxCronExecutionCountsForTests;
-  lSeedRow: TMaxCronPersistedEvent;
+  lSeedRow, lSeedRow2: TMaxCronPersistedEvent;
+  lSawRepA, lSawRepB: Boolean;
   lSummary: string;
 begin
   gAllocMode := aMode;
   gAllocOrdinal := aOrdinal;
   gAllocCount := 0;
   gAllocFailedAt := 0;
+  gAllocCreated := 0;
   gAllocReleased := 0;
   gAllocCalls := 0;
+  gAllocDispatchHits := 0;
   gAllocSeenUtcUs := nil;
   gAllocCaught := False;
   gAllocShutdown := False;
@@ -747,6 +772,7 @@ begin
   gAllocCapturedProc := nil;
   {$ENDIF}
   lPendingFree := 0;
+  lRestoredCount := 0;
   ResetMaxCronExecutionCountsForTests;
 
   lSavedPool := SaveTestEnvironmentVariable('MAXCRON_THREAD_DISPATCH_POOL');
@@ -760,7 +786,8 @@ begin
   lStore := nil;
   lWorker := nil;
   lWake := nil;
-  if gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped] then
+  if gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped,
+    apmDetachedHandoffRace, apmFixedDelayComplete, apmRestoreReplace] then
     SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
       CreateCronZone('alloc child UTC', TCronFixedZoneSource.Create(0))));
   lPreviousWake := WakeMainThread;
@@ -780,7 +807,7 @@ begin
     lCron := TmaxCron.Create(ctPortable);
     lWake := TAllocWakeProbe.Create;
     lCallback := CreateAllocCallback();
-    if gAllocMode in [apmDetachedTick, apmDetachedHandoff, apmDetachedCapped] then
+    if gAllocMode in [apmDetachedTick, apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace] then
     begin
       lStoreObj := TAllocMemoryStore.Create;
       lStore := lStoreObj;
@@ -816,6 +843,44 @@ begin
         Inc(gAllocUtc, cCronUsPerSecond);
         Inc(gAllocMono, cCronUsPerSecond);
       end;
+    end else if gAllocMode = apmRestoreReplace then
+    begin
+      lStoreObj := TAllocMemoryStore.Create;
+      lStore := lStoreObj;
+      lCron.ScheduleStore := lStore;
+      lSeedRow := Default(TMaxCronPersistedEvent);
+      lSeedRow.Name := 'rep-a';
+      lSeedRow.EventPlan := '@every 1s';
+      lSeedRow.Enabled := False;
+      lSeedRow.InvokeMode := imMainThread;
+      lSeedRow.OverlapMode := omSerialize;
+      lSeedRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+      lSeedRow.DetachedIntervalDueUtcMs := [(lBaseUtcUs + 1 * cCronUsPerSecond) div cCronUsPerMs];
+      lSeedRow2 := Default(TMaxCronPersistedEvent);
+      lSeedRow2.Name := 'rep-b';
+      lSeedRow2.EventPlan := '@every 1s';
+      lSeedRow2.Enabled := True;
+      lSeedRow2.InvokeMode := imMainThread;
+      lSeedRow2.OverlapMode := omSerialize;
+      lSeedRow2.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+      lSeedRow2.DetachedIntervalDueUtcMs := [(lBaseUtcUs + 2 * cCronUsPerSecond) div cCronUsPerMs];
+      lStoreObj.Save([lSeedRow, lSeedRow2]);
+      SetLength(lStoreObj.Saved, 5);
+      for i := 2 to 4 do
+      begin
+        lStoreObj.Saved[i] := Default(TMaxCronPersistedEvent);
+        lStoreObj.Saved[i].Name := 'rep-pad-' + IntToStr(i);
+        lStoreObj.Saved[i].EventPlan := '@every 1h';
+        lStoreObj.Saved[i].Enabled := True;
+        lStoreObj.Saved[i].InvokeMode := imMainThread;
+        lStoreObj.Saved[i].OverlapMode := omSerialize;
+      end;
+      lEvent := lCron.AddInterval('incumbent', 10000, lCallback, ivFixedRate);
+      lEvent.UserDataInterface := TAllocReleaseMarker.Create;
+      lEvent.InvokeMode := imMainThread;
+      lEvent.Run;
+      lEvent := nil;
+      lCron.TickAtUtcUs(gAllocUtc);
     end else begin
       if gAllocMode = apmIntervalBatch then
       begin
@@ -826,19 +891,26 @@ begin
         lCron.DefaultMisfireCatchUpLimit := 10;
         lEvent := lCron.AddInterval('allocation', 1000, lCallback, ivFixedRate);
         lEvent.ValidTo := CronInstantUsToDateTime(gAllocUtc + 6 * cCronUsPerSecond);
+      end else if gAllocMode = apmFixedDelayComplete then
+      begin
+        lStoreObj := TAllocMemoryStore.Create;
+        lStore := lStoreObj;
+        lCron.ScheduleStore := lStore;
+        lEvent := lCron.AddInterval('allocation', 1000, lCallback, ivFixedDelay);
       end else
         lEvent := lCron.AddInterval('allocation', 1000, lCallback, ivFixedDelay);
       lCallback := nil;
       lEvent.UserDataInterface := TAllocReleaseMarker.Create;
       case gAllocMode of
         apmQueue, apmWinner, apmRollbackWins, apmIntervalTick, apmIntervalBatch,
-          apmDetachedTick, apmDetachedHandoff, apmDetachedCapped: lEvent.InvokeMode := imMainThread;
+          apmDetachedTick, apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
+          apmFixedDelayComplete, apmRestoreReplace: lEvent.InvokeMode := imMainThread;
         apmPool: lEvent.InvokeMode := imTTask;
         apmThread: lEvent.InvokeMode := imThread;
       end;
       lEvent.OverlapMode := omSerialize;
       lEvent.Run;
-      if gAllocMode in [apmIntervalTick, apmIntervalBatch] then
+      if gAllocMode in [apmIntervalTick, apmIntervalBatch, apmFixedDelayComplete] then
         // Warm up timezone/clock caches before arming allocation faults inside DoIntervalTickAt.
         lCron.TickAtUtcUs(gAllocUtc);
       if gAllocMode = apmIntervalBatch then
@@ -859,6 +931,18 @@ begin
         begin
           if aPoint = cCronBeforeExecutionForTests then
             gAllocDispatchEntered := True;
+        end);
+    if gAllocMode = apmDetachedHandoffRace then
+      SetMaxCronAdmissionHook(
+        procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+        begin
+          if (aPoint = cCronBeforeExecutionForTests) and (TInterlocked.Increment(gAllocDispatchHits) = 3) then
+          begin
+            // Pause the producer after admitting 1 and 2, before attempting 3.
+            gAllocWakeEntered.SetEvent;
+            if gAllocWakeReturn.WaitFor(5000) <> wrSignaled then
+              raise Exception.Create('detached-handoff-race resume wait expired');
+          end;
         end);
     if gAllocMode in [apmPool, apmThread] then
       SetMaxCronBeforeDispatchHook(ArmAllocDispatch);
@@ -913,7 +997,7 @@ begin
         finally
           gAllocProducer := False;
           gAllocObserve := False;
-          if gAllocMode in [apmDetachedHandoff, apmDetachedCapped] then
+          if gAllocMode in [apmDetachedHandoff, apmDetachedCapped, apmFixedDelayComplete] then
             gAllocWakeEntered.SetEvent;
           if gAllocMode = apmRollbackWins then
             gAllocAcquireRelease.SetEvent;
@@ -921,14 +1005,14 @@ begin
       end);
     lWorker.FreeOnTerminate := False;
 
-    if gAllocMode in [apmDetachedHandoff, apmDetachedCapped] then
+    if gAllocMode in [apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace, apmFixedDelayComplete] then
     begin
       lWorker.Start;
       // Wait via kernel event rather than TThread.WaitFor so main-thread CheckSynchronize
       // stays unpumped until the allocation fault manager is armed below.
       if gAllocWakeEntered.WaitFor(5000) <> wrSignaled then
         gAllocIssue := 'worker queue setup timed out';
-      if gAllocMode = apmDetachedCapped then
+      if gAllocMode in [apmDetachedCapped, apmFixedDelayComplete] then
         AddDummyAllocIntervals(lCron, 4);
     end;
 
@@ -939,7 +1023,23 @@ begin
     lManager.ReallocMem := AllocFaultRealloc;
     SetMemoryManager(lManager);
     try
-      if gAllocMode in [apmDetachedHandoff, apmDetachedCapped] then
+      if gAllocMode = apmRestoreReplace then
+      begin
+        gAllocObserve := True;
+        try
+          try
+            lRestoredCount := RestoreReplaceAllocRows(lCron, lCallback);
+          except
+            on E: EOutOfMemory do
+              gAllocCaught := True;
+            on E: Exception do
+              gAllocIssue := E.ClassName + ': ' + E.Message;
+          end;
+        finally
+          gAllocObserve := False;
+        end;
+      end else if gAllocMode in [apmDetachedHandoff, apmDetachedCapped,
+        apmDetachedHandoffRace, apmFixedDelayComplete] then
       begin
         {$IFNDEF FPC}
         lPreviousAppException := ApplicationHandleException;
@@ -996,22 +1096,31 @@ begin
       gAllocCapturedProc := nil;
       {$ENDIF}
     end;
-    if gAllocMode in [apmDetachedHandoff, apmDetachedCapped] then
+    if gAllocMode = apmDetachedHandoffRace then
+    begin
+      gAllocWakeReturn.SetEvent;
       lWorker.WaitFor;
+      SetMaxCronAdmissionHook(nil);
+    end else if gAllocMode in [apmDetachedHandoff, apmDetachedCapped, apmFixedDelayComplete] then
+      lWorker.WaitFor;
+    if gAllocMode = apmRestoreReplace then
+      lCallback := nil;
 
     while CheckSynchronize(0) do
     begin
       // Drain any queued closures after producer completion.
     end;
     if not (gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
-      apmDetachedHandoff, apmDetachedCapped]) and not gAllocCaught then
+      apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
+      apmFixedDelayComplete, apmRestoreReplace]) and not gAllocCaught then
       gAllocFired.WaitFor(3000);
     if gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
-      apmDetachedHandoff, apmDetachedCapped] then
+      apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
+      apmFixedDelayComplete, apmRestoreReplace] then
     begin
       if gAllocMode = apmIntervalBatch then
         SetMaxCronAdmissionHook(nil);
-      if gAllocMode in [apmDetachedTick, apmDetachedHandoff] then
+      if gAllocMode in [apmDetachedTick, apmDetachedHandoff, apmDetachedHandoffRace] then
       begin
         // Verify intermediate save preserves remaining detached slots in exact order before retry.
         lCron.SaveScheduleState;
@@ -1019,11 +1128,19 @@ begin
           gAllocIssue := 'unexpected mid-fault saved row count ' + IntToStr(Length(lStoreObj.Saved))
         else if (Length(lStoreObj.Saved) = 1) and (gAllocIssue = '') then
         begin
-          if Length(gAllocSeenUtcUs) + Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs) <> 3 then
+          // Also verify already-delivered callbacks are strictly ordered prefix [+1s, ...].
+          for i := 0 to High(gAllocSeenUtcUs) do
+            if gAllocSeenUtcUs[i] <> lBaseUtcUs + Int64(i + 1) * cCronUsPerSecond then
+            begin
+              gAllocIssue := 'mid-fault delivered out of order at ' + IntToStr(i);
+              Break;
+            end;
+          if (gAllocIssue = '') and
+            (Length(gAllocSeenUtcUs) + Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs) <> 3) then
             gAllocIssue := 'mid-fault delivered+saved count mismatch ' +
               IntToStr(Length(gAllocSeenUtcUs)) + '+' +
               IntToStr(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs))
-          else
+          else if gAllocIssue = '' then
             for i := 0 to High(lStoreObj.Saved[0].DetachedIntervalDueUtcMs) do
               if lStoreObj.Saved[0].DetachedIntervalDueUtcMs[i] <>
                 (lBaseUtcUs + Int64(Length(gAllocSeenUtcUs) + i + 1) * cCronUsPerSecond) div cCronUsPerMs then
@@ -1040,6 +1157,44 @@ begin
         else if (Length(gAllocSeenUtcUs) = 1) and
           (gAllocSeenUtcUs[0] <> lBaseUtcUs + cCronUsPerSecond) and (gAllocIssue = '') then
           gAllocIssue := 'unexpected capped detached callback instant';
+      end else if gAllocMode = apmFixedDelayComplete then
+      begin
+        if (Length(gAllocSeenUtcUs) <> 1) and (gAllocIssue = '') then
+          gAllocIssue := 'fixed-delay first delivery missing, seen=' + IntToStr(Length(gAllocSeenUtcUs));
+        lCron.SaveScheduleState;
+        if gAllocIssue = '' then
+          for i := 0 to High(lStoreObj.Saved) do
+            if (lStoreObj.Saved[i].Name = 'allocation') and
+              (Length(lStoreObj.Saved[i].DetachedIntervalDueUtcMs) <> 0) then
+            begin
+              gAllocIssue := 'completed fixed-delay left unsettled after wake OOM count=' +
+                IntToStr(Length(lStoreObj.Saved[i].DetachedIntervalDueUtcMs));
+              Break;
+            end;
+      end else if gAllocMode = apmRestoreReplace then
+      begin
+        lSnap := lCron.Snapshot;
+        lSawRepA := False;
+        lSawRepB := False;
+        for i := 0 to High(lSnap) do
+        begin
+          if lSnap[i].Name = 'rep-a' then lSawRepA := True;
+          if lSnap[i].Name = 'rep-b' then lSawRepB := True;
+        end;
+        if gAllocCaught then
+        begin
+          if (Length(lSnap) <> 1) and (gAllocIssue = '') then
+            gAllocIssue := 'failed replace modified incumbent count=' + IntToStr(Length(lSnap))
+          else if (gAllocIssue = '') and (lSawRepA or lSawRepB) then
+            gAllocIssue := 'failed replace left partial registry state';
+        end else begin
+          if ((lRestoredCount <> 5) or (Length(lSnap) <> 5)) and (gAllocIssue = '') then
+            gAllocIssue := 'committed replace row count mismatch restored=' + IntToStr(lRestoredCount) +
+              ' snap=' + IntToStr(Length(lSnap))
+          else if (gAllocIssue = '') and (not lSawRepA or not lSawRepB) then
+            gAllocIssue := 'committed replace missing expected replacement events';
+        end;
+        lSnap := nil;
       end;
       // Verify the interval wake was not stranded by the injected allocation failure.
       if gAllocMode = apmIntervalBatch then
@@ -1055,7 +1210,7 @@ begin
       begin
         // Drain any callback queued by the recovery tick.
       end;
-      if (gAllocCalls = 0) and (gAllocIssue = '') then
+      if (gAllocMode <> apmRestoreReplace) and (gAllocCalls = 0) and (gAllocIssue = '') then
         gAllocIssue := 'interval wake stranded';
       if gAllocMode = apmIntervalBatch then
       begin
@@ -1085,7 +1240,7 @@ begin
             IntToStr(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs));
         lCron.ScheduleStore := nil;
         lStore := nil;
-      end else if gAllocMode in [apmDetachedTick, apmDetachedHandoff] then
+      end else if gAllocMode in [apmDetachedTick, apmDetachedHandoff, apmDetachedHandoffRace] then
       begin
         if (Length(gAllocSeenUtcUs) <> 3) and (gAllocIssue = '') then
           gAllocIssue := 'expected 3 detached deliveries after retry, got ' + IntToStr(Length(gAllocSeenUtcUs))
@@ -1125,9 +1280,52 @@ begin
             end;
         lCron.ScheduleStore := nil;
         lStore := nil;
+      end else if gAllocMode = apmFixedDelayComplete then
+      begin
+        if (Length(gAllocSeenUtcUs) <> 2) and (gAllocIssue = '') then
+          gAllocIssue := 'expected 2 fixed-delay deliveries after wake recovery, got ' +
+            IntToStr(Length(gAllocSeenUtcUs))
+        else if (gAllocIssue = '') and
+          ((gAllocSeenUtcUs[0] <> lBaseUtcUs + 1 * cCronUsPerSecond) or
+           (gAllocSeenUtcUs[1] <> lBaseUtcUs + 2 * cCronUsPerSecond)) then
+          gAllocIssue := 'unexpected fixed-delay delivery timestamps';
+        lCron.SaveScheduleState;
+        if gAllocIssue = '' then
+          for i := 0 to High(lStoreObj.Saved) do
+            if (lStoreObj.Saved[i].Name = 'allocation') and
+              (Length(lStoreObj.Saved[i].DetachedIntervalDueUtcMs) <> 0) then
+            begin
+              gAllocIssue := 'fixed-delay recovery left detached tickets count=' +
+                IntToStr(Length(lStoreObj.Saved[i].DetachedIntervalDueUtcMs));
+              Break;
+            end;
+        lCron.ScheduleStore := nil;
+        lStore := nil;
+      end else if gAllocMode = apmRestoreReplace then
+      begin
+        if not gAllocCaught and (gAllocIssue = '') then
+        begin
+          lSawRepA := False;
+          lSawRepB := False;
+          for i := 0 to High(gAllocSeenUtcUs) do
+          begin
+            if gAllocSeenUtcUs[i] = lBaseUtcUs + 1 * cCronUsPerSecond then
+              lSawRepA := True;
+            if gAllocSeenUtcUs[i] = lBaseUtcUs + 2 * cCronUsPerSecond then
+              lSawRepB := True;
+          end;
+          if not lSawRepA or not lSawRepB then
+            gAllocIssue := 'committed replace missed detached replay after wake recovery';
+        end;
+        lCron.ScheduleStore := nil;
+        lStore := nil;
       end;
-      lCron.Delete(lEvent);
-      lEvent := nil;
+      if gAllocMode = apmRestoreReplace then
+        lCron.Clear
+      else begin
+        lCron.Delete(lEvent);
+        lEvent := nil;
+      end;
       lPendingFree := GetMaxCronPendingFreeCountForTests(lCron);
       if lPendingFree = 0 then
         gAllocShutdown := lCron.Shutdown(5000, spWait)
@@ -1144,12 +1342,15 @@ begin
     SetMaxCronBeforeQueuedAcquireHook(nil);
     SetMaxCronBeforeDispatchHook(nil);
     SetMaxCronAdmissionHook(nil);
+    gAllocWakeReturn.SetEvent;
     lWorker.Free;
     if (lCron <> nil) and (lStore <> nil) then
       lCron.ScheduleStore := nil;
     lStore := nil;
+    lSnap := nil;
     if not (gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
-      apmDetachedHandoff, apmDetachedCapped]) or (lPendingFree = 0) then
+      apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
+      apmFixedDelayComplete, apmRestoreReplace]) or (lPendingFree = 0) then
       lCron.Free;
     lEvent := nil;
     lCallback := nil;
@@ -1162,7 +1363,8 @@ begin
     SetMaxCronUtcClockHook(nil);
     SetMaxCronMonotonicClockHook(nil);
     gAllocSeenUtcUs := nil;
-    if gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped] then
+    if gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped,
+      apmDetachedHandoffRace, apmFixedDelayComplete, apmRestoreReplace] then
       SetCronSystemTimeZoneForTests(nil);
     RestoreTestEnvironmentVariable(lSavedPool);
   end;
@@ -1177,10 +1379,11 @@ begin
   WriteChildLog(aDirectory, lSummary);
 
   if gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
-    apmDetachedHandoff, apmDetachedCapped] then
+    apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
+    apmFixedDelayComplete, apmRestoreReplace] then
   begin
     if (gAllocIssue <> '') or not gAllocShutdown or (lPendingFree <> 0) or
-      (gAllocReleased <> 2) or (lCounts.Leaked <> 0) or
+      (gAllocReleased <> gAllocCreated) or (lCounts.Leaked <> 0) or
       ((gAllocFailedAt <> 0) and ((gAllocFailedAt <> gAllocOrdinal) or
         ((gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick]) and not gAllocCaught))) then
       Exit(1);
@@ -1231,13 +1434,20 @@ begin
     lMode := apmDetachedHandoff
   else if lModeText = 'detached-capped' then
     lMode := apmDetachedCapped
+  else if lModeText = 'detached-handoff-race' then
+    lMode := apmDetachedHandoffRace
+  else if lModeText = 'fixed-delay-complete' then
+    lMode := apmFixedDelayComplete
+  else if lModeText = 'restore-replace' then
+    lMode := apmRestoreReplace
   else
     raise Exception.Create('Unknown alloc probe mode: ' + lModeText);
 
   if (lMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
-    apmDetachedHandoff, apmDetachedCapped]) and (lOrdinal = 0) then
+    apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
+    apmFixedDelayComplete, apmRestoreReplace]) and (lOrdinal = 0) then
   begin
-    for i := 1 to 128 do
+    for i := 1 to 512 do
     begin
       Result := RunAllocProbeOnce(aDirectory, lModeText, lMode, i);
       if Result <> 0 then

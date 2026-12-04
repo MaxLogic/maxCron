@@ -1183,13 +1183,182 @@ begin
   RunIsolatedAllocChild('rollback-wins:1');
 end;
 
+type
+  TThrowingFollowerMarker = class(TInterfacedObject)
+  private
+    fArmed: PInteger;
+    fRaised: PInteger;
+  public
+    constructor Create(const aArmed, aRaised: PInteger);
+    procedure FreeInstance; override;
+  end;
+
+constructor TThrowingFollowerMarker.Create(const aArmed, aRaised: PInteger);
+begin
+  inherited Create;
+  fArmed := aArmed;
+  fRaised := aRaised;
+end;
+
+procedure TThrowingFollowerMarker.FreeInstance;
+var
+  lArmed, lRaised: PInteger;
+begin
+  lArmed := fArmed;
+  lRaised := fRaised;
+  inherited;
+  if TInterlocked.CompareExchange(lArmed^, 0, 0) <> 0 then
+  begin
+    TInterlocked.Increment(lRaised^);
+    raise EAdmissionFailure.Create('follower callback release boom');
+  end;
+end;
+
+procedure AssignFollowerMarkerCallback(const aEvent: IMaxCronEvent;
+  const aArmed, aRaised, aCalls: PInteger);
+var
+  lMarker: IInterface;
+begin
+  lMarker := TThrowingFollowerMarker.Create(aArmed, aRaised);
+  aEvent.OnScheduleProc :=
+    procedure(aSender: IMaxCronEvent)
+    begin
+      if lMarker = nil then
+        raise Exception.Create('lost follower marker');
+      TInterlocked.Increment(aCalls^);
+    end;
+end;
+
+procedure VerifyThrowingFollowerReleaseDrainsChain;
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lEntered, lRelease, lDrained: TEvent;
+  lUtcUs: Int64;
+  lCalls, lArmed, lRaised: Integer;
+  lCounts: TMaxCronExecutionCountsForTests;
+  lWaitSw: TStopwatch;
+  i: Integer;
+begin
+  lUtcUs := CronDateTimeToInstantUs(EncodeDate(2036, 2, 1));
+  lCalls := 0;
+  lArmed := 0;
+  lRaised := 0;
+  ResetMaxCronExecutionCountsForTests;
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  lCron := TmaxCron.Create(ctPortable);
+  lEntered := TEvent.Create(nil, True, False, '');
+  lRelease := TEvent.Create(nil, True, False, '');
+  lDrained := TEvent.Create(nil, True, False, '');
+  try
+    lEvent := lCron.Add('ThrowingFollowerChain', '* * * * * * * 4',
+      procedure(aSender: IMaxCronEvent)
+      var
+        lNo: Integer;
+      begin
+        lNo := TInterlocked.Increment(lCalls);
+        if lNo = 1 then
+        begin
+          lEntered.SetEvent;
+          lRelease.WaitFor(5000);
+        end;
+        if lNo = 4 then
+          lDrained.SetEvent;
+      end);
+    lEvent.TimeZoneId := 'UTC';
+    lEvent.InvokeMode := imThread;
+    lEvent.OverlapMode := omSerialize;
+    lEvent.Run;
+
+    // 1. Start head on a background thread and hold it open.
+    Inc(lUtcUs, cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+    Assert.AreEqual(TWaitResult.wrSignaled, lEntered.WaitFor(5000), 'head callback did not start');
+
+    // 2. Queue successor f1 (will roll back on handoff).
+    Inc(lUtcUs, cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+
+    // 3. Queue follower f2 owning the sole reference to a throwing callback closure,
+    //    then replace event.OnScheduleProc before queuing follower f3 so f2 is sole owner.
+    AssignFollowerMarkerCallback(lEvent, @lArmed, @lRaised, @lCalls);
+    Inc(lUtcUs, cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+    lEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        if TInterlocked.Increment(lCalls) = 4 then
+          lDrained.SetEvent;
+      end;
+
+    // 4. Queue follower f3 behind f2; all 4 slots (head + f1 + f2 + f3) are now reserved
+    //    and every follower holds a background live pin.
+    Inc(lUtcUs, cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+
+    // 5. Arm f2's callback release failure and inject handoff failure on f1.
+    //    DrainExecutionChain must still finish f3 so its reservation and live pin release.
+    TInterlocked.Exchange(lArmed, 1);
+    SetMaxCronBeforeDispatchHook(
+      procedure(const aDispatchMode: TmaxCronInvokeMode)
+      begin
+        if aDispatchMode = imThread then
+          raise EAdmissionFailure.Create('injected handoff failure before f2/f3 drain');
+      end);
+    lRelease.SetEvent;
+
+    lWaitSw := TStopwatch.StartNew;
+    while (lWaitSw.ElapsedMilliseconds < 5000) and
+      ((TInterlocked.CompareExchange(lRaised, 0, 0) < 1) or
+       (GetMaxCronExecutionCountsForTests.RolledBack < 3)) do
+      TThread.Sleep(10);
+    SetMaxCronBeforeDispatchHook(nil);
+
+    lCounts := GetMaxCronExecutionCountsForTests;
+    Assert.AreEqual(1, TInterlocked.CompareExchange(lRaised, 0, 0),
+      'follower f2 callback destructor did not raise during DrainExecutionChain');
+    Assert.AreEqual(3, lCounts.RolledBack,
+      'all three unstarted executions (f1, f2, f3) must roll back despite f2 release raising');
+
+    // 6. Verify all 3 rolled-back reservations were refunded by running 3 more executions
+    //    (reaching execution limit 4) and shutting down cleanly (proving f3 live pin released).
+    for i := 1 to 3 do
+    begin
+      Inc(lUtcUs, cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+    end;
+    Assert.AreEqual(TWaitResult.wrSignaled, lDrained.WaitFor(5000),
+      'f3 reservation was stranded by f2 throwing during DrainExecutionChain');
+    Assert.IsTrue(lCron.Shutdown(5000, spWait),
+      'shutdown timed out: f3 live pin was stranded by f2 throwing during DrainExecutionChain');
+    lCounts := GetMaxCronExecutionCountsForTests;
+    Assert.AreEqual(0, lCounts.Leaked, 'execution leaked during throwing follower drain');
+    Assert.AreEqual(4, TInterlocked.CompareExchange(lCalls, 0, 0),
+      'expected 4 total executions after refunding f1, f2, and f3');
+  finally
+    TInterlocked.Exchange(lArmed, 0);
+    SetMaxCronBeforeDispatchHook(nil);
+    lRelease.SetEvent;
+    lCron.Shutdown(5000, spWait);
+    lCron.Free;
+    SetMaxCronUtcClockHook(nil);
+    lEntered.Free;
+    lRelease.Free;
+    lDrained.Free;
+  end;
+end;
+
 procedure TTestDispatchStartFailures.IntervalTickAllocationFailureRestoresTickDepth;
 begin
+  VerifyThrowingFollowerReleaseDrainsChain;
   RunIsolatedAllocChild('interval-tick:0');
   RunIsolatedAllocChild('interval-batch:0');
   RunIsolatedAllocChild('detached-tick:0');
   RunIsolatedAllocChild('detached-handoff:0');
   RunIsolatedAllocChild('detached-capped:0');
+  RunIsolatedAllocChild('detached-handoff-race:0');
+  RunIsolatedAllocChild('fixed-delay-complete:0');
+  RunIsolatedAllocChild('restore-replace:0');
 end;
 
 

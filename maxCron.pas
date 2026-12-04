@@ -1335,6 +1335,7 @@ type
     procedure ClassifySettleEntriesLocked(const aHostZone: ICronZoneRules;
       out aKinds: TArray<Byte>);
     function HasDetachedPendingLocked: Boolean; inline;
+    function HasEarlierDetachedPendingLocked(const aSeq: UInt64): Boolean;
     function HasPendingDetachedIntervalLocked: Boolean;
     function DetachedTicketEligibleLocked(const aSeq: UInt64): Boolean;
     procedure EnqueueRestoredDetachedLocked(const aDueUtcMs: TArray<Int64>;
@@ -2734,6 +2735,23 @@ begin
   Result := fDetachedPendingCount > 0;
 end;
 
+function TmaxCronEvent.HasEarlierDetachedPendingLocked(const aSeq: UInt64): Boolean;
+var
+  i, lLimit: Integer;
+  lEntry: TCronSettleEntry;
+begin
+  Result := False;
+  if (fDetachedPendingCount = 0) or (aSeq <= fSettleHeadSeq) then Exit;
+  lLimit := Integer(aSeq - fSettleHeadSeq);
+  if lLimit > fSettleEntries.Count then lLimit := fSettleEntries.Count;
+  for i := 0 to lLimit - 1 do
+  begin
+    lEntry := fSettleEntries[i];
+    if lEntry.DetachedReplay and lEntry.DetachedPending and not lEntry.Settled then
+      Exit(True);
+  end;
+end;
+
 function TmaxCronEvent.HasPendingDetachedIntervalLocked: Boolean;
 var
   i: Integer;
@@ -3186,7 +3204,14 @@ begin
         fPausedRemainingUs := Int64(fIntervalMs) * cCronUsPerMs
       else begin
         SetIntervalDeadlineLocked(Result + Int64(fIntervalMs) * cCronUsPerMs, lSample.Clock.MonoUs, Result);
-        SetIntervalWakeLocked(fIntervalDueUs);
+        try
+          SetIntervalWakeLocked(fIntervalDueUs);
+        except
+          // Never abort fixed-delay completion settlement on wake heap growth;
+          // the dirty flag repairs the newly installed deadline on the next pass.
+          if fSharedState <> nil then
+            fSharedState.MarkIntervalWakesDirty;
+        end;
       end;
     end;
   finally
@@ -4805,10 +4830,12 @@ end;
 
 procedure TmaxCronEvent.SetUserDataInterface(const aValue: IInterface);
 var
+  lHold: IInterface;
   lIncoming, lPrevious: ICronInterfaceReference;
 begin
-  // Also own and release a directly supplied object on rollback rejection.
-  if aValue <> nil then lIncoming := TCronInterfaceReference.Create(aValue);
+  // Also own and release a directly supplied object on allocation failure or rollback rejection.
+  lHold := aValue;
+  if lHold <> nil then lIncoming := TCronInterfaceReference.Create(lHold);
   fLock.Acquire;
   try
     if not fDiscardedUnpublished then
@@ -4821,6 +4848,7 @@ begin
   end;
   Finalize(lPrevious);
   Finalize(lIncoming);
+  Finalize(lHold);
 end;
 
 procedure TmaxCronEvent.SetValidFrom(const Value: TDateTime);
@@ -4949,7 +4977,15 @@ begin
     end;
     lEvent.fRegistered := True;
     if lEvent.fIntervalHasDeadline or lEvent.HasDetachedPendingLocked then
-      lEvent.PublishIntervalWakeLocked;
+    begin
+      try
+        lEvent.PublishIntervalWakeLocked;
+      except
+        // Event is already committed to the registry; defer wake publication
+        // to the next scheduler pass rather than failing after commit.
+        MarkIntervalWakesDirty;
+      end;
+    end;
   finally
     lEvent.fLock.Release;
   end;
@@ -7231,16 +7267,36 @@ end;
 
 procedure TmaxCron.FlushPendingFree;
 var
-  lReleased: TArray<IMaxCronEvent>;
+  lReleased: IMaxCronEvent;
+  lEvent: TmaxCronEvent;
+  lError: TCronCleanupError;
+  i: Integer;
 begin
   if fItemsLock = nil then Exit;
-  fItemsLock.Acquire;
-  try
-    CollectPendingFreeLocked(lReleased);
-  finally
-    fItemsLock.Release;
-  end;
-  lReleased := nil;
+  lError := Default(TCronCleanupError);
+  repeat
+    lReleased := nil;
+    fItemsLock.Acquire;
+    try
+      if fTickDepth = 0 then
+        for i := fPendingFree.Count - 1 downto 0 do
+          if TryGetCronEvent(fPendingFree[i], lEvent) and lEvent.CanFreeNow then
+          begin
+            lReleased := fPendingFree[i];
+            fPendingFree.Delete(i);
+            Break;
+          end;
+    finally
+      fItemsLock.Release;
+    end;
+    if lReleased = nil then Break;
+    try
+      Finalize(lReleased);
+    except
+      lError.Capture;
+    end;
+  until False;
+  lError.RaiseIfAny;
 end;
 
 procedure TmaxCron.LeaveTick;
@@ -7933,6 +7989,10 @@ var
   lIndex: Integer;
   lPrepared, lRemoved: TArray<IMaxCronEvent>;
   lNames: TDictionary<string, Byte>;
+  lNewItems, lOldItems: TList<IMaxCronEvent>;
+  lNewById, lOldById: TDictionary<Int64, Integer>;
+  lNewByName, lOldByName: TDictionary<string, Integer>;
+  lReplaced: Boolean;
   lName, lKey: string;
 
   procedure ConfigureEvent(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent);
@@ -8070,21 +8130,91 @@ begin
         lCronEvent.RestoreExecutionState(lStates[lIndex]);
       end;
 
-      fItemsLock.Acquire;
+      // Stage replacement registry structures before touching incumbents so any
+      // allocation failure leaves the existing schedule set intact.
+      lNewItems := nil;
+      lNewById := nil;
+      lNewByName := nil;
+      lOldItems := nil;
+      lOldById := nil;
+      lOldByName := nil;
+      lReplaced := False;
       try
-        if IsShutdownRequested then
-          raise Exception.Create('Scheduler is shut down');
-        ClearLocked(lRemoved);
+        lNewItems := TList<IMaxCronEvent>.Create;
+        lNewById := TDictionary<Int64, Integer>.Create;
+        lNewByName := TDictionary<string, Integer>.Create;
         for lEvent in lPrepared do
         begin
-          if lEvent = nil then Continue;
-          RegisterEventLocked(lEvent);
-          if lEvent.Scope = esShared then RequestSharedRecoveryCheck;
-          Inc(Result);
+          if not TryGetCronEvent(lEvent, lCronEvent) then Continue;
+          lIndex := lNewItems.Add(lEvent);
+          lNewById.AddOrSetValue(lCronEvent.fId, lIndex);
+          if lCronEvent.FName <> '' then
+            lNewByName.AddOrSetValue(EventNameKey(lCronEvent.FName), lIndex);
+        end;
+
+        fItemsLock.Acquire;
+        try
+          if IsShutdownRequested then
+            raise Exception.Create('Scheduler is shut down');
+          if fItems.Count > 0 then
+          begin
+            // Pre-size removal buffers before mutating either registry.
+            if fPendingFree.Capacity < fPendingFree.Count + fItems.Count then
+              fPendingFree.Capacity := fPendingFree.Count + fItems.Count;
+            SetLength(lRemoved, fItems.Count);
+            for lIndex := 0 to fItems.Count - 1 do
+            begin
+              lEvent := fItems[lIndex];
+              lRemoved[lIndex] := lEvent;
+              if TryGetCronEvent(lEvent, lCronEvent) then lCronEvent.MarkPendingDestroy;
+              fPendingFree.Add(lEvent);
+            end;
+          end;
+          lOldItems := fItems;
+          lOldById := fItemsById;
+          lOldByName := fItemsByName;
+          fItems := lNewItems;
+          fItemsById := lNewById;
+          fItemsByName := lNewByName;
+          lNewItems := nil;
+          lNewById := nil;
+          lNewByName := nil;
+          lReplaced := True;
+          for lIndex := 0 to fItems.Count - 1 do
+          begin
+            lEvent := fItems[lIndex];
+            if not TryGetCronEvent(lEvent, lCronEvent) then Continue;
+            lCronEvent.fLock.Acquire;
+            try
+              lCronEvent.fRegistered := True;
+              if lCronEvent.fIntervalHasDeadline or lCronEvent.HasDetachedPendingLocked then
+              begin
+                try
+                  lCronEvent.PublishIntervalWakeLocked;
+                except
+                  // Replacement is already committed; defer wake rebuild to the next pass.
+                  MarkIntervalWakesDirty;
+                end;
+              end;
+            finally
+              lCronEvent.fLock.Release;
+            end;
+            if lCronEvent.fScope = esShared then RequestSharedRecoveryCheck;
+            Inc(Result);
+          end;
+          MarkHeapDirty;
+        finally
+          fItemsLock.Release;
         end;
       finally
-        fItemsLock.Release;
-        CompleteEventRemoval(lRemoved);
+        lNewItems.Free;
+        lNewById.Free;
+        lNewByName.Free;
+        lOldByName.Free;
+        lOldById.Free;
+        lOldItems.Free;
+        if lReplaced then
+          CompleteEventRemoval(lRemoved);
       end;
     except
       DiscardPrepared;
@@ -10905,7 +11035,13 @@ begin
     except
       lError.Capture;
     end;
-    lMember := nil;
+    try
+      // Finalize clears lMember before _Release so a throwing callback destructor
+      // never double-releases on FPC or strands the rest of the follower chain.
+      Finalize(lMember);
+    except
+      lError.Capture;
+    end;
   end;
   lError.RaiseIfAny;
 end;
@@ -11026,6 +11162,12 @@ begin
       until False;
       try
         if fPendingDestroy then Exit(TCronAdmission.cadNotAdmitted);
+        if aTicket.DetachedInterval and HasEarlierDetachedPendingLocked(aTicket.SettleSeq) then
+        begin
+          // An earlier detached ticket already rolled back to retry; keep serialized replay in order.
+          RequeueDetachedTicketLocked(aTicket.SettleSeq, 0);
+          Exit(TCronAdmission.cadAdmitted);
+        end;
         if TInterlocked.CompareExchange(fRunning, 1, 0) = 0 then
         begin
           lSlotAdmitted := False;
@@ -11287,7 +11429,7 @@ end;
 procedure TCronExecution.ApplyTerminal(const aFrom, aTo: TCronExecutionState);
 var
   lChain, lSuccessor: ICronExecution;
-  lNext: TCronExecution;
+  lNext, lCur: TCronExecution;
   lPreviousProc: TmaxCronNotifyProc;
 begin
   try
@@ -11321,6 +11463,26 @@ begin
         end else begin
           // A removed event's caller owns its pending followers.
           if not fEvent.fPendingDestroy then lChain := fEvent.TakePendingChainLocked;
+          if aTo = TCronExecutionState.cesRolledBack then
+          begin
+            // Mark rolled-back detached tickets pending retry before clearing fRunning
+            // so a concurrent producer loop cannot admit a later detached ticket ahead of them.
+            if fTicket.DetachedInterval then
+              fEvent.RequeueDetachedTicketLocked(fTicket.SettleSeq, 0);
+            if lChain <> nil then
+              lCur := lChain.AsObject
+            else
+              lCur := nil;
+            while lCur <> nil do
+            begin
+              if lCur.fTicket.DetachedInterval then
+                fEvent.RequeueDetachedTicketLocked(lCur.fTicket.SettleSeq, 0);
+              if lCur.fNextDrain <> nil then
+                lCur := lCur.fNextDrain.AsObject
+              else
+                lCur := nil;
+            end;
+          end;
           fEvent.fHeadInlineBatchId := 0;
           TInterlocked.Exchange(fEvent.fRunning, 0);
         end;
