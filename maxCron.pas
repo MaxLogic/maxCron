@@ -1413,6 +1413,7 @@ type
     fIntervalAwaitingCompletion: Boolean;
     fIntervalRunGeneration: UInt64;
     fDetachedPendingCount: Integer;
+    fDetachedUnreservedCount: Integer;
     fDetachedWakeUs: Int64;
     FEventPlan: string;
     fExceptPlan: string;
@@ -1522,6 +1523,7 @@ type
       out aHasNonDetachedUnsettled: Boolean): Int64;
     procedure MarkSettledThroughLocked(const aThroughUs: Int64);
     procedure DrainSettledPrefixLocked;
+    procedure UpdateSettleEntryLocked(const aIndex: Integer; const aEntry: TCronSettleEntry); inline;
     procedure MarkExecutionStartedLocked(const aSeq: UInt64);
     procedure ResetExecutionCountsLocked(const aPerformed: UInt64);
     procedure SettleTicket(const aSeq: UInt64; const aCompletionUtcUs: Int64 = 0);
@@ -2094,6 +2096,12 @@ begin
   Result := FEnabled or (fContinuationKind = TCronContinuationKind.cckRearm);
 end;
 
+function CronIsDetachedUnreserved(const aEntry: TCronSettleEntry): Boolean; inline;
+begin
+  Result := aEntry.DetachedReplay and not aEntry.Settled and
+    not aEntry.ExecutionStarted and not aEntry.ExecutionReserved;
+end;
+
 function TmaxCronEvent.OpenSettleTicketLocked(const aThroughUs: Int64;
   const aThroughAtSettle: Boolean; const aMonoDueUs, aDueUtcUs: Int64; const aIntervalGeneration: UInt64;
   const aBatchAnchorMs: Int64; const aSelectedBeforeExpiry: Boolean;
@@ -2116,7 +2124,23 @@ begin
   lEntry.ThroughAtSettle := aThroughAtSettle;
   Result := fSettleNextSeq;
   fSettleEntries.Add(lEntry);
+  if CronIsDetachedUnreserved(lEntry) then
+    Inc(fDetachedUnreservedCount);
   Inc(fSettleNextSeq);
+end;
+
+procedure TmaxCronEvent.UpdateSettleEntryLocked(const aIndex: Integer; const aEntry: TCronSettleEntry);
+var
+  lWas, lNow: Boolean;
+begin
+  lWas := CronIsDetachedUnreserved(fSettleEntries[aIndex]);
+  lNow := CronIsDetachedUnreserved(aEntry);
+  fSettleEntries[aIndex] := aEntry;
+  if lWas <> lNow then
+  begin
+    if lNow then Inc(fDetachedUnreservedCount)
+    else Dec(fDetachedUnreservedCount);
+  end;
 end;
 
 procedure TmaxCronEvent.DrainSettledPrefixLocked;
@@ -2147,7 +2171,7 @@ begin
   if lEntry.ExecutionStarted then Exit;
   lEntry.ExecutionReserved := False;
   lEntry.ExecutionStarted := True;
-  fSettleEntries[lIndex] := lEntry;
+  UpdateSettleEntryLocked(lIndex, lEntry);
   Inc(fUncheckpointedExecutions);
 end;
 
@@ -2199,7 +2223,7 @@ begin
       if aCompletionUtcUs <> 0 then lEntry.ThroughUs := aCompletionUtcUs
       else lEntry.ThroughUs := UtcNowUs;
     end;
-    fSettleEntries[lIndex] := lEntry;
+    UpdateSettleEntryLocked(lIndex, lEntry);
     DrainSettledPrefixLocked;
     if lReleasedDetached then
       ResumeCapacityWakeLocked;
@@ -2214,6 +2238,7 @@ begin
   // The execution count these reservations belonged to was replaced.
   fManualReserved.Clear;
   fDetachedPendingCount := 0;
+  fDetachedUnreservedCount := 0;
   fDetachedWakeUs := 0;
   fCronSelectedSeq := 0;
   fSettleHeadSeq := fSettleNextSeq;
@@ -2984,19 +3009,8 @@ begin
 end;
 
 function TmaxCronEvent.EffectiveDueCountLocked: UInt64;
-var
-  i: Integer;
-  lEntry: TCronSettleEntry;
 begin
-  Result := fNumOfDue;
-  if fSettleEntries.Count = 0 then Exit;
-  for i := 0 to fSettleEntries.Count - 1 do
-  begin
-    lEntry := fSettleEntries[i];
-    if lEntry.DetachedReplay and not lEntry.Settled and
-      not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
-      Inc(Result);
-  end;
+  Result := fNumOfDue + UInt64(fDetachedUnreservedCount);
 end;
 
 procedure TmaxCronEvent.SetIntervalWakeLocked(const aWakeUs: Int64; const aHasDeadline: Boolean);
@@ -3211,7 +3225,7 @@ var
   lEntry: TCronSettleEntry;
 begin
   Result := False;
-  if aSeq <= fSettleHeadSeq then Exit;
+  if (fDetachedUnreservedCount = 0) or (aSeq <= fSettleHeadSeq) then Exit;
   lLimit := Integer(aSeq - fSettleHeadSeq);
   if lLimit > fSettleEntries.Count then lLimit := fSettleEntries.Count;
   for i := 0 to lLimit - 1 do
@@ -3272,14 +3286,17 @@ begin
       OpenSettleTicketLocked(lThroughUs, False, Low(Int64), lDueUs, 0, 0, False, True);
       lEntry := fSettleEntries[fSettleEntries.Count - 1];
       lEntry.DetachedPending := True;
-      fSettleEntries[fSettleEntries.Count - 1] := lEntry;
+      UpdateSettleEntryLocked(fSettleEntries.Count - 1, lEntry);
       Inc(fDetachedPendingCount);
     end;
   except
     while fSettleEntries.Count > lOldCount do
     begin
-      if fSettleEntries[fSettleEntries.Count - 1].DetachedPending then
+      lEntry := fSettleEntries[fSettleEntries.Count - 1];
+      if lEntry.DetachedPending then
         Dec(fDetachedPendingCount);
+      if CronIsDetachedUnreserved(lEntry) then
+        Dec(fDetachedUnreservedCount);
       fSettleEntries.Delete(fSettleEntries.Count - 1);
     end;
     fSettleNextSeq := lOldNextSeq;
@@ -3310,7 +3327,7 @@ begin
     lEntry.DetachedPending := True;
     Inc(fDetachedPendingCount);
   end;
-  fSettleEntries[lIndex] := lEntry;
+  UpdateSettleEntryLocked(lIndex, lEntry);
   if (fDetachedWakeUs = 0) or (aWakeMonoUs < fDetachedWakeUs) then
     fDetachedWakeUs := aWakeMonoUs;
   try
@@ -4195,7 +4212,7 @@ begin
       lEntry := fSettleEntries[i];
       if not lEntry.DetachedReplay or not lEntry.DetachedPending or lEntry.Settled then Continue;
       lEntry.DetachedPending := False;
-      fSettleEntries[i] := lEntry;
+      UpdateSettleEntryLocked(i, lEntry);
       Dec(fDetachedPendingCount);
       lTickets[lCount] := Default(TCronDispatchTicket);
       lTickets[lCount].DetachedInterval := True;
@@ -13683,7 +13700,7 @@ begin
   end;
 
   lEntry.ExecutionReserved := True;
-  fSettleEntries[lIndex] := lEntry;
+  UpdateSettleEntryLocked(lIndex, lEntry);
   aTicket.ExecutionGeneration := fExecutionGeneration;
   Inc(fNumOfDue);
   Result := True;
@@ -13776,7 +13793,7 @@ begin
     end;
     lEntry.Settled := True;
   end;
-  fSettleEntries[lIndex] := lEntry;
+  UpdateSettleEntryLocked(lIndex, lEntry);
   if lReleasedCapacity then
     ResumeCapacityWakeLocked;
 end;

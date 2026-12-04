@@ -5109,7 +5109,9 @@ procedure TTestRestartCatchUp.DetachedJournalSecondSaveAndPostRestoreRevocation;
   end;
 
 var
-  lBaseMs, lLiveUs, lReplayUs: Int64;
+  lBaseMs, lLiveUs, lReplayUs, lPerfExpectedUs: Int64;
+  lPerfStartTick, lPerfElapsedMs: UInt64;
+  lPerfIndex: Integer;
   lSeedRow, lSavedRow: TMaxCronPersistedEvent;
   lSlots, lMidSaveSlots, lAfterFirstSlots: TArray<Int64>;
   lRows: TArray<TMaxCronPersistedEvent>;
@@ -6517,6 +6519,92 @@ begin
     lSlotsLock.Free;
     lSlot2Held.Free;
     lReleaseWorkers.Free;
+  end;
+
+  // Part 5p-perf: Limited interval catch-up admission must remain O(1) even when an older
+  // unsettled entry holds the settlement ledger open across thousands of admissions.
+  Start;
+  lEntered1 := TEvent.Create(nil, True, False, '');
+  lPublisher := nil;
+  try
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 20000;
+    fEvent.EventPlan := '@every 1ms limit 16001';
+    fEvent.InvokeMode := imMainThread;
+    fEvent.OverlapMode := omAllowOverlap;
+    lCallbackCount := 0;
+    SetLength(lSlots, 16001);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lRun: TMaxCronRunInfo;
+      begin
+        if not TryGetCurrentCronRun(lRun) then
+          raise Exception.Create('Part 5p-perf missing run info');
+        lSlots[lCallbackCount] := lRun.ScheduledUtcUs;
+        Inc(lCallbackCount);
+      end;
+    fEvent.Run;
+    // Queue slot 0 from a worker thread and wait on a TEvent (not TThread.WaitFor, which
+    // pumps CheckSynchronize on Windows) so slot 0 remains unsettled at the head of
+    // fSettleEntries while the main thread executes the 16,000-slot catch-up tick inline.
+    Inc(fNow, 1000);
+    Inc(fMono, 1000);
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          fCron.TickAtUtcUs(fNow);
+        finally
+          lEntered1.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    Assert.IsTrue(lEntered1.WaitFor(10000) = wrSignaled, 'Part 5p-perf worker tick completed');
+    Assert.AreEqual(0, lCallbackCount, 'Part 5p-perf queued slot 0 should remain pending before CheckSynchronize');
+
+    Inc(fNow, Int64(16000) * 1000);
+    Inc(fMono, Int64(16000) * 1000);
+    lPerfStartTick := TThread.GetTickCount64;
+    fCron.TickAtUtcUs(fNow);
+    lPerfElapsedMs := TThread.GetTickCount64 - lPerfStartTick;
+
+    Assert.AreEqual(16000, lCallbackCount, 'Part 5p-perf expected 16000 inline catch-up deliveries');
+    for lPerfIndex := 0 to 15999 do
+    begin
+      lPerfExpectedUs := fBase + Int64(lPerfIndex + 2) * 1000;
+      Assert.AreEqual<Int64>(lPerfExpectedUs, lSlots[lPerfIndex],
+        'Part 5p-perf inline delivery order mismatch');
+    end;
+    lPublisher.WaitFor;
+    FreeAndNil(lPublisher);
+    while CheckSynchronize(0) do
+    begin
+      // Drain the queued head entry so the ledger settles cleanly.
+    end;
+    Assert.AreEqual(16001, lCallbackCount, 'Part 5p-perf expected queued head entry after CheckSynchronize');
+    Assert.AreEqual<Int64>(fBase + 1000, lSlots[16000], 'Part 5p-perf queued head slot identity');
+    Inc(fNow, 1000);
+    Inc(fMono, 1000);
+    fCron.TickAtUtcUs(fNow);
+    Assert.AreEqual(16001, lCallbackCount, 'Part 5p-perf limited interval must not exceed execution limit');
+    Assert.IsFalse(fEvent.Enabled, 'Part 5p-perf limited interval must auto-disable at limit');
+    Assert.IsTrue(lPerfElapsedMs < 2000,
+      Format('Part 5p-perf limited interval admission regressed to non-constant time (%d ms)',
+        [lPerfElapsedMs]));
+  finally
+    if lPublisher <> nil then
+    begin
+      lPublisher.WaitFor;
+      lPublisher.Free;
+    end;
+    while CheckSynchronize(0) do
+    begin
+      // Drain any residual queued callback before Finish.
+    end;
+    Finish;
+    lEntered1.Free;
   end;
 
   // Part 5q: Inline omSerializeCoalesce head with a queued detached follower promotes the detached
