@@ -1040,10 +1040,9 @@ type
 
   TCronSettleEntry = record
     ThroughUs, MonoDueUs, DueUtcUs: Int64;
-    IntervalGeneration: UInt64;
+    IntervalGeneration, BatchInlineId: UInt64;
     IntervalBatchAnchorMs: Int64;
     BatchOverlap: TmaxCronOverlapMode;
-    BatchInlineId: UInt64;
     SelectedBeforeExpiry, ExecutionReserved, DetachedReplay, DetachedPending: Boolean;
     Settled, ThroughAtSettle, ExecutionStarted: Boolean;
   end;
@@ -1825,15 +1824,19 @@ end;
 procedure TmaxCronEvent.DrainSettledPrefixLocked;
 var
   lEntry: TCronSettleEntry;
+  lDrained: Integer;
 begin
-  while (fSettleEntries.Count > 0) and fSettleEntries[0].Settled do
+  lDrained := 0;
+  while (lDrained < fSettleEntries.Count) and fSettleEntries[lDrained].Settled do
   begin
-    lEntry := fSettleEntries[0];
+    lEntry := fSettleEntries[lDrained];
     if lEntry.ThroughUs > fCompletedThroughUtcUs then fCompletedThroughUtcUs := lEntry.ThroughUs;
     if lEntry.ExecutionStarted then Dec(fUncheckpointedExecutions);
-    fSettleEntries.Delete(0);
-    Inc(fSettleHeadSeq);
+    Inc(lDrained);
   end;
+  if lDrained = 0 then Exit;
+  fSettleEntries.DeleteRange(0, lDrained);
+  Inc(fSettleHeadSeq, UInt64(lDrained));
 end;
 
 procedure TmaxCronEvent.MarkExecutionStartedLocked(const aSeq: UInt64);
@@ -2768,13 +2771,16 @@ var
   lEntry: TCronSettleEntry;
 begin
   Result := False;
-  if (fDetachedPendingCount = 0) or (aSeq <= fSettleHeadSeq) then Exit;
+  if aSeq <= fSettleHeadSeq then Exit;
   lLimit := Integer(aSeq - fSettleHeadSeq);
   if lLimit > fSettleEntries.Count then lLimit := fSettleEntries.Count;
   for i := 0 to lLimit - 1 do
   begin
     lEntry := fSettleEntries[i];
-    if lEntry.DetachedReplay and lEntry.DetachedPending and not lEntry.Settled then
+    // Any earlier detached ticket that has not yet reserved admission (whether still
+    // pending or freshly claimed by a retry pass) blocks later serialized detached tickets.
+    if lEntry.DetachedReplay and not lEntry.Settled and
+      not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
       Exit(True);
   end;
 end;
@@ -3443,9 +3449,13 @@ begin
       lSpan := lPick.Spans[High(lPick.Spans)];
       lLastUtcUs := lDueUtcUs + (lSpan.FirstIndex + lSpan.Count - 1) * lIntervalUs;
       lPeriod := lWindow.Zone.GetPeriod(CronFloorDiv(lLastUtcUs, cCronUsPerMs));
-      SetLength(lTickets, lFires);
-      if fSettleEntries.Capacity < fSettleEntries.Count + Integer(lFires) then
-        fSettleEntries.Capacity := fSettleEntries.Count + Integer(lFires);
+      if Assigned(lOnEvent) or Assigned(lOnProc) then
+      begin
+        SetLength(lTickets, lFires);
+        if fSettleEntries.Capacity < fSettleEntries.Count + Integer(lFires) then
+          fSettleEntries.Capacity := fSettleEntries.Count + Integer(lFires);
+      end else if (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
+        fSettleEntries.Capacity := fSettleEntries.Count + 1;
     end;
     if lPick.After in [TCronIntervalAfter.ciaRestart, TCronIntervalAfter.ciaAwait] then
       Inc(fIntervalRunGeneration);
@@ -3454,39 +3464,48 @@ begin
       MarkSettledThroughLocked(lDueUtcUs + lPick.SkipThroughIndex * lIntervalUs);
     if lFires > 0 then
     begin
-      if (lInvokeMode = TmaxCronInvokeMode.imMainThread) and
-        (TThread.CurrentThread.ThreadID = MainThreadID) then
+      if not Assigned(lOnEvent) and not Assigned(lOnProc) then
       begin
-        Inc(fNextIntervalBatchId);
-        lBatchInlineId := fNextIntervalBatchId;
-      end else
-        lBatchInlineId := 0;
-      lOldCount := fSettleEntries.Count;
-      lOldNextSeq := fSettleNextSeq;
-      lTicketIndex := 0;
-      try
-        for lSpan in lPick.Spans do
-          for k := lSpan.FirstIndex to lSpan.FirstIndex + lSpan.Count - 1 do
-          begin
-            lSlotDeltaUs := k * lIntervalUs;
-            lLastUtcUs := lDueUtcUs + lSlotDeltaUs;
-            lTickets[lTicketIndex].RunGeneration := fIntervalRunGeneration;
-            lTickets[lTicketIndex].PauseGeneration := fPauseGeneration;
-            lTickets[lTicketIndex].InlineBatchId := lBatchInlineId;
-            lTickets[lTicketIndex].ScheduledUtcUs := lLastUtcUs;
-            lTickets[lTicketIndex].SettleSeq := OpenSettleTicketLocked(
-              lLastUtcUs, fIntervalFixedDelay, lDueUs + lSlotDeltaUs, lLastUtcUs,
-              fIntervalRunGeneration, lAnchorMs, lPick.After = TCronIntervalAfter.ciaExpire,
-              False, lOverlap, lBatchInlineId);
-            Inc(lTicketIndex);
-          end;
-      except
-        while fSettleEntries.Count > lOldCount do
-          fSettleEntries.Delete(fSettleEntries.Count - 1);
-        fSettleNextSeq := lOldNextSeq;
-        raise;
+        // Live dispatch rejects every slot when no callback is attached; settle
+        // the interval advance directly so a concurrent save cannot journal them.
+        MarkSettledThroughLocked(lLastUtcUs);
+        fLastExecutionTime := CronInstantUsToDateTime(lLastUtcUs + lPeriod.OffsetMs * cCronUsPerMs);
+        lFires := 0;
+      end else begin
+        if (lInvokeMode = TmaxCronInvokeMode.imMainThread) and
+          (TThread.CurrentThread.ThreadID = MainThreadID) then
+        begin
+          Inc(fNextIntervalBatchId);
+          lBatchInlineId := fNextIntervalBatchId;
+        end else
+          lBatchInlineId := 0;
+        lOldCount := fSettleEntries.Count;
+        lOldNextSeq := fSettleNextSeq;
+        lTicketIndex := 0;
+        try
+          for lSpan in lPick.Spans do
+            for k := lSpan.FirstIndex to lSpan.FirstIndex + lSpan.Count - 1 do
+            begin
+              lSlotDeltaUs := k * lIntervalUs;
+              lLastUtcUs := lDueUtcUs + lSlotDeltaUs;
+              lTickets[lTicketIndex].RunGeneration := fIntervalRunGeneration;
+              lTickets[lTicketIndex].PauseGeneration := fPauseGeneration;
+              lTickets[lTicketIndex].InlineBatchId := lBatchInlineId;
+              lTickets[lTicketIndex].ScheduledUtcUs := lLastUtcUs;
+              lTickets[lTicketIndex].SettleSeq := OpenSettleTicketLocked(
+                lLastUtcUs, fIntervalFixedDelay, lDueUs + lSlotDeltaUs, lLastUtcUs,
+                fIntervalRunGeneration, lAnchorMs, lPick.After = TCronIntervalAfter.ciaExpire,
+                False, lOverlap, lBatchInlineId);
+              Inc(lTicketIndex);
+            end;
+        except
+          while fSettleEntries.Count > lOldCount do
+            fSettleEntries.Delete(fSettleEntries.Count - 1);
+          fSettleNextSeq := lOldNextSeq;
+          raise;
+        end;
+        fLastExecutionTime := CronInstantUsToDateTime(lLastUtcUs + lPeriod.OffsetMs * cCronUsPerMs);
       end;
-      fLastExecutionTime := CronInstantUsToDateTime(lLastUtcUs + lPeriod.OffsetMs * cCronUsPerMs);
     end;
 
     try
@@ -4553,28 +4572,38 @@ end;
 procedure TmaxCronEvent.SetEventPlan(const aValue: string);
 var
   lInterval: TCronIntervalPlan;
-  lError: string;
+  lError, lNewPlan: string;
   lIsInterval, lParsedInterval: Boolean;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
   lPrepared: TCronSchedulePlan;
   lPlanState: TCronClockState;
+  lBaseUtcMs, lDueUtcMs, lOldNextDueUtcMs, lOldResolveFromUtcMs, lOldDueBaseUtcMs: Int64;
+  lOldNextSchedule: TDateTime;
+  lOldEventZone, lOldDueHostZone: ICronZoneRules;
+  lFindResult: TFindNextScheduleResult;
 begin
   lSample := Default(TCronScheduleClock);
   lIsInterval := IsCronIntervalPlan(aValue);
   lParsedInterval := False;
   lPrepared := nil;
+  lOldEventZone := nil;
+  lOldDueHostZone := nil;
+  // Materialize any literal string into a refcounted copy before acquiring fLock
+  // because Delphi _UStrAsg copies RefCnt=-1 literals on field assignment.
+  lNewPlan := aValue;
+  UniqueString(lNewPlan);
   fLock.Acquire;
   try
     repeat
-      if FEventPlan = aValue then Exit;
+      if FEventPlan = lNewPlan then Exit;
       if lIsInterval then
       begin
         if Trim(fExceptPlan) <> '' then raise Exception.Create(cExceptPlanIntervalPlan);
         if fScope = esShared then raise Exception.Create(cSharedEventNeedsCron);
         if not lParsedInterval then
         begin
-          if not TryParseCronIntervalPlan(aValue, lInterval, lError) then raise Exception.Create(lError);
+          if not TryParseCronIntervalPlan(lNewPlan, lInterval, lError) then raise Exception.Create(lError);
           lParsedInterval := True;
         end;
         lClockKind := IntervalResetClockLocked(FEnabled);
@@ -4582,7 +4611,7 @@ begin
         if (lPrepared = nil) or not SameClockStateLocked(lPlanState) then
         begin
           FreeAndNil(lPrepared);
-          lPrepared := BuildCronSchedulerLocked(aValue, fDialect, True);
+          lPrepared := BuildCronSchedulerLocked(lNewPlan, fDialect, True);
           lPlanState := CaptureClockStateLocked;
         end;
         lClockKind := CronBootstrapClockLocked;
@@ -4590,6 +4619,8 @@ begin
     until ScheduleClockReadyLocked(lClockKind, lSample);
     if lIsInterval then
     begin
+      if (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
+        fSettleEntries.Capacity := fSettleEntries.Count + 1;
       fScheduleKind := TCronScheduleKind.Interval;
       fIntervalMs := lInterval.IntervalMs;
       fIntervalFixedDelay := lInterval.FixedDelay;
@@ -4599,9 +4630,42 @@ begin
 
       fContinuationKind := TCronContinuationKind.cckNone;
       fResolveFromUtcMs := Low(Int64);
-
+      FEventPlan := lNewPlan;
+      Inc(fCronEligibilityRevision);
+      fAutomaticallyDisabled := False;
+      fExpiredInSharedScope := False;
+      RevokeDetachedIntervalTicketsLocked;
+      ResetSchedule(lSample.Clock);
+      MarkSchedulerHeapDirty;
     end else begin
+      // Stage cron search and ledger capacity before mutating interval state or
+      // revoking detached tickets so an allocation failure leaves the old plan intact.
+      lBaseUtcMs := fLastDueUtcMs;
+      if lBaseUtcMs = Low(Int64) then
+        lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
+      if (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
+        fSettleEntries.Capacity := fSettleEntries.Count + 1;
+      lOldNextDueUtcMs := fNextDueUtcMs;
+      lOldResolveFromUtcMs := fResolveFromUtcMs;
+      lOldDueBaseUtcMs := fDueBaseUtcMs;
+      lOldNextSchedule := fNextSchedule;
+      lOldEventZone := fEventZone;
+      lOldDueHostZone := fDueHostZone;
       SwapCronSchedulerLocked(lPrepared);
+      try
+        lFindResult := FindNextDueUtc(lBaseUtcMs, CronSystemZoneRules, lDueUtcMs);
+      except
+        SwapCronSchedulerLocked(lPrepared);
+        fNextDueUtcMs := lOldNextDueUtcMs;
+        fResolveFromUtcMs := lOldResolveFromUtcMs;
+        fDueBaseUtcMs := lOldDueBaseUtcMs;
+        fNextSchedule := lOldNextSchedule;
+        fEventZone := lOldEventZone;
+        fDueHostZone := lOldDueHostZone;
+        raise;
+      end;
+      // Commit point: zero allocations below.
+      RevokeDetachedIntervalTicketsLocked;
       SetIntervalWakeLocked(0, False);
       fIntervalDueUs := 0;
       Inc(fIntervalRunGeneration);
@@ -4610,18 +4674,21 @@ begin
       fIntervalMs := 0;
       fIntervalFixedDelay := False;
       fIntervalExecutionLimit := 0;
+      FEventPlan := lNewPlan;
+      Inc(fCronEligibilityRevision);
+      fAutomaticallyDisabled := False;
+      fExpiredInSharedScope := False;
+      RevokeIneligibleIntervalTicketsLocked;
+      Inc(fScheduleGeneration);
+      CancelPendingRearmLocked;
+      if FEnabled then MarkSettledThroughLocked(lBaseUtcMs * cCronUsPerMs);
+      ApplyCronSearchResultLocked(lFindResult, False, lBaseUtcMs * cCronUsPerMs);
+      MarkSchedulerHeapDirty;
     end;
-    FEventPlan := aValue;
-    Inc(fCronEligibilityRevision);
-    fAutomaticallyDisabled := False;
-    fExpiredInSharedScope := False;
-    if fScheduleKind = TCronScheduleKind.Cron then RevokeIneligibleIntervalTicketsLocked;
-    RevokeDetachedIntervalTicketsLocked;
-    ResetSchedule(lSample.Clock);
-    if fScheduleKind = TCronScheduleKind.Cron then PublishIntervalWakeLocked;
-    MarkSchedulerHeapDirty;
   finally
     fLock.Release;
+    lOldEventZone := nil;
+    lOldDueHostZone := nil;
     lPrepared.Free;
   end;
 end;
@@ -7978,10 +8045,8 @@ begin
       if aState.LastExecution > 0 then
         fLastDueUtcMs := SystemLocalToUtcMsEarliest(aState.LastExecution);
       if fScheduleKind = TCronScheduleKind.Interval then
-      begin
-        RestoreIntervalCheckpointLocked(lCheckUs, lSample.Clock);
-        lHasSavedDue := True;
-      end else begin
+        RestoreIntervalCheckpointLocked(lCheckUs, lSample.Clock)
+      else begin
         lFindResult := FindNextDueUtc(
           CronInstantFloorSecond(lCheckUs) * cCronMsPerSecond, CronSystemZoneRules, lDueUtcMs);
         FEnabled := lCanEnable;

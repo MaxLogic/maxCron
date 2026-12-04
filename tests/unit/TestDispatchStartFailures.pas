@@ -1844,10 +1844,285 @@ begin
   end;
 end;
 
+procedure VerifyClaimedRetryAndNoCallbackExpiry;
+var
+  lCron, lRestoredCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lStoreObj: TDispatchMemoryStore;
+  lStore: IMaxCronScheduleStore;
+  lSeed: TMaxCronPersistedEvent;
+  lW1Pause, lW1Resume, lW1Done, lW2Pause, lW2Resume, lW2Done: TEvent;
+  lW1, lW2: TThread;
+  lBaseUtcUs, lUtcUs, lMonoUs: Int64;
+  lSeen: TArray<Int64>;
+  lHits, lCalls: Integer;
+  lFailHandoff: Integer;
+  {$IFNDEF FPC}
+  lPreviousAppException: TNotifyEvent;
+  {$ENDIF}
+  lCounts: TMaxCronExecutionCountsForTests;
+begin
+  // Scenario E: claimed retry B (DetachedPending cleared, not yet reserved) must block
+  // original tick's submission of C so serialized detached replay never runs out of order.
+  lBaseUtcUs := CronDateTimeToInstantUs(EncodeDate(2036, 4, 1));
+  lUtcUs := lBaseUtcUs;
+  lMonoUs := 10000000;
+  lHits := 0;
+  lFailHandoff := 0;
+  lSeen := nil;
+  ResetMaxCronExecutionCountsForTests;
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  lCron := TmaxCron.Create(ctPortable);
+  lW1Pause := TEvent.Create(nil, True, False, '');
+  lW1Resume := TEvent.Create(nil, True, False, '');
+  lW1Done := TEvent.Create(nil, True, False, '');
+  lW2Pause := TEvent.Create(nil, True, False, '');
+  lW2Resume := TEvent.Create(nil, True, False, '');
+  lW2Done := TEvent.Create(nil, True, False, '');
+  lStoreObj := TDispatchMemoryStore.Create;
+  lStore := lStoreObj;
+  lW1 := nil;
+  lW2 := nil;
+  try
+    lCron.ScheduleStore := lStore;
+    lSeed := Default(TMaxCronPersistedEvent);
+    lSeed.Name := 'claimed-retry-order';
+    lSeed.EventPlan := '@every 1s';
+    lSeed.Enabled := False;
+    lSeed.InvokeMode := imMainThread;
+    lSeed.OverlapMode := omSerialize;
+    lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lSeed.DetachedIntervalDueUtcMs := [
+      (lBaseUtcUs + 1 * cCronUsPerSecond) div cCronUsPerMs,
+      (lBaseUtcUs + 2 * cCronUsPerSecond) div cCronUsPerMs,
+      (lBaseUtcUs + 3 * cCronUsPerSecond) div cCronUsPerMs];
+    lStoreObj.Save([lSeed]);
+    Assert.IsTrue(lCron.RestoreScheduleState(True,
+      procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        lEvent := aTarget;
+        aTarget.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          var
+            lDueUs, lMonoDueUs: Int64;
+          begin
+            if CurrentMaxCronOccurrenceForTests(lDueUs, lMonoDueUs) then
+            begin
+              SetLength(lSeen, Length(lSeen) + 1);
+              lSeen[High(lSeen)] := lDueUs;
+            end;
+          end;
+      end) = 1, 'Scenario E restore failed');
+
+    SetMaxCronAdmissionHook(
+      procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+      var
+        lHit: Integer;
+      begin
+        if aPoint = cCronBeforeExecutionForTests then
+        begin
+          lHit := TInterlocked.Increment(lHits);
+          if lHit = 3 then
+          begin
+            // Pause W1 after admitting A and B, before submitting C.
+            lW1Pause.SetEvent;
+            lW1Resume.WaitFor(5000);
+          end else if lHit = 4 then
+          begin
+            // Pause W2 after claiming B (DetachedPending cleared), before reserving B.
+            lW2Pause.SetEvent;
+            lW2Resume.WaitFor(5000);
+          end;
+        end else if (aPoint = cCronBeforePublishForTests) and
+          (TInterlocked.CompareExchange(lFailHandoff, 0, 0) = 1) then
+        begin
+          TInterlocked.Exchange(lFailHandoff, 2);
+          raise EAdmissionFailure.Create('handoff publish of B failed');
+        end;
+      end);
+
+    lW1 := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          lCron.TickAtUtcUs(lUtcUs);
+        finally
+          lW1Done.SetEvent;
+        end;
+      end);
+    lW1.FreeOnTerminate := False;
+    lW1.Start;
+    Assert.AreEqual(TWaitResult.wrSignaled, lW1Pause.WaitFor(5000), 'W1 did not pause before C');
+
+    // Pump A on main thread and fail handoff to B so B rolls back and frees fRunning.
+    TInterlocked.Exchange(lFailHandoff, 1);
+    {$IFNDEF FPC}
+    lPreviousAppException := ApplicationHandleException;
+    ApplicationHandleException := nil;
+    {$ENDIF}
+    try
+      try
+        while CheckSynchronize(0) do
+        begin
+          // Run A and trigger B handoff rollback.
+        end;
+      except
+        on E: EAdmissionFailure do
+        begin
+          // Expected on FPC where CheckSynchronize propagates queued exceptions.
+        end;
+      end;
+    finally
+      {$IFNDEF FPC}
+      ApplicationHandleException := lPreviousAppException;
+      {$ENDIF}
+    end;
+    Assert.AreEqual(2, TInterlocked.CompareExchange(lFailHandoff, 0, 0), 'B handoff failure did not fire');
+    Assert.AreEqual(1, Integer(Length(lSeen)), 'Only A should have run so far');
+
+    // Start W2 to claim B (clearing B.DetachedPending) and pause before reserving B.
+    lW2 := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          lCron.TickAtUtcUs(lUtcUs);
+        finally
+          lW2Done.SetEvent;
+        end;
+      end);
+    lW2.FreeOnTerminate := False;
+    lW2.Start;
+    Assert.AreEqual(TWaitResult.wrSignaled, lW2Pause.WaitFor(5000), 'W2 did not pause after claiming B');
+
+    // Release W1 (submitting C) while W2 holds B claimed-but-unreserved.
+    lW1Resume.SetEvent;
+    Assert.AreEqual(TWaitResult.wrSignaled, lW1Done.WaitFor(5000), 'W1 did not finish');
+    while CheckSynchronize(0) do
+    begin
+      // Pump any callback W1 might have queued.
+    end;
+    Assert.AreEqual(1, Integer(Length(lSeen)),
+      'C ran ahead of claimed-but-unreserved retry B');
+
+    // Release W2 (submitting B), then run final tick for C.
+    SetMaxCronAdmissionHook(nil);
+    lW2Resume.SetEvent;
+    Assert.AreEqual(TWaitResult.wrSignaled, lW2Done.WaitFor(5000), 'W2 did not finish');
+    while CheckSynchronize(0) do
+    begin
+      // Drain B.
+    end;
+    lCron.TickAtUtcUs(lUtcUs);
+    while CheckSynchronize(0) do
+    begin
+      // Drain C.
+    end;
+    Assert.AreEqual(3, Integer(Length(lSeen)), 'Expected A, B, C deliveries');
+    Assert.IsTrue(lSeen[0] = lBaseUtcUs + 1 * cCronUsPerSecond, 'Slot 0 must be A');
+    Assert.IsTrue(lSeen[1] = lBaseUtcUs + 2 * cCronUsPerSecond, 'Slot 1 must be B');
+    Assert.IsTrue(lSeen[2] = lBaseUtcUs + 3 * cCronUsPerSecond, 'Slot 2 must be C');
+    lW1.WaitFor;
+    lW2.WaitFor;
+    Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario E shutdown timed out');
+    lCounts := GetMaxCronExecutionCountsForTests;
+    Assert.AreEqual(0, lCounts.Leaked, 'Scenario E leaked executions');
+  finally
+    SetMaxCronAdmissionHook(nil);
+    lW1Resume.SetEvent;
+    lW2Resume.SetEvent;
+    if lW1 <> nil then
+    begin
+      lW1.WaitFor;
+      lW1.Free;
+    end;
+    if lW2 <> nil then
+    begin
+      lW2.WaitFor;
+      lW2.Free;
+    end;
+    lCron.ScheduleStore := nil;
+    lCron.Shutdown(5000, spWait);
+    lCron.Free;
+    lEvent := nil;
+    lStore := nil;
+    lW1Pause.Free;
+    lW1Resume.Free;
+    lW1Done.Free;
+    lW2Pause.Free;
+    lW2Resume.Free;
+    lW2Done.Free;
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+  end;
+
+  // Scenario F: fixed-rate interval expiring with no callback must never journal
+  // unreserved slots that a later restore binder would execute.
+  lUtcUs := lBaseUtcUs;
+  lMonoUs := 10000000;
+  lCalls := 0;
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  lCron := TmaxCron.Create(ctPortable);
+  lRestoredCron := TmaxCron.Create(ctPortable);
+  lStoreObj := TDispatchMemoryStore.Create;
+  lStore := lStoreObj;
+  try
+    lCron.ScheduleStore := lStore;
+    lCron.DefaultMisfirePolicy := mpCatchUpAll;
+    lCron.DefaultMisfireCatchUpLimit := 10;
+    lEvent := lCron.AddInterval('no-callback-expiry', 1000, ivFixedRate);
+    lEvent.ValidTo := CronInstantUsToDateTime(lBaseUtcUs + 3 * cCronUsPerSecond);
+    lEvent.InvokeMode := imMainThread;
+    lEvent.OverlapMode := omSerialize;
+    lEvent.Run;
+    Inc(lUtcUs, 5 * cCronUsPerSecond);
+    Inc(lMonoUs, 5 * cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+    Assert.IsFalse(lEvent.Enabled, 'Scenario F event should have expired');
+    lCron.SaveScheduleState;
+    Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario F saved row count');
+    Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+      'No-callback expired fixed-rate interval journaled detached slots');
+
+    lRestoredCron.ScheduleStore := lStore;
+    Assert.IsTrue(lRestoredCron.RestoreScheduleState(True,
+      procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        aTarget.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            TInterlocked.Increment(lCalls);
+          end;
+      end) = 1, 'Scenario F restore failed');
+    lRestoredCron.TickAtUtcUs(lUtcUs);
+    while CheckSynchronize(0) do
+    begin
+      // Drain any unexpected restored callback.
+    end;
+    Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
+      'Restored no-callback expired interval executed phantom callbacks');
+    Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario F source shutdown');
+    Assert.IsTrue(lRestoredCron.Shutdown(5000, spWait), 'Scenario F restored shutdown');
+  finally
+    lCron.ScheduleStore := nil;
+    lRestoredCron.ScheduleStore := nil;
+    lCron.Shutdown(5000, spWait);
+    lRestoredCron.Shutdown(5000, spWait);
+    lCron.Free;
+    lRestoredCron.Free;
+    lEvent := nil;
+    lStore := nil;
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+  end;
+end;
+
 procedure TTestDispatchStartFailures.IntervalTickAllocationFailureRestoresTickDepth;
 begin
   VerifyThrowingFollowerReleaseDrainsChain;
   VerifyDetachedRollbackDoesNotSettleLiveRetry;
+  VerifyClaimedRetryAndNoCallbackExpiry;
   RunIsolatedAllocChild('interval-tick:0');
   RunIsolatedAllocChild('interval-batch:0');
   RunIsolatedAllocChild('detached-tick:0');
@@ -1859,6 +2134,7 @@ begin
   RunIsolatedAllocChild('restore-merge:0');
   RunIsolatedAllocChild('restore-merge-enabled:0');
   RunIsolatedAllocChild('restore-merge-binder-enable:0');
+  RunIsolatedAllocChild('plan-edit-cron:0');
 end;
 
 
