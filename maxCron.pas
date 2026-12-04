@@ -1040,6 +1040,42 @@ type
     NeedsResolve: Boolean;
   end;
 
+  TCronSearchOutcome = record
+    FindResult: TFindNextScheduleResult;
+    NextDueUtcMs, ResolveFromUtcMs, DueBaseUtcMs: Int64;
+    NextSchedule: TDateTime;
+    HasNextSchedule: Boolean;
+    SetEventZone: Boolean;
+    EventZone, DueHostZone: ICronZoneRules;
+    SearchCalls, SearchAttempts, FastSearchAttempts: Integer;
+  end;
+
+  TCronStagedCronSearch = record
+    Ready: Boolean;
+    State: TCronClockState;
+    BaseUtcMs, RetryBaseUtcMs: Int64;
+    ContinuationKind: TCronContinuationKind;
+    UseRearmCursor: Boolean;
+    OverrideValidity: Boolean;
+    ValidFrom, ValidTo: TDateTime;
+    Outcome: TCronSearchOutcome;
+  end;
+
+  TCronStagedIntervalAnchor = record
+    Ready: Boolean;
+    ValidFrom, ValidTo: TDateTime;
+    CandidateUtcUs, AnchorUs: Int64;
+  end;
+
+  TCronStagedExpiredTickets = record
+    Ready: Boolean;
+    ValidFrom, ValidTo: TDateTime;
+    RunGeneration, HeadSeq: UInt64;
+    IntervalMs: Cardinal;
+    EntryCount: Integer;
+    Eligible: TArray<Boolean>;
+  end;
+
   TCronSettleEntry = record
     ThroughUs, MonoDueUs, DueUtcUs: Int64;
     IntervalGeneration, BatchInlineId: UInt64;
@@ -1292,7 +1328,7 @@ type
     fNamedPlanLower, fNamedPlanUpper: TDateTime;
     fNamedSearchAttempts, fNamedSearchCalls, fNamedFastSearchAttempts: Integer;
     fTimeZoneId: string;
-    fTimeZoneKind: TCronTimeZoneKind;
+    fTimeZoneKind: TmaxCronEvent.TCronTimeZoneKind;
     fDstSpringPolicy: TmaxCronDstSpringPolicy;
     fDstFallPolicy: TmaxCronDstFallPolicy;
     fWeekdaysOnly: Boolean;
@@ -1347,7 +1383,7 @@ type
       out aKinds: TArray<Byte>);
     function HasDetachedPendingLocked: Boolean; inline;
     function HasEarlierDetachedPendingLocked(const aSeq: UInt64): Boolean;
-    function HasPendingDetachedIntervalLocked: Boolean;
+    function HasRevocableDetachedIntervalLocked: Boolean;
     function DetachedTicketEligibleLocked(const aSeq: UInt64): Boolean;
     procedure EnqueueRestoredDetachedLocked(const aDueUtcMs: TArray<Int64>;
       const aAdvanceCheckpoint: Boolean);
@@ -1391,8 +1427,22 @@ type
     procedure ResumeCapacityWakeLocked;
     procedure SetIntervalWakeLocked(const aWakeUs: Int64; const aHasDeadline: Boolean = True);
     procedure SetIntervalDeadlineLocked(const aAnchorUtcUs, aMonoUs, aUtcUs: Int64);
-    procedure InstallIntervalAnchorLocked(const aCandidateUtcUs, aMonoUs, aUtcUs: Int64);
-    procedure ResetIntervalScheduleLocked(const aClock: TmaxCron.TIntervalPassClock);
+    procedure ResetIntervalScheduleLocked(const aClock: TmaxCron.TIntervalPassClock;
+      const aHasAnchor: Boolean = False; const aAnchorUs: Int64 = 0);
+    function StageIntervalAnchorLocked(const aCandidateUtcUs: Int64; const aValidFrom, aValidTo: TDateTime;
+      var aStaged: TCronStagedIntervalAnchor; const aItemsLock: TCriticalSection = nil): Boolean;
+    function StageExpiredIntervalTicketsLocked(const aValidFrom, aValidTo: TDateTime;
+      var aStaged: TCronStagedExpiredTickets): Boolean;
+    function StageCronSearchLocked(const aSchedulerOverride: TCronSchedulePlan;
+      const aBaseUtcMs, aRetryBaseUtcMs: Int64; const aContinuationKind: TCronContinuationKind;
+      const aUseRearmCursor: Boolean; var aStaged: TCronStagedCronSearch;
+      const aOverrideValidity: Boolean = False; const aValidFrom: TDateTime = 0;
+      const aValidTo: TDateTime = 0; const aItemsLock: TCriticalSection = nil): Boolean;
+    function StagePrepareRestoredCronDueLocked(const aNext, aLast: TDateTime;
+      const aNeedsResolve: Boolean; var aPrepared: Boolean; var aDueState: TCronClockState;
+      var aHasSavedDue: Boolean; var aDue: TCronRestoredDue;
+      const aItemsLock: TCriticalSection = nil): Boolean;
+    procedure ApplyCronSearchOutcomeLocked(const aOutcome: TCronSearchOutcome);
     function RestoreExecutionState(const aState: TMaxCronPersistedEvent;
       const aItemsLock: TCriticalSection = nil): Boolean;
     function CompleteIntervalRun(const aRunGeneration: UInt64): Int64;
@@ -1499,7 +1549,8 @@ type
     function TryAcquireLive(out aOwnerPointer: Pointer): TCronAdmission;
     procedure ReleaseLive;
     procedure RevokeTicketLocked(const aSeq: UInt64; const aSettle: Boolean);
-    procedure RevokeIneligibleIntervalTicketsLocked(const aNewRun: Boolean = False);
+    procedure RevokeIneligibleIntervalTicketsLocked(const aNewRun: Boolean = False;
+      const aPrecomputedEligible: TArray<Boolean> = nil);
     procedure ReleaseReservation(const aTicket: TCronDispatchTicket);
     function TakePendingChainLocked: ICronExecution;
     function TakeOrphansChainLocked: ICronExecution;
@@ -1514,7 +1565,6 @@ type
     function IsWithinValidityWindow(const aSchedule: TDateTime): Boolean;
     procedure GetPlanValidityBounds(const aBaseSystemLocal: TDateTime; out aLower, aUpper: TDateTime);
     function IsTimeInBlackout(const aEventLocalDateTime: TDateTime): Boolean;
-    function IsHolidayDueLocked(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
     function NextEligibleDay(const aDay: Int64): Int64; inline;
     function IsDateExcluded(const aDay: Int64): Boolean;
     function TryGetExclusionAdvance(const aEventNextMs: Int64; const aCheckDate: Boolean;
@@ -1537,7 +1587,6 @@ type
       out aUtcMs: Int64; out aSteps: Integer): TFindNextScheduleResult;
     function FindNextDueUtc(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
       out aUtcMs: Int64; const aRetryBaseUtcMs: Int64 = Low(Int64)): TFindNextScheduleResult;
-    function IsDueWithinValidityWindow(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
     function SystemLocalToUtcMsEarliest(const aSystemLocal: TDateTime): Int64;
     function TryParseTimeZone(const aValue: string; out aKind: TCronTimeZoneKind;
       out aOffsetMinutes: Integer; out aNormalized: string): Boolean;
@@ -1550,8 +1599,6 @@ type
     procedure checkTimer(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules; var aDispatchError: TObject);
     function IsDueHostZoneStaleLocked(const aHostZone: ICronZoneRules): Boolean;
     procedure RefreshHostZone(const aHostZone: ICronZoneRules);
-    function PrepareRestoredCronDueLocked(const aNext, aLast: TDateTime; const aNeedsResolve: Boolean;
-      out aDue: TCronRestoredDue): Boolean;
     procedure ApplyRestoredCronDueLocked(const aDue: TCronRestoredDue);
     function CaptureClockStateLocked: TCronClockState;
     function SameClockStateLocked(const aState: TCronClockState): Boolean;
@@ -1703,6 +1750,59 @@ type
     destructor Destroy; override;
     procedure AttachAsync(const aAsync: IInterface);
     procedure MarkDone;
+  end;
+
+  TCronSearchProxy = class
+  private
+    fScheduler: TCronSchedulePlan;
+    fOwnsScheduler: Boolean;
+    fPlanText, fEventName, fExceptPlan: string;
+    fEventId: Int64;
+    fDialect: TmaxCronDialect;
+    fDayMatchMode: TmaxCronDayMatchMode;
+    fValidFrom, fValidTo, fBlackoutStartTime, fBlackoutEndTime: TDateTime;
+    fTimeZoneKind: TmaxCronEvent.TCronTimeZoneKind;
+    fEventZone: ICronZoneRules;
+    fDstSpringPolicy: TmaxCronDstSpringPolicy;
+    fDstFallPolicy: TmaxCronDstFallPolicy;
+    fWeekdaysOnly: Boolean;
+    fExcludedDateSerials: TArray<Integer>;
+    fHolidayDays: TMaxCronHolidayDaySet;
+    fNamedPlanLower, fNamedPlanUpper: TDateTime;
+    fNamedSearchAttempts, fNamedSearchCalls, fNamedFastSearchAttempts: Integer;
+    procedure EnsureScheduler;
+    function IsWithinValidityWindow(const aSchedule: TDateTime): Boolean;
+    procedure GetPlanValidityBounds(const aBaseSystemLocal: TDateTime; out aLower, aUpper: TDateTime);
+    function IsTimeInBlackout(const aEventLocalDateTime: TDateTime): Boolean;
+    function IsHolidayDue(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
+    function NextEligibleDay(const aDay: Int64): Int64;
+    function IsDateExcluded(const aDay: Int64): Boolean;
+    function TryGetExclusionAdvance(const aEventNextMs: Int64; const aCheckDate: Boolean;
+      out aAdvanceSecond: Int64): Boolean;
+    function FindFirstPlanOccurrence(const aFromLocalMs: Int64; out aLocalMs: Int64): TCronInstantSearchResult;
+    function NamedCandidateBound(const aFromLocalMs: Int64; out aLocalMs: Int64): TCronInstantSearchResult;
+    function FindFirstOccurrence(const aFromLocalMs, aBeforeLocalMs: Int64; const aCheckDate: Boolean;
+      out aLocalMs: Int64): TCronInstantSearchResult;
+    function NamedFirstOccurrence(const aFromLocalMs: Int64; out aLocalMs: Int64): TCronInstantSearchResult;
+    function NamedFirstInRange(const aFromLocalMs, aBeforeLocalMs: Int64; out aLocalMs: Int64): TCronInstantSearchResult;
+    function NamedGapFirstOccurrence(const aRange: TCronLocalRange; out aLocalMs: Int64): TCronInstantSearchResult;
+    function SearchNextZoneInstant(const aZone: ICronZoneRules; const aBaseUtcMs: Int64;
+      const aFall: TCronFallChoice; out aUtcMs, aProvenUtcMs: Int64; out aCalls: Integer): TCronInstantSearchResult;
+    function FindNextZoneDue(const aZone, aHostZone: ICronZoneRules; const aBaseUtcMs: Int64;
+      const aPlanLower, aPlanUpper: TDateTime; out aUtcMs: Int64): TFindNextScheduleResult;
+    function IsDueWithinValidityWindow(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
+    function SearchDueUtc(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
+      out aUtcMs: Int64; out aZone: ICronZoneRules): TFindNextScheduleResult;
+  public
+    constructor CreateSnapshotLocked(const aEvent: TmaxCronEvent; const aSchedulerOverride: TCronSchedulePlan;
+      const aOverrideValidity: Boolean; const aValidFrom, aValidTo: TDateTime);
+    destructor Destroy; override;
+    function ExecuteSearch(const aBaseUtcMs, aRetryBaseUtcMs: Int64;
+      const aContinuationKind: TCronContinuationKind; const aUseRearmCursor: Boolean;
+      const aRearmHostZone: ICronZoneRules; const aRearmResolveFromUtcMs: Int64): TCronSearchOutcome;
+    function ExecutePrepareRestoredDue(const aNext, aLast: TDateTime; const aNeedsResolve: Boolean;
+      const aCurrentNextSchedule: TDateTime; const aCurrentContinuationKind: TCronContinuationKind;
+      out aDue: TCronRestoredDue): Boolean;
   end;
 
 const
@@ -2874,13 +2974,18 @@ begin
   end;
 end;
 
-function TmaxCronEvent.HasPendingDetachedIntervalLocked: Boolean;
+function TmaxCronEvent.HasRevocableDetachedIntervalLocked: Boolean;
 var
   i: Integer;
+  lEntry: TCronSettleEntry;
 begin
   if HasDetachedPendingLocked then Exit(True);
   for i := 0 to fSettleEntries.Count - 1 do
-    if fSettleEntries[i].DetachedReplay and not fSettleEntries[i].Settled then Exit(True);
+  begin
+    lEntry := fSettleEntries[i];
+    if lEntry.DetachedReplay and not lEntry.Settled and not lEntry.ExecutionStarted then
+      Exit(True);
+  end;
   Result := False;
 end;
 
@@ -3244,17 +3349,11 @@ begin
   fIntervalDueUs := aMonoUs + (fIntervalDueUtcUs - aUtcUs);
 end;
 
-procedure TmaxCronEvent.InstallIntervalAnchorLocked(const aCandidateUtcUs, aMonoUs, aUtcUs: Int64);
-var
-  lWindow: TCronIntervalWindow;
-begin
-  lWindow := CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo);
-  SetIntervalDeadlineLocked(CronIntervalAnchorUs(lWindow, aCandidateUtcUs), aMonoUs, aUtcUs);
-end;
-
-procedure TmaxCronEvent.ResetIntervalScheduleLocked(const aClock: TmaxCron.TIntervalPassClock);
+procedure TmaxCronEvent.ResetIntervalScheduleLocked(const aClock: TmaxCron.TIntervalPassClock;
+  const aHasAnchor: Boolean; const aAnchorUs: Int64);
 var
   lValidToUs: Int64;
+  lWindow: TCronIntervalWindow;
 begin
   Inc(fIntervalRunGeneration);
   fIntervalAwaitingCompletion := False;
@@ -3268,7 +3367,13 @@ begin
       if (lValidToUs > 0) and (lValidToUs < aClock.WallUs) then
         DisableAutomaticallyLocked
       else begin
-        InstallIntervalAnchorLocked(aClock.UtcUs + Int64(fIntervalMs) * cCronUsPerMs, aClock.MonoUs, aClock.UtcUs);
+        if aHasAnchor then
+          SetIntervalDeadlineLocked(aAnchorUs, aClock.MonoUs, aClock.UtcUs)
+        else begin
+          lWindow := CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo);
+          SetIntervalDeadlineLocked(CronIntervalAnchorUs(lWindow, aClock.UtcUs + Int64(fIntervalMs) * cCronUsPerMs),
+            aClock.MonoUs, aClock.UtcUs);
+        end;
         if fPaused then
         begin
           fPausedRemainingUs := Max(Int64(0), fIntervalDueUs - aClock.MonoUs);
@@ -3279,6 +3384,209 @@ begin
   end;
   RevokeIneligibleIntervalTicketsLocked;
   SetIntervalWakeLocked(fIntervalDueUs, FEnabled and not fPendingDestroy and not fPaused);
+end;
+
+function TmaxCronEvent.StageIntervalAnchorLocked(const aCandidateUtcUs: Int64;
+  const aValidFrom, aValidTo: TDateTime; var aStaged: TCronStagedIntervalAnchor;
+  const aItemsLock: TCriticalSection): Boolean;
+var
+  lWindow: TCronIntervalWindow;
+begin
+  if aStaged.Ready and (aStaged.ValidFrom = aValidFrom) and (aStaged.ValidTo = aValidTo) and
+    (aStaged.CandidateUtcUs = aCandidateUtcUs) then
+    Exit(True);
+  aStaged.ValidFrom := aValidFrom;
+  aStaged.ValidTo := aValidTo;
+  aStaged.CandidateUtcUs := aCandidateUtcUs;
+  fLock.Release;
+  if aItemsLock <> nil then aItemsLock.Release;
+  try
+    lWindow := CronIntervalWindow(CronSystemZoneRules, aStaged.ValidFrom, aStaged.ValidTo);
+    try
+      aStaged.AnchorUs := CronIntervalAnchorUs(lWindow, aStaged.CandidateUtcUs);
+    finally
+      lWindow.Zone := nil;
+    end;
+  finally
+    if aItemsLock <> nil then aItemsLock.Acquire;
+    fLock.Acquire;
+  end;
+  aStaged.Ready := True;
+  Result := False;
+end;
+
+function TmaxCronEvent.StageExpiredIntervalTicketsLocked(const aValidFrom, aValidTo: TDateTime;
+  var aStaged: TCronStagedExpiredTickets): Boolean;
+var
+  lInputs: TArray<TCronSaveEligibilityInput>;
+  lWindow: TCronIntervalWindow;
+  lEntry: TCronSettleEntry;
+  lNeedZone: Boolean;
+  i: Integer;
+begin
+  if (aValidFrom = 0) and (aValidTo = 0) then
+  begin
+    aStaged.Eligible := nil;
+    Exit(True);
+  end;
+  lNeedZone := False;
+  for i := 0 to fSettleEntries.Count - 1 do
+  begin
+    lEntry := fSettleEntries[i];
+    if (lEntry.IntervalGeneration = fIntervalRunGeneration) and (lEntry.IntervalGeneration <> 0) and
+      not lEntry.ExecutionStarted and not lEntry.Settled and
+      (fAutomaticallyDisabled and (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry)) then
+    begin
+      lNeedZone := True;
+      Break;
+    end;
+  end;
+  if not lNeedZone then
+  begin
+    aStaged.Eligible := nil;
+    Exit(True);
+  end;
+  if aStaged.Ready and (aStaged.ValidFrom = aValidFrom) and (aStaged.ValidTo = aValidTo) and
+    (aStaged.RunGeneration = fIntervalRunGeneration) and (aStaged.HeadSeq = fSettleHeadSeq) and
+    (aStaged.IntervalMs = fIntervalMs) and (aStaged.EntryCount = fSettleEntries.Count) then
+    Exit(True);
+
+  aStaged.ValidFrom := aValidFrom;
+  aStaged.ValidTo := aValidTo;
+  aStaged.RunGeneration := fIntervalRunGeneration;
+  aStaged.HeadSeq := fSettleHeadSeq;
+  aStaged.IntervalMs := fIntervalMs;
+  aStaged.EntryCount := fSettleEntries.Count;
+  SetLength(lInputs, fSettleEntries.Count);
+  for i := 0 to fSettleEntries.Count - 1 do
+  begin
+    lEntry := fSettleEntries[i];
+    lInputs[i].NeedsCheck := (lEntry.IntervalGeneration = fIntervalRunGeneration) and
+      (lEntry.IntervalGeneration <> 0) and not lEntry.ExecutionStarted and not lEntry.Settled and
+      (fAutomaticallyDisabled and (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry));
+    if lInputs[i].NeedsCheck then
+    begin
+      lInputs[i].BatchAnchorMs := lEntry.IntervalBatchAnchorMs;
+      lInputs[i].SlotMs := CronFloorDiv(lEntry.DueUtcUs, cCronUsPerMs);
+    end;
+  end;
+  fLock.Release;
+  try
+    lWindow := CronIntervalWindow(CronSystemZoneRules, aStaged.ValidFrom, aStaged.ValidTo);
+    try
+      SetLength(aStaged.Eligible, Length(lInputs));
+      for i := 0 to High(lInputs) do
+        if lInputs[i].NeedsCheck then
+          aStaged.Eligible[i] := CronIntervalSlotEligible(
+            lWindow, lInputs[i].BatchAnchorMs, lInputs[i].SlotMs, aStaged.IntervalMs)
+        else
+          aStaged.Eligible[i] := False;
+    finally
+      lWindow.Zone := nil;
+    end;
+  finally
+    fLock.Acquire;
+  end;
+  aStaged.Ready := True;
+  Result := False;
+end;
+
+function TmaxCronEvent.StageCronSearchLocked(const aSchedulerOverride: TCronSchedulePlan;
+  const aBaseUtcMs, aRetryBaseUtcMs: Int64; const aContinuationKind: TCronContinuationKind;
+  const aUseRearmCursor: Boolean; var aStaged: TCronStagedCronSearch;
+  const aOverrideValidity: Boolean; const aValidFrom, aValidTo: TDateTime;
+  const aItemsLock: TCriticalSection): Boolean;
+var
+  lProxy: TCronSearchProxy;
+  lRearmHostZone: ICronZoneRules;
+  lRearmResolveFromUtcMs: Int64;
+begin
+  if aStaged.Ready and SameClockStateLocked(aStaged.State) and
+    (aStaged.BaseUtcMs = aBaseUtcMs) and (aStaged.RetryBaseUtcMs = aRetryBaseUtcMs) and
+    (aStaged.ContinuationKind = aContinuationKind) and (aStaged.UseRearmCursor = aUseRearmCursor) and
+    (aStaged.OverrideValidity = aOverrideValidity) and
+    (not aOverrideValidity or ((aStaged.ValidFrom = aValidFrom) and (aStaged.ValidTo = aValidTo))) then
+    Exit(True);
+
+  aStaged.State := CaptureClockStateLocked;
+  aStaged.BaseUtcMs := aBaseUtcMs;
+  aStaged.RetryBaseUtcMs := aRetryBaseUtcMs;
+  aStaged.ContinuationKind := aContinuationKind;
+  aStaged.UseRearmCursor := aUseRearmCursor;
+  aStaged.OverrideValidity := aOverrideValidity;
+  aStaged.ValidFrom := aValidFrom;
+  aStaged.ValidTo := aValidTo;
+  lRearmHostZone := nil;
+  lRearmResolveFromUtcMs := Low(Int64);
+  if aUseRearmCursor then
+  begin
+    lRearmHostZone := fDueHostZone;
+    lRearmResolveFromUtcMs := fResolveFromUtcMs;
+  end;
+  lProxy := TCronSearchProxy.CreateSnapshotLocked(Self, aSchedulerOverride, aOverrideValidity, aValidFrom, aValidTo);
+  fLock.Release;
+  if aItemsLock <> nil then aItemsLock.Release;
+  try
+    try
+      aStaged.Outcome := lProxy.ExecuteSearch(aBaseUtcMs, aRetryBaseUtcMs, aContinuationKind,
+        aUseRearmCursor, lRearmHostZone, lRearmResolveFromUtcMs);
+    finally
+      lRearmHostZone := nil;
+      lProxy.Free;
+    end;
+  finally
+    if aItemsLock <> nil then aItemsLock.Acquire;
+    fLock.Acquire;
+  end;
+  aStaged.Ready := True;
+  Result := False;
+end;
+
+function TmaxCronEvent.StagePrepareRestoredCronDueLocked(const aNext, aLast: TDateTime;
+  const aNeedsResolve: Boolean; var aPrepared: Boolean; var aDueState: TCronClockState;
+  var aHasSavedDue: Boolean; var aDue: TCronRestoredDue;
+  const aItemsLock: TCriticalSection): Boolean;
+var
+  lProxy: TCronSearchProxy;
+  lCurrentNext: TDateTime;
+  lCurrentCont: TCronContinuationKind;
+begin
+  if aPrepared and SameClockStateLocked(aDueState) then
+    Exit(True);
+  aDueState := CaptureClockStateLocked;
+  lCurrentNext := fNextSchedule;
+  lCurrentCont := fContinuationKind;
+  lProxy := TCronSearchProxy.CreateSnapshotLocked(Self, nil, False, 0, 0);
+  fLock.Release;
+  if aItemsLock <> nil then aItemsLock.Release;
+  try
+    try
+      aHasSavedDue := lProxy.ExecutePrepareRestoredDue(aNext, aLast, aNeedsResolve,
+        lCurrentNext, lCurrentCont, aDue);
+    finally
+      lProxy.Free;
+    end;
+  finally
+    if aItemsLock <> nil then aItemsLock.Acquire;
+    fLock.Acquire;
+  end;
+  aPrepared := True;
+  Result := False;
+end;
+
+procedure TmaxCronEvent.ApplyCronSearchOutcomeLocked(const aOutcome: TCronSearchOutcome);
+begin
+  fNamedSearchCalls := aOutcome.SearchCalls;
+  fNamedSearchAttempts := aOutcome.SearchAttempts;
+  fNamedFastSearchAttempts := aOutcome.FastSearchAttempts;
+  fNextDueUtcMs := aOutcome.NextDueUtcMs;
+  fResolveFromUtcMs := aOutcome.ResolveFromUtcMs;
+  fDueBaseUtcMs := aOutcome.DueBaseUtcMs;
+  if aOutcome.HasNextSchedule then
+    fNextSchedule := aOutcome.NextSchedule;
+  if aOutcome.SetEventZone then
+    fEventZone := aOutcome.EventZone;
+  fDueHostZone := aOutcome.DueHostZone;
 end;
 
 function ClampRestoredIntervalDue(const aSavedUs, aLatestUs: Int64): Int64;
@@ -3934,83 +4242,6 @@ begin
   ResetSchedule(aClock, not FEnabled);
 end;
 
-function TmaxCronEvent.PrepareRestoredCronDueLocked(const aNext, aLast: TDateTime;
-  const aNeedsResolve: Boolean; out aDue: TCronRestoredDue): Boolean;
-var
-  lHost: ICronZoneRules;
-  lMap, lLastMap: TCronLocalMapping;
-  lDueUtcMs: Int64;
-  lFindResult: TFindNextScheduleResult;
-begin
-  Result := False;
-  aDue := Default(TCronRestoredDue);
-  aDue.ResolveFromUtcMs := Low(Int64);
-  aDue.NextDueUtcMs := Low(Int64);
-  aDue.BaseUtcMs := Low(Int64);
-  aDue.NextSchedule := fNextSchedule;
-  aDue.NeedsResolve := fContinuationKind = TCronContinuationKind.cckActive;
-  lHost := CronSystemZoneRules;
-  aDue.LastExecution := CronMsToDateTime(CronDateTimeToMs(aLast));
-  aDue.LastDueUtcMs := Low(Int64);
-  if aLast > 0 then aDue.LastDueUtcMs := SystemLocalToUtcMsEarliest(aLast);
-  if aNext <= 0 then
-  begin
-    aDue.NeedsResolve := aNeedsResolve;
-    Exit;
-  end;
-  if not IsWithinValidityWindow(aNext) then Exit;
-  lMap := lHost.MapLocal(CronDateTimeToMs(aNext));
-  aDue.BaseUtcMs := lMap.FirstUtcMs - cCronMsPerSecond;
-  // A stored due can be excluded by the current plan or a rebound calendar.
-  // Resolve markers still resume the search rather than represent an occurrence.
-  if (lMap.Kind = clkUnique) and (aNeedsResolve or ((Trim(fExceptPlan) = '') and
-    not IsHolidayDueLocked(lMap.FirstUtcMs, lHost))) then
-    aDue.NextDueUtcMs := lMap.FirstUtcMs
-  else begin
-    if (lMap.Kind = clkOverlap) and (aDue.LastDueUtcMs <> Low(Int64)) then
-    begin
-      // An increasing wall-clock pair can fit in either pass through the
-      // fold. Favor the later history if the policy allows that pass.
-      if (aDue.LastDueUtcMs < lMap.FirstUtcMs) and
-        ((fTimeZoneKind <> TCronTimeZoneKind.ctzLocal) or
-        (fDstFallPolicy in [dfpRunTwice, dfpRunOncePreferSecondInstance])) then
-      begin
-        lLastMap := lHost.MapLocal(CronDateTimeToMs(aLast));
-        if (lLastMap.Kind = clkOverlap) and (lLastMap.SecondUtcMs >= lMap.FirstUtcMs) and
-          (lLastMap.SecondUtcMs < lMap.SecondUtcMs) then
-          aDue.LastDueUtcMs := lLastMap.SecondUtcMs;
-      end;
-      // A decreasing or equal wall-clock pair can still be successive UTC dues.
-      if lMap.FirstUtcMs <= aDue.LastDueUtcMs then aDue.BaseUtcMs := aDue.LastDueUtcMs;
-    end;
-    lFindResult := SearchDueUtcLocked(aDue.BaseUtcMs, lHost, lDueUtcMs, aDue.SearchZone);
-    case lFindResult of
-      fnsNotFound:
-        begin
-          if aDue.NeedsResolve or (Trim(fExceptPlan) <> '') then aDue.NextSchedule := 0;
-          Exit;
-        end;
-      fnsSearchLimitReached:
-        begin
-          aDue.ResolveFromUtcMs := Max(aDue.BaseUtcMs, lDueUtcMs);
-          aDue.NextDueUtcMs := aDue.BaseUtcMs + cCronMsPerSecond;
-          aDue.NextSchedule := CronMsToDateTime(lHost.UtcToLocalMs(aDue.NextDueUtcMs));
-          aDue.HostZone := lHost;
-          aDue.NeedsResolve := True;
-          Exit(True);
-        end;
-    end;
-    aDue.NextDueUtcMs := lDueUtcMs;
-    aDue.NextSchedule := CronMsToDateTime(lHost.UtcToLocalMs(aDue.NextDueUtcMs));
-    if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then aDue.HostZone := lHost;
-  end;
-  if (aDue.NextDueUtcMs = Low(Int64)) or not IsDueWithinValidityWindow(aDue.NextDueUtcMs, lHost) then Exit;
-  aDue.NextSchedule := CronMsToDateTime(lHost.UtcToLocalMs(aDue.NextDueUtcMs));
-  aDue.NeedsResolve := aNeedsResolve;
-  if (fTimeZoneKind = TCronTimeZoneKind.ctzLocal) or aNeedsResolve then aDue.HostZone := lHost;
-  Result := True;
-end;
-
 procedure TmaxCronEvent.ApplyRestoredCronDueLocked(const aDue: TCronRestoredDue);
 begin
   fLastDueUtcMs := aDue.LastDueUtcMs;
@@ -4113,27 +4344,21 @@ end;
 
 function TmaxCronEvent.Resume: Boolean;
 var
-  lBaseUtcMs, lDueUtcMs, lCandidateUs, lAnchorUs, lAnchorCandidateUs: Int64;
-  lOldNextDueUtcMs, lOldResolveFromUtcMs, lOldDueBaseUtcMs: Int64;
-  lOldNextSchedule, lAnchorValidFrom, lAnchorValidTo: TDateTime;
-  lRearm, lPublishWake, lHasCronWork, lHasIntervalAnchor: Boolean;
-  lHostZone, lOldEventZone, lOldDueHostZone: ICronZoneRules;
-  lFindResult: TFindNextScheduleResult;
+  lBaseUtcMs, lCandidateUs: Int64;
+  lRearm, lPublishWake, lHasCronWork: Boolean;
+  lOldEventZone, lOldDueHostZone: ICronZoneRules;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
+  lIntervalAnchor: TCronStagedIntervalAnchor;
+  lCronStaged: TCronStagedCronSearch;
 begin
   lSample := Default(TCronScheduleClock);
+  lIntervalAnchor := Default(TCronStagedIntervalAnchor);
+  lCronStaged := Default(TCronStagedCronSearch);
+  lPublishWake := False;
+  lRearm := False;
   lBaseUtcMs := 0;
   lCandidateUs := 0;
-  lAnchorUs := 0;
-  lAnchorCandidateUs := 0;
-  lAnchorValidFrom := 0;
-  lAnchorValidTo := 0;
-  lHasIntervalAnchor := False;
-  lRearm := False;
-  lPublishWake := False;
-  lFindResult := TFindNextScheduleResult.fnsNotFound;
-  lHostZone := nil;
   lOldEventZone := nil;
   lOldDueHostZone := nil;
   fLock.Acquire;
@@ -4152,89 +4377,49 @@ begin
         else if lClockKind = sckUtc then lClockKind := sckMonoUtc;
       end;
       if not ScheduleClockReadyLocked(lClockKind, lSample) then Continue;
-      if HasCronScheduleWorkLocked and (fScheduleKind = TCronScheduleKind.Interval) and
-        (fPausedRemainingUs >= 0) then
+      if HasCronScheduleWorkLocked then
       begin
-        lCandidateUs := lSample.Clock.UtcUs + fPausedRemainingUs;
-        if not lHasIntervalAnchor or (lAnchorValidFrom <> FValidFrom) or
-          (lAnchorValidTo <> FValidTo) or (lAnchorCandidateUs <> lCandidateUs) then
+        if fScheduleKind = TCronScheduleKind.Cron then
         begin
-          // Resolve interval anchor outside fLock so timezone callbacks never run locked.
-          lAnchorValidFrom := FValidFrom;
-          lAnchorValidTo := FValidTo;
-          lAnchorCandidateUs := lCandidateUs;
-          fLock.Release;
-          try
-            lAnchorUs := CronIntervalAnchorUs(
-              CronIntervalWindow(CronSystemZoneRules, lAnchorValidFrom, lAnchorValidTo),
-              lAnchorCandidateUs);
-          finally
-            fLock.Acquire;
-          end;
-          lHasIntervalAnchor := True;
-          Continue;
+          lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
+          lRearm := fContinuationKind = TCronContinuationKind.cckRearm;
+          if not StageCronSearchLocked(nil, lBaseUtcMs, Low(Int64), fContinuationKind,
+            lRearm, lCronStaged) then Continue;
+        end else if fPausedRemainingUs >= 0 then
+        begin
+          lCandidateUs := lSample.Clock.UtcUs + fPausedRemainingUs;
+          if not StageIntervalAnchorLocked(lCandidateUs, FValidFrom, FValidTo, lIntervalAnchor) then Continue;
         end;
       end;
       Break;
     until False;
 
-    // Stage ledger growth and cron search before clearing fPaused
-    // so an allocation failure leaves the event paused and retryable.
+    // Stage ledger growth before clearing fPaused so an allocation failure
+    // leaves the event paused and retryable.
     lHasCronWork := HasCronScheduleWorkLocked;
-    if lHasCronWork then
-    begin
-      if (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
-        fSettleEntries.Capacity := fSettleEntries.Count + 1;
-      if fScheduleKind = TCronScheduleKind.Cron then
-      begin
-        lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
-        lRearm := fContinuationKind = TCronContinuationKind.cckRearm;
-        lHostZone := CronSystemZoneRules;
-        lOldNextDueUtcMs := fNextDueUtcMs;
-        lOldResolveFromUtcMs := fResolveFromUtcMs;
-        lOldDueBaseUtcMs := fDueBaseUtcMs;
-        lOldNextSchedule := fNextSchedule;
-        lOldEventZone := fEventZone;
-        lOldDueHostZone := fDueHostZone;
-        try
-          if lRearm then
-          begin
-            // Host changes invalidate the cursor. Otherwise resume its proven search range.
-            if fDueHostZone = lHostZone then
-              lFindResult := FindNextDueUtc(Max(lBaseUtcMs, fResolveFromUtcMs), lHostZone, lDueUtcMs, lBaseUtcMs)
-            else
-              lFindResult := FindNextDueUtc(lBaseUtcMs, lHostZone, lDueUtcMs);
-          end else
-            lFindResult := FindNextDueUtc(lBaseUtcMs, lHostZone, lDueUtcMs);
-        except
-          fNextDueUtcMs := lOldNextDueUtcMs;
-          fResolveFromUtcMs := lOldResolveFromUtcMs;
-          fDueBaseUtcMs := lOldDueBaseUtcMs;
-          fNextSchedule := lOldNextSchedule;
-          fEventZone := lOldEventZone;
-          fDueHostZone := lOldDueHostZone;
-          raise;
-        end;
-      end;
-    end;
+    if lHasCronWork and (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
+      fSettleEntries.Capacity := fSettleEntries.Count + 1;
 
-    // Commit point: state updates below do not allocate.
+    // Commit point: state updates below do not allocate or call zone providers.
+    lOldEventZone := fEventZone;
+    lOldDueHostZone := fDueHostZone;
     fPaused := False;
     Inc(fScheduleGeneration);
     if lHasCronWork then
     begin
       if fScheduleKind = TCronScheduleKind.Cron then
       begin
+        ApplyCronSearchOutcomeLocked(lCronStaged.Outcome);
         if not lRearm then
         begin
           // A later configuration reset must also search after the skipped dues.
           fLastDueUtcMs := lBaseUtcMs;
           MarkSettledThroughLocked(lBaseUtcMs * cCronUsPerMs);
         end;
-        ApplyCronSearchResultLocked(lFindResult, lRearm, lBaseUtcMs * cCronUsPerMs);
+        ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, lRearm, lBaseUtcMs * cCronUsPerMs);
       end else if fPausedRemainingUs >= 0 then
       begin
-        SetIntervalDeadlineLocked(lAnchorUs, lSample.Clock.MonoUs, lSample.Clock.UtcUs);
+        SetIntervalDeadlineLocked(lIntervalAnchor.AnchorUs, lSample.Clock.MonoUs, lSample.Clock.UtcUs);
         MarkSettledThroughLocked(lCandidateUs - Int64(fIntervalMs) * cCronUsPerMs);
         fIntervalWakeUs := fIntervalDueUs;
         fIntervalHasDeadline := True;
@@ -4258,9 +4443,10 @@ begin
     end;
   finally
     fLock.Release;
-    lHostZone := nil;
     lOldEventZone := nil;
     lOldDueHostZone := nil;
+    lCronStaged.Outcome.EventZone := nil;
+    lCronStaged.Outcome.DueHostZone := nil;
   end;
   MarkSchedulerHeapDirty;
   Result := True;
@@ -4688,8 +4874,17 @@ function TmaxCronEvent.Run: IMaxCronEvent;
 var
   lShared: Boolean;
   lSample: TCronScheduleClock;
+  lIntervalAnchor: TCronStagedIntervalAnchor;
+  lCronStaged: TCronStagedCronSearch;
+  lOldEventZone, lOldDueHostZone: ICronZoneRules;
+  lBaseUtcMs, lValidToUs: Int64;
 begin
   lSample := Default(TCronScheduleClock);
+  lIntervalAnchor := Default(TCronStagedIntervalAnchor);
+  lCronStaged := Default(TCronStagedCronSearch);
+  lOldEventZone := nil;
+  lOldDueHostZone := nil;
+  lBaseUtcMs := 0;
   Result := Self;
 
   fLock.Acquire;
@@ -4698,7 +4893,22 @@ begin
       lShared := fScope = esShared;
       if lShared then ValidateSharedEventLocked((fSharedState <> nil) and fSharedState.HasRunCoordinator);
       if fPendingDestroy then Exit;
-    until ScheduleClockReadyLocked(RestartClockKindLocked, lSample);
+      if not ScheduleClockReadyLocked(RestartClockKindLocked, lSample) then Continue;
+      if fScheduleKind = TCronScheduleKind.Interval then
+      begin
+        lValidToUs := CronDateTimeToInstantUs(FValidTo);
+        if (lValidToUs = 0) or (lValidToUs >= lSample.Clock.WallUs) then
+          if not StageIntervalAnchorLocked(lSample.Clock.UtcUs + Int64(fIntervalMs) * cCronUsPerMs,
+            FValidFrom, FValidTo, lIntervalAnchor) then Continue;
+      end else begin
+        lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
+        if not StageCronSearchLocked(nil, lBaseUtcMs, Low(Int64), TCronContinuationKind.cckNone,
+          False, lCronStaged) then Continue;
+      end;
+      Break;
+    until False;
+    lOldEventZone := fEventZone;
+    lOldDueHostZone := fDueHostZone;
     RevokeIneligibleIntervalTicketsLocked(True);
     fPaused := False;
     fPausedRemainingUs := 0;
@@ -4710,9 +4920,21 @@ begin
     fLastExecutionTime := 0;
     fLastDueUtcMs := Low(Int64);
     ResetSettleLedgerLocked(0);
-    ResetSchedule(lSample.Clock);
+    Inc(fScheduleGeneration);
+    if fScheduleKind = TCronScheduleKind.Interval then
+      ResetIntervalScheduleLocked(lSample.Clock, lIntervalAnchor.Ready, lIntervalAnchor.AnchorUs)
+    else begin
+      MarkSettledThroughLocked(lBaseUtcMs * cCronUsPerMs);
+      ApplyCronSearchOutcomeLocked(lCronStaged.Outcome);
+      ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False, lBaseUtcMs * cCronUsPerMs);
+      MarkSchedulerHeapDirty;
+    end;
   finally
     fLock.Release;
+    lOldEventZone := nil;
+    lOldDueHostZone := nil;
+    lCronStaged.Outcome.EventZone := nil;
+    lCronStaged.Outcome.DueHostZone := nil;
   end;
   if lShared then RequestSharedRecoveryCheck;
 end;
@@ -4722,20 +4944,63 @@ var
   lShared: Boolean;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
+  lIntervalAnchor: TCronStagedIntervalAnchor;
+  lCronStaged: TCronStagedCronSearch;
+  lOldEventZone, lOldDueHostZone: ICronZoneRules;
+  lBaseUtcMs, lValidToUs: Int64;
 begin
   lSample := Default(TCronScheduleClock);
+  lIntervalAnchor := Default(TCronStagedIntervalAnchor);
+  lCronStaged := Default(TCronStagedCronSearch);
+  lOldEventZone := nil;
+  lOldDueHostZone := nil;
+  lBaseUtcMs := 0;
   fLock.Acquire;
   try
     repeat
       lShared := fScope = esShared;
       if Value and lShared then ValidateSharedEventLocked((fSharedState <> nil) and fSharedState.HasRunCoordinator);
       if Value and fPendingDestroy then Exit;
-      // An explicit disable or re-enable revokes pending detached or expired tickets.
-      if (FEnabled = Value) and not fAutomaticallyDisabled and
-        not HasPendingDetachedIntervalLocked and (Value or not fPaused) then Exit;
+      // Reasserting Enabled := True on an already-enabled event must never reset a
+      // running schedule or clear Paused; only cancel revocable detached tickets.
+      if Value and FEnabled and not fAutomaticallyDisabled then
+      begin
+        if HasRevocableDetachedIntervalLocked then
+        begin
+          RevokeDetachedIntervalTicketsLocked;
+          try
+            PublishIntervalWakeLocked;
+          except
+            // Revocation is already committed; defer wake queue repair.
+            if fSharedState <> nil then
+              fSharedState.MarkIntervalWakesDirty;
+          end;
+        end;
+        Exit;
+      end;
+      if (not Value) and (not FEnabled) and not fAutomaticallyDisabled and
+        not HasRevocableDetachedIntervalLocked and not fPaused then Exit;
       lClockKind := sckNone;
       if Value then lClockKind := RestartClockKindLocked;
-    until ScheduleClockReadyLocked(lClockKind, lSample);
+      if not ScheduleClockReadyLocked(lClockKind, lSample) then Continue;
+      if Value then
+      begin
+        if fScheduleKind = TCronScheduleKind.Interval then
+        begin
+          lValidToUs := CronDateTimeToInstantUs(FValidTo);
+          if (lValidToUs = 0) or (lValidToUs >= lSample.Clock.WallUs) then
+            if not StageIntervalAnchorLocked(lSample.Clock.UtcUs + Int64(fIntervalMs) * cCronUsPerMs,
+              FValidFrom, FValidTo, lIntervalAnchor) then Continue;
+        end else begin
+          lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
+          if not StageCronSearchLocked(nil, lBaseUtcMs, Low(Int64), TCronContinuationKind.cckNone,
+            False, lCronStaged) then Continue;
+        end;
+      end;
+      Break;
+    until False;
+    lOldEventZone := fEventZone;
+    lOldDueHostZone := fDueHostZone;
     Inc(fRecoveryConfigurationGeneration);
     fPaused := False;
     fPausedRemainingUs := 0;
@@ -4750,7 +5015,15 @@ begin
       fLastExecutionTime := 0;
       fLastDueUtcMs := Low(Int64);
       ResetSettleLedgerLocked(0);
-      ResetSchedule(lSample.Clock);
+      Inc(fScheduleGeneration);
+      if fScheduleKind = TCronScheduleKind.Interval then
+        ResetIntervalScheduleLocked(lSample.Clock, lIntervalAnchor.Ready, lIntervalAnchor.AnchorUs)
+      else begin
+        MarkSettledThroughLocked(lBaseUtcMs * cCronUsPerMs);
+        ApplyCronSearchOutcomeLocked(lCronStaged.Outcome);
+        ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False, lBaseUtcMs * cCronUsPerMs);
+        MarkSchedulerHeapDirty;
+      end;
     end else begin
       FEnabled := False;
       fResolveFromUtcMs := Low(Int64);
@@ -4767,6 +5040,10 @@ begin
     end;
   finally
     fLock.Release;
+    lOldEventZone := nil;
+    lOldDueHostZone := nil;
+    lCronStaged.Outcome.EventZone := nil;
+    lCronStaged.Outcome.DueHostZone := nil;
     if not Value then AwaitRecoveryCommits;
   end;
 
@@ -4803,26 +5080,23 @@ procedure TmaxCronEvent.SetEventPlan(const aValue: string);
 var
   lInterval: TCronIntervalPlan;
   lError, lNewPlan: string;
-  lIsInterval, lParsedInterval, lIntervalExpired, lHasIntervalAnchor: Boolean;
+  lIsInterval, lParsedInterval, lIntervalExpired: Boolean;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
   lPrepared: TCronSchedulePlan;
   lPlanState: TCronClockState;
-  lBaseUtcMs, lDueUtcMs, lOldNextDueUtcMs, lOldResolveFromUtcMs, lOldDueBaseUtcMs: Int64;
-  lValidToUs, lAnchorUs, lCandidateUs, lAnchorCandidateUs: Int64;
-  lOldNextSchedule, lAnchorValidFrom, lAnchorValidTo: TDateTime;
+  lBaseUtcMs, lValidToUs: Int64;
   lOldEventZone, lOldDueHostZone: ICronZoneRules;
-  lOldContinuationKind: TCronContinuationKind;
-  lFindResult: TFindNextScheduleResult;
+  lOldContinuationKind, lEffContinuationKind: TCronContinuationKind;
+  lIntervalAnchor: TCronStagedIntervalAnchor;
+  lCronStaged: TCronStagedCronSearch;
 begin
   lSample := Default(TCronScheduleClock);
+  lIntervalAnchor := Default(TCronStagedIntervalAnchor);
+  lCronStaged := Default(TCronStagedCronSearch);
   lIsInterval := IsCronIntervalPlan(aValue);
   lParsedInterval := False;
-  lHasIntervalAnchor := False;
-  lAnchorUs := 0;
-  lAnchorCandidateUs := 0;
-  lAnchorValidFrom := 0;
-  lAnchorValidTo := 0;
+  lBaseUtcMs := 0;
   lPrepared := nil;
   lOldEventZone := nil;
   lOldDueHostZone := nil;
@@ -4854,37 +5128,32 @@ begin
         lClockKind := CronBootstrapClockLocked;
       end;
       if not ScheduleClockReadyLocked(lClockKind, lSample) then Continue;
-      if lIsInterval and FEnabled and not fPendingDestroy then
+      if lIsInterval then
       begin
-        lValidToUs := CronDateTimeToInstantUs(FValidTo);
-        lIntervalExpired := (lValidToUs > 0) and (lValidToUs < lSample.Clock.WallUs);
-        if not lIntervalExpired then
+        if FEnabled and not fPendingDestroy then
         begin
-          lCandidateUs := lSample.Clock.UtcUs + Int64(lInterval.IntervalMs) * cCronUsPerMs;
-          if not lHasIntervalAnchor or (lAnchorValidFrom <> FValidFrom) or
-            (lAnchorValidTo <> FValidTo) or (lAnchorCandidateUs <> lCandidateUs) then
-          begin
-            // Resolve replacement anchor outside fLock so timezone callbacks never
-            // run locked, then loop back to revalidate plan and validity bounds.
-            lAnchorValidFrom := FValidFrom;
-            lAnchorValidTo := FValidTo;
-            lAnchorCandidateUs := lCandidateUs;
-            fLock.Release;
-            try
-              lAnchorUs := CronIntervalAnchorUs(
-                CronIntervalWindow(CronSystemZoneRules, lAnchorValidFrom, lAnchorValidTo),
-                lAnchorCandidateUs);
-            finally
-              fLock.Acquire;
-            end;
-            lHasIntervalAnchor := True;
-            Continue;
-          end;
-        end;
-      end else
+          lValidToUs := CronDateTimeToInstantUs(FValidTo);
+          lIntervalExpired := (lValidToUs > 0) and (lValidToUs < lSample.Clock.WallUs);
+          if not lIntervalExpired then
+            if not StageIntervalAnchorLocked(lSample.Clock.UtcUs + Int64(lInterval.IntervalMs) * cCronUsPerMs,
+              FValidFrom, FValidTo, lIntervalAnchor) then Continue;
+        end else
+          lIntervalExpired := False;
+      end else begin
         lIntervalExpired := False;
+        lBaseUtcMs := fLastDueUtcMs;
+        if lBaseUtcMs = Low(Int64) then
+          lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
+        lEffContinuationKind := fContinuationKind;
+        if lEffContinuationKind = TCronContinuationKind.cckRearm then
+          lEffContinuationKind := TCronContinuationKind.cckNone;
+        if not StageCronSearchLocked(lPrepared, lBaseUtcMs, Low(Int64), lEffContinuationKind,
+          False, lCronStaged) then Continue;
+      end;
       Break;
     until False;
+    lOldEventZone := fEventZone;
+    lOldDueHostZone := fDueHostZone;
     if lIsInterval then
     begin
       // Stage ledger capacity before mutating plan state or revoking detached tickets
@@ -4917,7 +5186,7 @@ begin
           if lIntervalExpired then
             DisableAutomaticallyLocked
           else begin
-            SetIntervalDeadlineLocked(lAnchorUs, lSample.Clock.MonoUs, lSample.Clock.UtcUs);
+            SetIntervalDeadlineLocked(lIntervalAnchor.AnchorUs, lSample.Clock.MonoUs, lSample.Clock.UtcUs);
             if fPaused then
             begin
               fPausedRemainingUs := Max(Int64(0), fIntervalDueUs - lSample.Clock.MonoUs);
@@ -4936,37 +5205,16 @@ begin
       end;
       MarkSchedulerHeapDirty;
     end else begin
-      // Stage cron search and ledger capacity before mutating interval state or
-      // revoking detached tickets so an allocation failure leaves the old plan intact.
-      lBaseUtcMs := fLastDueUtcMs;
-      if lBaseUtcMs = Low(Int64) then
-        lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
+      // Stage ledger capacity before mutating interval state or revoking detached
+      // tickets so an allocation failure leaves the old plan intact.
       if (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
         fSettleEntries.Capacity := fSettleEntries.Count + 1;
+      // Commit point: zero allocations and zero zone provider calls below.
       lOldContinuationKind := fContinuationKind;
-      lOldNextDueUtcMs := fNextDueUtcMs;
-      lOldResolveFromUtcMs := fResolveFromUtcMs;
-      lOldDueBaseUtcMs := fDueBaseUtcMs;
-      lOldNextSchedule := fNextSchedule;
-      lOldEventZone := fEventZone;
-      lOldDueHostZone := fDueHostZone;
+      if fContinuationKind = TCronContinuationKind.cckRearm then
+        ClearCronContinuationLocked;
       SwapCronSchedulerLocked(lPrepared);
-      try
-        if fContinuationKind = TCronContinuationKind.cckRearm then
-          ClearCronContinuationLocked;
-        lFindResult := FindNextDueUtc(lBaseUtcMs, CronSystemZoneRules, lDueUtcMs);
-      except
-        SwapCronSchedulerLocked(lPrepared);
-        fContinuationKind := lOldContinuationKind;
-        fNextDueUtcMs := lOldNextDueUtcMs;
-        fResolveFromUtcMs := lOldResolveFromUtcMs;
-        fDueBaseUtcMs := lOldDueBaseUtcMs;
-        fNextSchedule := lOldNextSchedule;
-        fEventZone := lOldEventZone;
-        fDueHostZone := lOldDueHostZone;
-        raise;
-      end;
-      // Commit point: zero allocations below.
+      ApplyCronSearchOutcomeLocked(lCronStaged.Outcome);
       RevokeDetachedIntervalTicketsLocked;
       SetIntervalWakeLocked(0, False);
       fIntervalDueUs := 0;
@@ -4985,13 +5233,15 @@ begin
       if lOldContinuationKind = TCronContinuationKind.cckRearm then
         Inc(fScheduleGeneration);
       if FEnabled then MarkSettledThroughLocked(lBaseUtcMs * cCronUsPerMs);
-      ApplyCronSearchResultLocked(lFindResult, False, lBaseUtcMs * cCronUsPerMs);
+      ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False, lBaseUtcMs * cCronUsPerMs);
       MarkSchedulerHeapDirty;
     end;
   finally
     fLock.Release;
     lOldEventZone := nil;
     lOldDueHostZone := nil;
+    lCronStaged.Outcome.EventZone := nil;
+    lCronStaged.Outcome.DueHostZone := nil;
     lPrepared.Free;
   end;
 end;
@@ -5251,44 +5501,154 @@ end;
 procedure TmaxCronEvent.SetValidFrom(const Value: TDateTime);
 var
   lSample: TCronScheduleClock;
+  lIntervalAnchor: TCronStagedIntervalAnchor;
+  lCronStaged: TCronStagedCronSearch;
+  lTicketStaged: TCronStagedExpiredTickets;
+  lOldEventZone, lOldDueHostZone: ICronZoneRules;
+  lBaseUtcMs, lValidToUs: Int64;
+  lEffContinuationKind: TCronContinuationKind;
 begin
   lSample := Default(TCronScheduleClock);
+  lIntervalAnchor := Default(TCronStagedIntervalAnchor);
+  lCronStaged := Default(TCronStagedCronSearch);
+  lTicketStaged := Default(TCronStagedExpiredTickets);
+  lOldEventZone := nil;
+  lOldDueHostZone := nil;
+  lBaseUtcMs := 0;
   fLock.Acquire;
   try
     repeat
-      if not FEnabled then Break;
-    until ScheduleClockReadyLocked(ResetClockKindLocked, lSample);
+      if FEnabled then
+      begin
+        if not ScheduleClockReadyLocked(ResetClockKindLocked, lSample) then Continue;
+        if fScheduleKind = TCronScheduleKind.Interval then
+        begin
+          if not fPendingDestroy then
+          begin
+            lValidToUs := CronDateTimeToInstantUs(FValidTo);
+            if (lValidToUs = 0) or (lValidToUs >= lSample.Clock.WallUs) then
+              if not StageIntervalAnchorLocked(lSample.Clock.UtcUs + Int64(fIntervalMs) * cCronUsPerMs,
+                Value, FValidTo, lIntervalAnchor) then Continue;
+          end;
+        end else begin
+          lBaseUtcMs := fLastDueUtcMs;
+          if lBaseUtcMs = Low(Int64) then
+            lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
+          lEffContinuationKind := fContinuationKind;
+          if lEffContinuationKind = TCronContinuationKind.cckRearm then
+            lEffContinuationKind := TCronContinuationKind.cckNone;
+          if not StageCronSearchLocked(nil, lBaseUtcMs, Low(Int64), lEffContinuationKind,
+            False, lCronStaged, True, Value, FValidTo) then Continue;
+        end;
+      end else if fScheduleKind = TCronScheduleKind.Interval then
+      begin
+        if not StageExpiredIntervalTicketsLocked(Value, FValidTo, lTicketStaged) then Continue;
+      end;
+      Break;
+    until False;
+    lOldEventZone := fEventZone;
+    lOldDueHostZone := fDueHostZone;
     FValidFrom := Value;
     Inc(fCronEligibilityRevision);
-    if FEnabled then ResetSchedule(lSample.Clock)
-    else begin
+    if FEnabled then
+    begin
+      Inc(fScheduleGeneration);
+      if fScheduleKind = TCronScheduleKind.Interval then
+        ResetIntervalScheduleLocked(lSample.Clock, lIntervalAnchor.Ready, lIntervalAnchor.AnchorUs)
+      else begin
+        CancelPendingRearmLocked;
+        MarkSettledThroughLocked(lBaseUtcMs * cCronUsPerMs);
+        ApplyCronSearchOutcomeLocked(lCronStaged.Outcome);
+        ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False, lBaseUtcMs * cCronUsPerMs);
+        MarkSchedulerHeapDirty;
+      end;
+    end else begin
       CancelPendingRearmLocked;
-      RevokeIneligibleIntervalTicketsLocked;
+      RevokeIneligibleIntervalTicketsLocked(False, lTicketStaged.Eligible);
     end;
   finally
     fLock.Release;
+    lOldEventZone := nil;
+    lOldDueHostZone := nil;
+    lCronStaged.Outcome.EventZone := nil;
+    lCronStaged.Outcome.DueHostZone := nil;
   end;
 end;
 
 procedure TmaxCronEvent.SetValidTo(const Value: TDateTime);
 var
   lSample: TCronScheduleClock;
+  lIntervalAnchor: TCronStagedIntervalAnchor;
+  lCronStaged: TCronStagedCronSearch;
+  lTicketStaged: TCronStagedExpiredTickets;
+  lOldEventZone, lOldDueHostZone: ICronZoneRules;
+  lBaseUtcMs, lValidToUs: Int64;
+  lEffContinuationKind: TCronContinuationKind;
 begin
   lSample := Default(TCronScheduleClock);
+  lIntervalAnchor := Default(TCronStagedIntervalAnchor);
+  lCronStaged := Default(TCronStagedCronSearch);
+  lTicketStaged := Default(TCronStagedExpiredTickets);
+  lOldEventZone := nil;
+  lOldDueHostZone := nil;
+  lBaseUtcMs := 0;
   fLock.Acquire;
   try
     repeat
-      if not FEnabled then Break;
-    until ScheduleClockReadyLocked(ResetClockKindLocked, lSample);
+      if FEnabled then
+      begin
+        if not ScheduleClockReadyLocked(ResetClockKindLocked, lSample) then Continue;
+        if fScheduleKind = TCronScheduleKind.Interval then
+        begin
+          if not fPendingDestroy then
+          begin
+            lValidToUs := CronDateTimeToInstantUs(Value);
+            if (lValidToUs = 0) or (lValidToUs >= lSample.Clock.WallUs) then
+              if not StageIntervalAnchorLocked(lSample.Clock.UtcUs + Int64(fIntervalMs) * cCronUsPerMs,
+                FValidFrom, Value, lIntervalAnchor) then Continue;
+          end;
+        end else begin
+          lBaseUtcMs := fLastDueUtcMs;
+          if lBaseUtcMs = Low(Int64) then
+            lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
+          lEffContinuationKind := fContinuationKind;
+          if lEffContinuationKind = TCronContinuationKind.cckRearm then
+            lEffContinuationKind := TCronContinuationKind.cckNone;
+          if not StageCronSearchLocked(nil, lBaseUtcMs, Low(Int64), lEffContinuationKind,
+            False, lCronStaged, True, FValidFrom, Value) then Continue;
+        end;
+      end else if fScheduleKind = TCronScheduleKind.Interval then
+      begin
+        if not StageExpiredIntervalTicketsLocked(FValidFrom, Value, lTicketStaged) then Continue;
+      end;
+      Break;
+    until False;
+    lOldEventZone := fEventZone;
+    lOldDueHostZone := fDueHostZone;
     FValidTo := Value;
     Inc(fCronEligibilityRevision);
-    if FEnabled then ResetSchedule(lSample.Clock)
-    else begin
+    if FEnabled then
+    begin
+      Inc(fScheduleGeneration);
+      if fScheduleKind = TCronScheduleKind.Interval then
+        ResetIntervalScheduleLocked(lSample.Clock, lIntervalAnchor.Ready, lIntervalAnchor.AnchorUs)
+      else begin
+        CancelPendingRearmLocked;
+        MarkSettledThroughLocked(lBaseUtcMs * cCronUsPerMs);
+        ApplyCronSearchOutcomeLocked(lCronStaged.Outcome);
+        ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False, lBaseUtcMs * cCronUsPerMs);
+        MarkSchedulerHeapDirty;
+      end;
+    end else begin
       CancelPendingRearmLocked;
-      RevokeIneligibleIntervalTicketsLocked;
+      RevokeIneligibleIntervalTicketsLocked(False, lTicketStaged.Eligible);
     end;
   finally
     fLock.Release;
+    lOldEventZone := nil;
+    lOldDueHostZone := nil;
+    lCronStaged.Outcome.EventZone := nil;
+    lCronStaged.Outcome.DueHostZone := nil;
   end;
 end;
 
@@ -8310,16 +8670,18 @@ var
   lSavedCronDue: TCronRestoredDue;
   lDueState: TCronClockState;
   lLimit: LongWord;
-  lCheckUs, lDueUtcMs, lValidToUs, lSavedNextUs, lIntervalUs, lCandidateUtcUs: Int64;
+  lCheckUs, lValidToUs, lSavedNextUs, lIntervalUs, lCandidateUtcUs, lCronBaseUtcMs: Int64;
   lIntervalAnchorUtcUs, lAnchorClockUtcUs, lRestoredLastDueUtcMs: Int64;
   lAnchorValidFrom, lAnchorValidTo: TDateTime;
   lAnchorIntervalMs: Cardinal;
-  lZone: ICronZoneRules;
-  lFindResult: TFindNextScheduleResult;
+  lZone, lOldEventZone, lOldDueHostZone: ICronZoneRules;
+  lCronStaged: TCronStagedCronSearch;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
 begin
   lSample := Default(TCronScheduleClock);
+  lSavedCronDue := Default(TCronRestoredDue);
+  lCronStaged := Default(TCronStagedCronSearch);
   lPrepared := False;
   lHasSavedDue := False;
   lIntervalAnchorReady := False;
@@ -8328,16 +8690,25 @@ begin
   lHasRestoredLastDue := False;
   lIntervalAnchorUtcUs := 0;
   lAnchorClockUtcUs := 0;
+  lCronBaseUtcMs := 0;
   lRestoredLastDueUtcMs := Low(Int64);
   lAnchorValidFrom := 0;
   lAnchorValidTo := 0;
   lAnchorIntervalMs := 0;
+  lOldEventZone := nil;
+  lOldDueHostZone := nil;
   lHasDetached := (aState.DetachedIntervalJournalVersion = cMaxCronDetachedJournalVersion) and
     (Length(aState.DetachedIntervalDueUtcMs) > 0);
   lCheckUs := CronDateTimeToInstantUs(aState.CompletedThrough);
   if aItemsLock <> nil then aItemsLock.Acquire;
   fLock.Acquire;
   try
+    if fPendingDestroy then Exit(False);
+    // Unpublish any binder-enabled wake immediately before releasing locks for
+    // clock or zone preparation so a preparation failure cannot leave the row runnable.
+    lOldEventZone := fEventZone;
+    lOldDueHostZone := fDueHostZone;
+    StopLocked;
     repeat
       if fPendingDestroy then Exit(False);
       if (aState.HolidayCalendarId <> '') and (aState.HolidayCalendarId <> fHolidayCalendarId) then
@@ -8366,13 +8737,9 @@ begin
             lClockKind := IntervalResetClockLocked(True);
         end else if lCheckUs <= 0 then
         begin
-          if not lPrepared or not SameClockStateLocked(lDueState) then
-          begin
-            lHasSavedDue := PrepareRestoredCronDueLocked(aState.NextSchedule, aState.LastExecution,
-              aState.NextScheduleNeedsResolve, lSavedCronDue);
-            lDueState := CaptureClockStateLocked;
-            lPrepared := True;
-          end;
+          if not StagePrepareRestoredCronDueLocked(aState.NextSchedule, aState.LastExecution,
+            aState.NextScheduleNeedsResolve, lPrepared, lDueState, lHasSavedDue, lSavedCronDue,
+            aItemsLock) then Continue;
           if (lCheckUs = 0) and lCanEnable and not lHasSavedDue and
             (lSavedCronDue.LastDueUtcMs = Low(Int64)) then lClockKind := sckUtc;
         end;
@@ -8397,58 +8764,73 @@ begin
         lHasRestoredLastDue := True;
         Continue;
       end;
-      if aState.Enabled and not aState.Paused and (fScheduleKind = TCronScheduleKind.Interval) then
+      if aState.Enabled and not aState.Paused then
       begin
         lLimit := GetExecutionLimitLocked;
         lCanEnable := (lLimit = 0) or (aState.NumOfExecutionsPerformed < lLimit);
-        lSavedNextUs := CronDateTimeToInstantUs(aState.NextSchedule);
-        lUseSavedDue := (lCheckUs <= 0) and (lSavedNextUs > 0) and IsWithinValidityWindow(aState.NextSchedule);
-        lValidToUs := CronDateTimeToInstantUs(FValidTo);
-        lNeedsAnchor := (lCheckUs > 0) or lUseSavedDue or
-          (lCanEnable and ((lValidToUs = 0) or (lValidToUs >= lSample.Clock.WallUs)));
-        if lNeedsAnchor and (not lIntervalAnchorReady or
-          (lAnchorValidFrom <> FValidFrom) or (lAnchorValidTo <> FValidTo) or
-          (lAnchorIntervalMs <> fIntervalMs) or (lAnchorClockUtcUs <> lSample.Clock.UtcUs) or
-          (lAnchorHasSavedDue <> lUseSavedDue)) then
+        if fScheduleKind = TCronScheduleKind.Interval then
         begin
-          // Resolve restored interval wall conversion and validity anchor outside both
-          // registry and event locks, then loop back to revalidate captured state.
-          lAnchorValidFrom := FValidFrom;
-          lAnchorValidTo := FValidTo;
-          lAnchorIntervalMs := fIntervalMs;
-          lAnchorClockUtcUs := lSample.Clock.UtcUs;
-          lAnchorHasSavedDue := lUseSavedDue;
-          fLock.Release;
-          if aItemsLock <> nil then aItemsLock.Release;
-          try
-            lZone := CronSystemZoneRules;
+          lSavedNextUs := CronDateTimeToInstantUs(aState.NextSchedule);
+          lUseSavedDue := (lCheckUs <= 0) and (lSavedNextUs > 0) and IsWithinValidityWindow(aState.NextSchedule);
+          lValidToUs := CronDateTimeToInstantUs(FValidTo);
+          lNeedsAnchor := (lCheckUs > 0) or lUseSavedDue or
+            (lCanEnable and ((lValidToUs = 0) or (lValidToUs >= lSample.Clock.WallUs)));
+          if lNeedsAnchor and (not lIntervalAnchorReady or
+            (lAnchorValidFrom <> FValidFrom) or (lAnchorValidTo <> FValidTo) or
+            (lAnchorIntervalMs <> fIntervalMs) or (lAnchorClockUtcUs <> lSample.Clock.UtcUs) or
+            (lAnchorHasSavedDue <> lUseSavedDue)) then
+          begin
+            // Resolve restored interval wall conversion and validity anchor outside both
+            // registry and event locks, then loop back to revalidate captured state.
+            lAnchorValidFrom := FValidFrom;
+            lAnchorValidTo := FValidTo;
+            lAnchorIntervalMs := fIntervalMs;
+            lAnchorClockUtcUs := lSample.Clock.UtcUs;
+            lAnchorHasSavedDue := lUseSavedDue;
+            fLock.Release;
+            if aItemsLock <> nil then aItemsLock.Release;
             try
-              lIntervalUs := Int64(lAnchorIntervalMs) * cCronUsPerMs;
-              if lCheckUs > 0 then
-                lCandidateUtcUs := ClampRestoredIntervalDue(lCheckUs + lIntervalUs, lAnchorClockUtcUs + lIntervalUs)
-              else if lAnchorHasSavedDue then
-                // Invert the save's wall projection from one UTC reading using the same zone snapshot.
-                lCandidateUtcUs := lAnchorClockUtcUs + ClampRestoredIntervalDue(
-                  lSavedNextUs - UtcUsToWallUsWithZone(lAnchorClockUtcUs, lZone), lIntervalUs)
-              else
-                lCandidateUtcUs := lAnchorClockUtcUs + lIntervalUs;
-              lIntervalAnchorUtcUs := CronIntervalAnchorUs(
-                CronIntervalWindow(lZone, lAnchorValidFrom, lAnchorValidTo), lCandidateUtcUs);
+              lZone := CronSystemZoneRules;
+              try
+                lIntervalUs := Int64(lAnchorIntervalMs) * cCronUsPerMs;
+                if lCheckUs > 0 then
+                  lCandidateUtcUs := ClampRestoredIntervalDue(lCheckUs + lIntervalUs, lAnchorClockUtcUs + lIntervalUs)
+                else if lAnchorHasSavedDue then
+                  // Invert the save's wall projection from one UTC reading using the same zone snapshot.
+                  lCandidateUtcUs := lAnchorClockUtcUs + ClampRestoredIntervalDue(
+                    lSavedNextUs - UtcUsToWallUsWithZone(lAnchorClockUtcUs, lZone), lIntervalUs)
+                else
+                  lCandidateUtcUs := lAnchorClockUtcUs + lIntervalUs;
+                lIntervalAnchorUtcUs := CronIntervalAnchorUs(
+                  CronIntervalWindow(lZone, lAnchorValidFrom, lAnchorValidTo), lCandidateUtcUs);
+              finally
+                lZone := nil;
+              end;
             finally
-              lZone := nil;
+              if aItemsLock <> nil then aItemsLock.Acquire;
+              fLock.Acquire;
             end;
-          finally
-            if aItemsLock <> nil then aItemsLock.Acquire;
-            fLock.Acquire;
+            lIntervalAnchorReady := True;
+            Continue;
           end;
-          lIntervalAnchorReady := True;
-          Continue;
+        end else if lCheckUs > 0 then
+        begin
+          lCronBaseUtcMs := CronInstantFloorSecond(lCheckUs) * cCronMsPerSecond;
+          if not StageCronSearchLocked(nil, lCronBaseUtcMs, Low(Int64), TCronContinuationKind.cckNone,
+            False, lCronStaged, False, 0, 0, aItemsLock) then Continue;
+        end else if lCanEnable and not lHasSavedDue then
+        begin
+          lCronBaseUtcMs := lSavedCronDue.LastDueUtcMs;
+          if lCronBaseUtcMs = Low(Int64) then
+            lCronBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
+          if not StageCronSearchLocked(nil, lCronBaseUtcMs, Low(Int64), TCronContinuationKind.cckNone,
+            False, lCronStaged, False, 0, 0, aItemsLock) then Continue;
         end;
       end;
       Break;
     until False;
-    // Establish a disabled, unpublished state before staging so any binder-enabled
-    // wake cannot survive if detached journal allocation fails below.
+    // Re-ensure disabled, unpublished state before staging so any concurrent
+    // mutation cannot survive if detached journal allocation fails below.
     StopLocked;
     ResetExecutionCountsLocked(aState.NumOfExecutionsPerformed);
     Inc(fScheduleGeneration);
@@ -8516,11 +8898,10 @@ begin
       if fScheduleKind = TCronScheduleKind.Interval then
         SetIntervalDeadlineLocked(lIntervalAnchorUtcUs, lSample.Clock.MonoUs, lSample.Clock.UtcUs)
       else begin
-        lFindResult := FindNextDueUtc(
-          CronInstantFloorSecond(lCheckUs) * cCronMsPerSecond, CronSystemZoneRules, lDueUtcMs);
+        ApplyCronSearchOutcomeLocked(lCronStaged.Outcome);
         FEnabled := lCanEnable;
         try
-          ApplyCronSearchResultLocked(lFindResult, False);
+          ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False);
           lCanEnable := FEnabled;
         finally
           FEnabled := False;
@@ -8551,7 +8932,13 @@ begin
         try
           ApplyRestoredCronDueLocked(lSavedCronDue);
           if FEnabled and not lHasSavedDue then
-            ResetSchedule(lSample.Clock);
+          begin
+            Inc(fScheduleGeneration);
+            MarkSettledThroughLocked(lCronBaseUtcMs * cCronUsPerMs);
+            ApplyCronSearchOutcomeLocked(lCronStaged.Outcome);
+            ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False, lCronBaseUtcMs * cCronUsPerMs);
+            MarkSchedulerHeapDirty;
+          end;
           lCanEnable := FEnabled;
         finally
           FEnabled := False;
@@ -8581,6 +8968,12 @@ begin
   finally
     fLock.Release;
     if aItemsLock <> nil then aItemsLock.Release;
+    lOldEventZone := nil;
+    lOldDueHostZone := nil;
+    lSavedCronDue.HostZone := nil;
+    lSavedCronDue.SearchZone := nil;
+    lCronStaged.Outcome.EventZone := nil;
+    lCronStaged.Outcome.DueHostZone := nil;
   end;
 end;
 
@@ -8857,7 +9250,7 @@ begin
     end;
 
     // Serialize the guarded activation with Delete while allowing the clock
-    // sample to run outside both the registry and event locks.
+    // and zone preparation to run outside both the registry and event locks.
     try
       if TryGetCronEvent(lEvent, lCronEvent) and lCronEvent.RestoreExecutionState(lState, fItemsLock) then
       begin
@@ -8865,11 +9258,8 @@ begin
         Inc(Result);
       end;
     except
-      on E: EMaxCronHolidayError do
-      begin
-        lEvent.Stop;
-        raise;
-      end;
+      lEvent.Stop;
+      raise;
     end;
   end;
 end;
@@ -10416,17 +10806,6 @@ begin
   Result := (lTimeMs >= lStartMs) or (lTimeMs < lEndMs);
 end;
 
-
-function TmaxCronEvent.IsHolidayDueLocked(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
-var
-  lZone: ICronZoneRules;
-begin
-  if fHolidayDays.IsEmpty then Exit(False);
-  lZone := fEventZone;
-  if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then lZone := aHostZone;
-  Result := fHolidayDays.Contains(CronFloorDiv(lZone.UtcToLocalMs(aUtcMs), cCronMsPerDay));
-end;
-
 function SkipWeekend(const aDay: Int64): Int64; inline;
 var
   lDow: Integer;
@@ -10733,16 +11112,6 @@ begin
   end;
 end;
 
-function TmaxCronEvent.IsDueWithinValidityWindow(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
-var
-  lSystemMs: Int64;
-begin
-  if (FValidFrom <= 0) and (FValidTo <= 0) then Exit(True);
-  lSystemMs := aHostZone.UtcToLocalMs(aUtcMs);
-  Result := ((FValidFrom <= 0) or (lSystemMs >= CronDateTimeToMs(FValidFrom))) and
-    ((FValidTo <= 0) or (lSystemMs <= CronDateTimeToMs(FValidTo)));
-end;
-
 function TmaxCronEvent.SearchDueUtcLocked(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
   out aUtcMs: Int64; out aZone: ICronZoneRules): TFindNextScheduleResult;
 var
@@ -10788,6 +11157,551 @@ begin
     fNextSchedule := CronMsToDateTime(aHostZone.UtcToLocalMs(aUtcMs));
   end else if (fContinuationKind <> TCronContinuationKind.cckNone) or (Trim(fExceptPlan) <> '') then
     fNextSchedule := 0;
+end;
+
+{ TCronSearchProxy }
+
+constructor TCronSearchProxy.CreateSnapshotLocked(const aEvent: TmaxCronEvent;
+  const aSchedulerOverride: TCronSchedulePlan; const aOverrideValidity: Boolean;
+  const aValidFrom, aValidTo: TDateTime);
+begin
+  inherited Create;
+  fScheduler := aSchedulerOverride;
+  fOwnsScheduler := aSchedulerOverride = nil;
+  if fOwnsScheduler then
+  begin
+    fPlanText := aEvent.FEventPlan;
+    fEventName := aEvent.FName;
+    fEventId := aEvent.fId;
+    fDialect := aEvent.fDialect;
+    fDayMatchMode := aEvent.fScheduler.DayMatchMode;
+  end;
+  fExceptPlan := aEvent.fExceptPlan;
+  if aOverrideValidity then
+  begin
+    fValidFrom := aValidFrom;
+    fValidTo := aValidTo;
+  end else begin
+    fValidFrom := aEvent.FValidFrom;
+    fValidTo := aEvent.FValidTo;
+  end;
+  fBlackoutStartTime := aEvent.fBlackoutStartTime;
+  fBlackoutEndTime := aEvent.fBlackoutEndTime;
+  fTimeZoneKind := aEvent.fTimeZoneKind;
+  fEventZone := aEvent.fEventZone;
+  fDstSpringPolicy := aEvent.fDstSpringPolicy;
+  fDstFallPolicy := aEvent.fDstFallPolicy;
+  fWeekdaysOnly := aEvent.fWeekdaysOnly;
+  fExcludedDateSerials := aEvent.fExcludedDateSerials;
+  fHolidayDays := aEvent.fHolidayDays;
+end;
+
+destructor TCronSearchProxy.Destroy;
+begin
+  if fOwnsScheduler then
+    fScheduler.Free;
+  fEventZone := nil;
+  inherited;
+end;
+
+procedure TCronSearchProxy.EnsureScheduler;
+var
+  lPlan: TCronSchedulePlan;
+begin
+  if fScheduler <> nil then Exit;
+  lPlan := TCronSchedulePlan.Create;
+  try
+    lPlan.Dialect := fDialect;
+    if fEventName <> '' then
+      lPlan.HashSeed := fEventName
+    else
+      lPlan.HashSeed := '#' + CronIntToStr(fEventId);
+    lPlan.DayMatchMode := fDayMatchMode;
+    lPlan.ExceptPlan := fExceptPlan;
+    if fPlanText <> '' then
+      lPlan.Parse(fPlanText);
+    fScheduler := lPlan;
+  except
+    lPlan.Free;
+    raise;
+  end;
+end;
+
+function TCronSearchProxy.IsWithinValidityWindow(const aSchedule: TDateTime): Boolean;
+var
+  lScheduleMs: Int64;
+begin
+  lScheduleMs := CronDateTimeToMs(aSchedule);
+  Result := ((fValidFrom <= 0) or (lScheduleMs >= CronDateTimeToMs(fValidFrom))) and
+    ((fValidTo <= 0) or (lScheduleMs <= CronDateTimeToMs(fValidTo)));
+end;
+
+procedure TCronSearchProxy.GetPlanValidityBounds(const aBaseSystemLocal: TDateTime;
+  out aLower, aUpper: TDateTime);
+const
+  cMaxDifferenceMs = 2 * cCronZoneMaxAbsOffsetMs;
+var
+  lLowerWidenMs, lUpperWidenMs: Int64;
+begin
+  lLowerWidenMs := cMaxDifferenceMs;
+  lUpperWidenMs := cMaxDifferenceMs;
+  if fTimeZoneKind = TmaxCronEvent.TCronTimeZoneKind.ctzLocal then
+  begin
+    lUpperWidenMs := 0;
+    if fDstSpringPolicy = TmaxCronDstSpringPolicy.dspSkip then
+      lLowerWidenMs := 0;
+  end;
+  aLower := 0;
+  aUpper := 0;
+  if (fValidFrom > 0) and (CronDateTimeToMs(fValidFrom) > CronDateTimeToMs(aBaseSystemLocal)) then
+    aLower := CronMsToDateTime(Max(Int64(0), CronDateTimeToMs(fValidFrom) - lLowerWidenMs));
+  if fValidTo > 0 then
+    aUpper := CronMsToDateTime(CronDateTimeToMs(fValidTo) + lUpperWidenMs);
+end;
+
+function TCronSearchProxy.IsTimeInBlackout(const aEventLocalDateTime: TDateTime): Boolean;
+var
+  lTimeMs, lStartMs, lEndMs: Int64;
+begin
+  lStartMs := CronDateTimeToMs(fBlackoutStartTime);
+  lEndMs := CronDateTimeToMs(fBlackoutEndTime);
+  if lStartMs = lEndMs then Exit(False);
+  lTimeMs := CronDateTimeToMs(aEventLocalDateTime) mod cCronMsPerDay;
+  if lStartMs < lEndMs then
+    Exit((lTimeMs >= lStartMs) and (lTimeMs < lEndMs));
+  Result := (lTimeMs >= lStartMs) or (lTimeMs < lEndMs);
+end;
+
+function TCronSearchProxy.IsHolidayDue(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
+var
+  lZone: ICronZoneRules;
+begin
+  if fHolidayDays.IsEmpty then Exit(False);
+  lZone := fEventZone;
+  if fTimeZoneKind = TmaxCronEvent.TCronTimeZoneKind.ctzLocal then lZone := aHostZone;
+  Result := fHolidayDays.Contains(CronFloorDiv(lZone.UtcToLocalMs(aUtcMs), cCronMsPerDay));
+end;
+
+function TCronSearchProxy.NextEligibleDay(const aDay: Int64): Int64;
+var
+  lPrevious, lLast: Int64;
+begin
+  if (Length(fExcludedDateSerials) = 0) and fHolidayDays.IsEmpty then
+  begin
+    if fWeekdaysOnly then Exit(SkipWeekend(aDay));
+    Exit(aDay);
+  end;
+  Result := aDay;
+  repeat
+    lPrevious := Result;
+    if DaySerialRunLast(fExcludedDateSerials, Result, lLast) then Result := lLast + 1;
+    if fHolidayDays.TryRunLast(Result, lLast) then Result := lLast + 1;
+    if fWeekdaysOnly then Result := SkipWeekend(Result);
+  until Result = lPrevious;
+end;
+
+function TCronSearchProxy.IsDateExcluded(const aDay: Int64): Boolean;
+begin
+  Result := NextEligibleDay(aDay) <> aDay;
+end;
+
+function TCronSearchProxy.TryGetExclusionAdvance(const aEventNextMs: Int64; const aCheckDate: Boolean;
+  out aAdvanceSecond: Int64): Boolean;
+var
+  lDay, lNextDay, lNextSecond: Int64;
+  lTimeMs, lStartMs, lEndMs, lBlackoutEndMs: Int64;
+begin
+  lDay := CronFloorDiv(aEventNextMs, cCronMsPerDay);
+  if aCheckDate then
+  begin
+    lNextDay := NextEligibleDay(lDay);
+    if lNextDay <> lDay then
+    begin
+      aAdvanceSecond := lNextDay * cCronSecondsPerDay - 1;
+      Exit(True);
+    end;
+  end;
+  if not IsTimeInBlackout(CronMsToDateTime(aEventNextMs)) then Exit(False);
+  lStartMs := CronDateTimeToMs(fBlackoutStartTime);
+  lEndMs := CronDateTimeToMs(fBlackoutEndTime);
+  lTimeMs := aEventNextMs mod cCronMsPerDay;
+  lBlackoutEndMs := lDay * cCronMsPerDay + lEndMs;
+  if (lStartMs > lEndMs) and (lTimeMs >= lStartMs) then
+    Inc(lBlackoutEndMs, cCronMsPerDay);
+  lNextSecond := CronFloorDiv(aEventNextMs, cCronMsPerSecond);
+  aAdvanceSecond := Max(lNextSecond, CronCeilDiv(lBlackoutEndMs, cCronMsPerSecond) - 1);
+  Result := True;
+end;
+
+function TCronSearchProxy.FindFirstPlanOccurrence(const aFromLocalMs: Int64;
+  out aLocalMs: Int64): TCronInstantSearchResult;
+var
+  lNext: TDateTime;
+begin
+  if fNamedSearchAttempts >= cMaxCronExclusionSearchAttempts then
+  begin
+    aLocalMs := aFromLocalMs;
+    Exit(cisLimit);
+  end;
+  Inc(fNamedSearchAttempts);
+  if not fScheduler.FindNextScheduleDate(CronMsToDateTime(aFromLocalMs - cCronMsPerSecond), lNext,
+    fNamedPlanLower, fNamedPlanUpper) then
+    Exit(cisNotFound);
+  aLocalMs := CronDateTimeToMs(lNext);
+  Result := cisFound;
+end;
+
+function TCronSearchProxy.NamedCandidateBound(const aFromLocalMs: Int64;
+  out aLocalMs: Int64): TCronInstantSearchResult;
+var
+  lDay, lNextDay: Int64;
+begin
+  Result := FindFirstPlanOccurrence(aFromLocalMs, aLocalMs);
+  if Result <> cisFound then Exit;
+  lDay := CronFloorDiv(aLocalMs, cCronMsPerDay);
+  lNextDay := NextEligibleDay(lDay);
+  if lNextDay <> lDay then aLocalMs := lNextDay * cCronMsPerDay;
+end;
+
+function TCronSearchProxy.FindFirstOccurrence(const aFromLocalMs, aBeforeLocalMs: Int64;
+  const aCheckDate: Boolean; out aLocalMs: Int64): TCronInstantSearchResult;
+var
+  lCursor, lAdvance: Int64;
+begin
+  lCursor := aFromLocalMs;
+  while lCursor < aBeforeLocalMs do
+  begin
+    Result := FindFirstPlanOccurrence(lCursor, aLocalMs);
+    if Result <> cisFound then Exit;
+    if aLocalMs >= aBeforeLocalMs then Exit(cisNotFound);
+    if not TryGetExclusionAdvance(aLocalMs, aCheckDate, lAdvance) then Exit(cisFound);
+    lCursor := (lAdvance + 1) * cCronMsPerSecond;
+  end;
+  Result := cisNotFound;
+end;
+
+function TCronSearchProxy.NamedFirstOccurrence(const aFromLocalMs: Int64;
+  out aLocalMs: Int64): TCronInstantSearchResult;
+begin
+  Result := FindFirstOccurrence(aFromLocalMs, High(Int64), True, aLocalMs);
+end;
+
+function TCronSearchProxy.NamedFirstInRange(const aFromLocalMs, aBeforeLocalMs: Int64;
+  out aLocalMs: Int64): TCronInstantSearchResult;
+begin
+  Result := FindFirstOccurrence(aFromLocalMs, aBeforeLocalMs, True, aLocalMs);
+end;
+
+function TCronSearchProxy.NamedGapFirstOccurrence(const aRange: TCronLocalRange;
+  out aLocalMs: Int64): TCronInstantSearchResult;
+var
+  lResolvedDay: Int64;
+begin
+  aLocalMs := aRange.StartLocalMs;
+  lResolvedDay := CronFloorDiv(aRange.InstantUtcMs + aRange.OffsetMs, cCronMsPerDay);
+  if not IsDateExcluded(lResolvedDay) then
+  begin
+    Result := FindFirstOccurrence(aRange.StartLocalMs, aRange.EndLocalMs, False, aLocalMs);
+    if Result = cisLimit then aLocalMs := aRange.StartLocalMs;
+    Exit;
+  end;
+  if fNamedSearchAttempts >= cMaxCronExclusionSearchAttempts then Exit(cisLimit);
+  Inc(fNamedSearchAttempts);
+  Result := cisNotFound;
+end;
+
+function TCronSearchProxy.SearchNextZoneInstant(const aZone: ICronZoneRules; const aBaseUtcMs: Int64;
+  const aFall: TCronFallChoice; out aUtcMs, aProvenUtcMs: Int64; out aCalls: Integer): TCronInstantSearchResult;
+var
+  lPeriod: TCronZonePeriod;
+  lStartUtcMs, lOccurrenceMs, lCandidateMs, lBeforeLocalMs: Int64;
+  lWalkCalls, lSavedAttempts: Integer;
+  lFastResult: TCronInstantSearchResult;
+  lRunInGap: Boolean;
+  lResolvedDates: TCronResolvedDateSearch;
+  lResolvedDatesPtr: PCronResolvedDateSearch;
+begin
+  aCalls := 0;
+  aProvenUtcMs := aBaseUtcMs;
+  lRunInGap := fDstSpringPolicy = TmaxCronDstSpringPolicy.dspRunAtNextValidTime;
+  lResolvedDatesPtr := nil;
+  if fWeekdaysOnly or (Length(fExcludedDateSerials) <> 0) or not fHolidayDays.IsEmpty or
+    (fBlackoutStartTime <> fBlackoutEndTime) then
+  begin
+    lResolvedDates.FirstInRange := NamedFirstInRange;
+    lResolvedDates.FirstInGap := NamedGapFirstOccurrence;
+    lResolvedDates.FirstPlanMatch := NamedCandidateBound;
+    lResolvedDatesPtr := @lResolvedDates;
+  end;
+  {$IFDEF MAXCRON_TESTS}
+  if gMaxCronNamedFastPathForTests then
+  {$ENDIF}
+  begin
+    lStartUtcMs := aBaseUtcMs + cCronMsPerSecond;
+    lPeriod := aZone.GetPeriod(lStartUtcMs);
+    if (fNamedFastSearchAttempts < cMaxCronExclusionSearchAttempts) and
+      (lPeriod.StartUtcMs + 2 * cCronZoneMaxAbsOffsetMs <= lStartUtcMs) then
+    begin
+      Inc(aCalls);
+      lSavedAttempts := fNamedSearchAttempts;
+      fNamedSearchAttempts := fNamedFastSearchAttempts;
+      try
+        lBeforeLocalMs := High(Int64);
+        if lResolvedDatesPtr <> nil then lBeforeLocalMs := lPeriod.EndUtcMs + lPeriod.OffsetMs;
+        lFastResult := FindFirstOccurrence(lStartUtcMs + lPeriod.OffsetMs, lBeforeLocalMs, True, lOccurrenceMs);
+        fNamedFastSearchAttempts := fNamedSearchAttempts;
+      finally
+        fNamedSearchAttempts := lSavedAttempts;
+      end;
+      case lFastResult of
+        cisFound:
+          begin
+            lCandidateMs := lOccurrenceMs - lPeriod.OffsetMs;
+            if lCandidateMs + 2 * cCronZoneMaxAbsOffsetMs < lPeriod.EndUtcMs then
+            begin
+              aUtcMs := lCandidateMs;
+              Exit(cisFound);
+            end;
+          end;
+      end;
+    end;
+  end;
+  Result := CronZoneFindNextInstant(aZone, aBaseUtcMs, lRunInGap, aFall, NamedFirstOccurrence,
+    aUtcMs, aProvenUtcMs, lWalkCalls, lResolvedDatesPtr);
+  Inc(aCalls, lWalkCalls);
+end;
+
+function TCronSearchProxy.FindNextZoneDue(const aZone, aHostZone: ICronZoneRules; const aBaseUtcMs: Int64;
+  const aPlanLower, aPlanUpper: TDateTime; out aUtcMs: Int64): TFindNextScheduleResult;
+const
+  cMaxValidityCandidates = 8 * cCronZoneMaxAbsOffsetMs div cCronMsPerSecond + 8;
+var
+  lFall: TCronFallChoice;
+  lAfterUtcMs, lLastUtcMs, lProvenUtcMs, lRetryAtUtcMs: Int64;
+  lFromWallMs, lToWallMs, lCandidateWallMs: Int64;
+  lHostPeriod: TCronZonePeriod;
+  lCalls, lValidityCandidates: Integer;
+begin
+  fNamedPlanLower := aPlanLower;
+  fNamedPlanUpper := aPlanUpper;
+  fNamedSearchAttempts := 0;
+  fNamedFastSearchAttempts := 0;
+  fNamedSearchCalls := 0;
+  lValidityCandidates := 0;
+  lAfterUtcMs := aBaseUtcMs;
+  lFromWallMs := Low(Int64);
+  if fValidFrom > 0 then lFromWallMs := CronDateTimeToMs(fValidFrom);
+  if aPlanLower > 0 then
+    lAfterUtcMs := Max(lAfterUtcMs, CronFloorDiv(lFromWallMs -
+      cCronZoneMaxAbsOffsetMs - 1, cCronMsPerSecond) * cCronMsPerSecond);
+  lToWallMs := High(Int64);
+  lLastUtcMs := High(Int64);
+  if fValidTo > 0 then
+  begin
+    lToWallMs := CronDateTimeToMs(fValidTo);
+    lLastUtcMs := lToWallMs + cCronZoneMaxAbsOffsetMs;
+  end;
+  lFall := cfcFirst;
+  case fDstFallPolicy of
+    TmaxCronDstFallPolicy.dfpRunOncePreferSecondInstance: lFall := cfcSecond;
+    TmaxCronDstFallPolicy.dfpRunTwice: lFall := cfcBoth;
+  end;
+  while True do
+  begin
+    case SearchNextZoneInstant(aZone, lAfterUtcMs, lFall, aUtcMs, lProvenUtcMs, lCalls) of
+      cisFound:
+        begin
+          fNamedSearchCalls := lCalls;
+          if aUtcMs > lLastUtcMs then Exit(TFindNextScheduleResult.fnsNotFound);
+          if (fValidFrom <= 0) and (fValidTo <= 0) then Exit(TFindNextScheduleResult.fnsFound);
+          lHostPeriod := aHostZone.GetPeriod(aUtcMs);
+          lCandidateWallMs := aUtcMs + lHostPeriod.OffsetMs;
+          if (lCandidateWallMs >= lFromWallMs) and (lCandidateWallMs <= lToWallMs) then
+            Exit(TFindNextScheduleResult.fnsFound);
+          Inc(lValidityCandidates);
+          if lValidityCandidates > cMaxValidityCandidates then
+            Exit(TFindNextScheduleResult.fnsSearchLimitReached);
+          lRetryAtUtcMs := lHostPeriod.EndUtcMs;
+          if lCandidateWallMs < lFromWallMs then
+            lRetryAtUtcMs := Min(lRetryAtUtcMs, lFromWallMs - lHostPeriod.OffsetMs);
+          if lRetryAtUtcMs > lLastUtcMs then Exit(TFindNextScheduleResult.fnsNotFound);
+          lAfterUtcMs := Max(aUtcMs, CronFloorDiv(lRetryAtUtcMs - 1, cCronMsPerSecond) * cCronMsPerSecond);
+        end;
+      cisNotFound:
+        begin
+          fNamedSearchCalls := lCalls;
+          Exit(TFindNextScheduleResult.fnsNotFound);
+        end;
+    else
+      fNamedSearchCalls := lCalls;
+      aUtcMs := lProvenUtcMs;
+      if aUtcMs >= lLastUtcMs then Exit(TFindNextScheduleResult.fnsNotFound);
+      Exit(TFindNextScheduleResult.fnsSearchLimitReached);
+    end;
+  end;
+end;
+
+function TCronSearchProxy.IsDueWithinValidityWindow(const aUtcMs: Int64; const aHostZone: ICronZoneRules): Boolean;
+var
+  lSystemMs: Int64;
+begin
+  if (fValidFrom <= 0) and (fValidTo <= 0) then Exit(True);
+  lSystemMs := aHostZone.UtcToLocalMs(aUtcMs);
+  Result := ((fValidFrom <= 0) or (lSystemMs >= CronDateTimeToMs(fValidFrom))) and
+    ((fValidTo <= 0) or (lSystemMs <= CronDateTimeToMs(fValidTo)));
+end;
+
+function TCronSearchProxy.SearchDueUtc(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
+  out aUtcMs: Int64; out aZone: ICronZoneRules): TFindNextScheduleResult;
+var
+  lLower, lUpper, lBaseSystemLocal: TDateTime;
+begin
+  aUtcMs := 0;
+  aZone := nil;
+  if (fValidFrom > 0) and (fValidTo > 0) and
+    (CronDateTimeToMs(fValidFrom) > CronDateTimeToMs(fValidTo)) then Exit(fnsNotFound);
+  EnsureScheduler;
+  aZone := fEventZone;
+  if fTimeZoneKind = TmaxCronEvent.TCronTimeZoneKind.ctzLocal then
+    aZone := aHostZone;
+  lBaseSystemLocal := 0;
+  if fValidFrom > 0 then lBaseSystemLocal := CronMsToDateTime(aHostZone.UtcToLocalMs(aBaseUtcMs));
+  GetPlanValidityBounds(lBaseSystemLocal, lLower, lUpper);
+  Result := FindNextZoneDue(aZone, aHostZone, aBaseUtcMs, lLower, lUpper, aUtcMs);
+end;
+
+function TCronSearchProxy.ExecuteSearch(const aBaseUtcMs, aRetryBaseUtcMs: Int64;
+  const aContinuationKind: TCronContinuationKind; const aUseRearmCursor: Boolean;
+  const aRearmHostZone: ICronZoneRules; const aRearmResolveFromUtcMs: Int64): TCronSearchOutcome;
+var
+  lHostZone, lZone: ICronZoneRules;
+  lSearchBase, lRetryBase, lUtcMs: Int64;
+begin
+  Result := Default(TCronSearchOutcome);
+  Result.NextDueUtcMs := Low(Int64);
+  Result.ResolveFromUtcMs := Low(Int64);
+  lHostZone := CronSystemZoneRules;
+  lSearchBase := aBaseUtcMs;
+  lRetryBase := aRetryBaseUtcMs;
+  if aUseRearmCursor and (aRearmHostZone = lHostZone) then
+  begin
+    lSearchBase := Max(aBaseUtcMs, aRearmResolveFromUtcMs);
+    lRetryBase := aBaseUtcMs;
+  end;
+  Result.FindResult := SearchDueUtc(lSearchBase, lHostZone, lUtcMs, lZone);
+  Result.SearchCalls := fNamedSearchCalls;
+  Result.SearchAttempts := fNamedSearchAttempts;
+  Result.FastSearchAttempts := fNamedFastSearchAttempts;
+  if (fTimeZoneKind = TmaxCronEvent.TCronTimeZoneKind.ctzLocal) and (lZone <> nil) then
+  begin
+    Result.SetEventZone := True;
+    Result.EventZone := lZone;
+  end;
+  Result.DueBaseUtcMs := lSearchBase;
+  if lRetryBase <> Low(Int64) then
+    Result.DueBaseUtcMs := lRetryBase;
+  if Result.FindResult = TFindNextScheduleResult.fnsSearchLimitReached then
+  begin
+    Result.ResolveFromUtcMs := Max(lSearchBase, lUtcMs);
+    lUtcMs := Result.DueBaseUtcMs + cCronMsPerSecond;
+  end;
+  if Result.FindResult <> TFindNextScheduleResult.fnsNotFound then
+  begin
+    Result.NextDueUtcMs := lUtcMs;
+    if (fTimeZoneKind = TmaxCronEvent.TCronTimeZoneKind.ctzLocal) or (Result.FindResult = fnsSearchLimitReached) then
+      Result.DueHostZone := lHostZone
+    else
+      Result.DueHostZone := nil;
+    Result.NextSchedule := CronMsToDateTime(lHostZone.UtcToLocalMs(lUtcMs));
+    Result.HasNextSchedule := True;
+  end else if (aContinuationKind <> TCronContinuationKind.cckNone) or (Trim(fExceptPlan) <> '') then
+  begin
+    Result.NextSchedule := 0;
+    Result.HasNextSchedule := True;
+  end;
+end;
+
+function TCronSearchProxy.ExecutePrepareRestoredDue(const aNext, aLast: TDateTime;
+  const aNeedsResolve: Boolean; const aCurrentNextSchedule: TDateTime;
+  const aCurrentContinuationKind: TCronContinuationKind; out aDue: TCronRestoredDue): Boolean;
+var
+  lHost: ICronZoneRules;
+  lMap, lLastMap: TCronLocalMapping;
+  lDueUtcMs, lLocalMs: Int64;
+  lFindResult: TFindNextScheduleResult;
+begin
+  Result := False;
+  aDue := Default(TCronRestoredDue);
+  aDue.ResolveFromUtcMs := Low(Int64);
+  aDue.NextDueUtcMs := Low(Int64);
+  aDue.BaseUtcMs := Low(Int64);
+  aDue.NextSchedule := aCurrentNextSchedule;
+  aDue.NeedsResolve := aCurrentContinuationKind = TCronContinuationKind.cckActive;
+  lHost := CronSystemZoneRules;
+  aDue.LastExecution := CronMsToDateTime(CronDateTimeToMs(aLast));
+  aDue.LastDueUtcMs := Low(Int64);
+  if aLast > 0 then
+  begin
+    lLocalMs := CronDateTimeToMs(aLast);
+    lLastMap := lHost.MapLocal(lLocalMs);
+    while lLastMap.Kind = clkGap do
+    begin
+      Inc(lLocalMs, 60000);
+      lLastMap := lHost.MapLocal(lLocalMs);
+    end;
+    aDue.LastDueUtcMs := lLastMap.FirstUtcMs;
+  end;
+  if aNext <= 0 then
+  begin
+    aDue.NeedsResolve := aNeedsResolve;
+    Exit;
+  end;
+  if not IsWithinValidityWindow(aNext) then Exit;
+  lMap := lHost.MapLocal(CronDateTimeToMs(aNext));
+  aDue.BaseUtcMs := lMap.FirstUtcMs - cCronMsPerSecond;
+  if (lMap.Kind = clkUnique) and (aNeedsResolve or ((Trim(fExceptPlan) = '') and
+    not IsHolidayDue(lMap.FirstUtcMs, lHost))) then
+    aDue.NextDueUtcMs := lMap.FirstUtcMs
+  else begin
+    if (lMap.Kind = clkOverlap) and (aDue.LastDueUtcMs <> Low(Int64)) then
+    begin
+      if (aDue.LastDueUtcMs < lMap.FirstUtcMs) and
+        ((fTimeZoneKind <> TmaxCronEvent.TCronTimeZoneKind.ctzLocal) or
+        (fDstFallPolicy in [dfpRunTwice, dfpRunOncePreferSecondInstance])) then
+      begin
+        lLastMap := lHost.MapLocal(CronDateTimeToMs(aLast));
+        if (lLastMap.Kind = clkOverlap) and (lLastMap.SecondUtcMs >= lMap.FirstUtcMs) and
+          (lLastMap.SecondUtcMs < lMap.SecondUtcMs) then
+          aDue.LastDueUtcMs := lLastMap.SecondUtcMs;
+      end;
+      if lMap.FirstUtcMs <= aDue.LastDueUtcMs then aDue.BaseUtcMs := aDue.LastDueUtcMs;
+    end;
+    lFindResult := SearchDueUtc(aDue.BaseUtcMs, lHost, lDueUtcMs, aDue.SearchZone);
+    case lFindResult of
+      fnsNotFound:
+        begin
+          if aDue.NeedsResolve or (Trim(fExceptPlan) <> '') then aDue.NextSchedule := 0;
+          Exit;
+        end;
+      fnsSearchLimitReached:
+        begin
+          aDue.ResolveFromUtcMs := Max(aDue.BaseUtcMs, lDueUtcMs);
+          aDue.NextDueUtcMs := aDue.BaseUtcMs + cCronMsPerSecond;
+          aDue.NextSchedule := CronMsToDateTime(lHost.UtcToLocalMs(aDue.NextDueUtcMs));
+          aDue.HostZone := lHost;
+          aDue.NeedsResolve := True;
+          Exit(True);
+        end;
+    end;
+    aDue.NextDueUtcMs := lDueUtcMs;
+    aDue.NextSchedule := CronMsToDateTime(lHost.UtcToLocalMs(aDue.NextDueUtcMs));
+    if fTimeZoneKind = TmaxCronEvent.TCronTimeZoneKind.ctzLocal then aDue.HostZone := lHost;
+  end;
+  if (aDue.NextDueUtcMs = Low(Int64)) or not IsDueWithinValidityWindow(aDue.NextDueUtcMs, lHost) then Exit;
+  aDue.NextSchedule := CronMsToDateTime(lHost.UtcToLocalMs(aDue.NextDueUtcMs));
+  aDue.NeedsResolve := aNeedsResolve;
+  if (fTimeZoneKind = TmaxCronEvent.TCronTimeZoneKind.ctzLocal) or aNeedsResolve then aDue.HostZone := lHost;
+  Result := True;
 end;
 
 procedure TmaxCronEvent.SetDialect(const aValue: TmaxCronDialect);
@@ -11488,11 +12402,13 @@ begin
     ResumeCapacityWakeLocked;
 end;
 
-procedure TmaxCronEvent.RevokeIneligibleIntervalTicketsLocked(const aNewRun: Boolean);
+procedure TmaxCronEvent.RevokeIneligibleIntervalTicketsLocked(const aNewRun: Boolean;
+  const aPrecomputedEligible: TArray<Boolean>);
 var
   i: Integer;
   lEntry: TCronSettleEntry;
   lSeq: UInt64;
+  lEligible: Boolean;
 begin
   if aNewRun then RevokeDetachedIntervalTicketsLocked;
   for i := 0 to fSettleEntries.Count - 1 do
@@ -11500,7 +12416,13 @@ begin
     lEntry := fSettleEntries[i];
     if (lEntry.IntervalGeneration = 0) or lEntry.ExecutionStarted or lEntry.Settled then Continue;
     lSeq := fSettleHeadSeq + UInt64(i);
-    if aNewRun or not IntervalTicketEligibleLocked(lSeq) then RevokeTicketLocked(lSeq, True);
+    if aNewRun then
+      lEligible := False
+    else if (Length(aPrecomputedEligible) = fSettleEntries.Count) then
+      lEligible := aPrecomputedEligible[i]
+    else
+      lEligible := IntervalTicketEligibleLocked(lSeq);
+    if not lEligible then RevokeTicketLocked(lSeq, True);
   end;
   DrainSettledPrefixLocked;
 end;
@@ -12284,9 +13206,13 @@ procedure TCronExecution.ApplyTerminal(const aFrom, aTo: TCronExecutionState);
 var
   lChain, lSuccessor: ICronExecution;
   lNext, lCur: TCronExecution;
-  lPreviousProc: TmaxCronNotifyProc;
+  lPreviousProc, lReplacementProc: TmaxCronNotifyProc;
+  lEmpty: Pointer;
   lReleaseError: TCronCleanupError;
 begin
+  lPreviousProc := nil;
+  lReplacementProc := nil;
+  lReleaseError := Default(TCronCleanupError);
   try
     {$IFDEF MAXCRON_TESTS}
     case aTo of
@@ -12300,6 +13226,10 @@ begin
       fSharedState.LeaveRunning;
     if fHoldsSlot then
     begin
+      // Acquire an extra reference to fOnProc outside fLock so transferring it to a
+      // dequeued successor under fLock performs zero _AddRef/_Release calls on user code.
+      if aTo = TCronExecutionState.cesCompleted then
+        lReplacementProc := fOnProc;
       fEvent.fLock.Acquire;
       try
         if (aTo = TCronExecutionState.cesCompleted) and not fEvent.fPendingDestroy and
@@ -12310,8 +13240,10 @@ begin
           lNext.fInvokeMode := fInvokeMode;
           lNext.fOverlapMode := fOverlapMode;
           lNext.fOnEvent := fOnEvent;
-          lPreviousProc := lNext.fOnProc;
-          lNext.fOnProc := fOnProc;
+          lEmpty := nil;
+          Move(lNext.fOnProc, lPreviousProc, SizeOf(Pointer));
+          Move(lReplacementProc, lNext.fOnProc, SizeOf(Pointer));
+          Move(lEmpty, lReplacementProc, SizeOf(Pointer));
           lNext.fHoldsSlot := True;
           lNext.fFromHandoff := True;
           fEvent.fHeadInlineBatchId := 0;
@@ -12363,12 +13295,16 @@ begin
       end;
     end;
 
-    lReleaseError := Default(TCronCleanupError);
     try
       // Finalize clears lPreviousProc before _Release so FPC cannot double-release,
       // and captures any throwing callback destructor until settlement and successor
       // handoff complete.
       Finalize(lPreviousProc);
+    except
+      lReleaseError.Capture;
+    end;
+    try
+      Finalize(lReplacementProc);
     except
       lReleaseError.Capture;
     end;
