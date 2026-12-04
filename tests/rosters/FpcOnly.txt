@@ -1,7 +1,7 @@
 ﻿# Native test roster; regenerate explicitly with tests/Export-TestRosters.ps1.
 # SHA256 maxCron.Internal.TimeZoneNames.inc a7b2a3a92fae219595920f86868fb96a7b0e27d4d74f77556f1b975a23098d92
 # SHA256 maxCron.inc 14058025c3363d1666ed33384914e7044713ecf2c711e9a5cbc6f218fe7ae8af
-# SHA256 tests/PublicRouteReview.inc f5da392b3522e1ac43c2ed08cb2fd4d14d7dda40e4114260362ba9db6c73c449
+# SHA256 tests/PublicRouteReview.inc 924b7eea20dba9dbdbf921531237cbadc6c706e9600751d52937c41480d6dcd0
 # SHA256 tests/data/F1LocalOverlapDeferredRows.jsonl 75a1cc6ea055aecc6c66f65352921e9bb32057c1d980c693d9a6ca294604fd40
 # SHA256 tests/data/cron-invalid.txt 9cc18bf1e5626dda87b09f66d9afb4548f8a7751d4e5d268300deea4e67b7060
 # SHA256 tests/data/cron-utils-unix-5field.txt 1d9300e89b5aea3e2638550486a546b1206f82198dd1e2682638a695673cbd39
@@ -617,7 +617,7 @@
 # SHA256 tests/unit/TestPauseResume.pas cfd9948a650559922ae548333b834f6498d73bff83a35283c7db0405f30f00e5
 # SHA256 tests/unit/TestPersistenceRecovery.pas 99933270ed0644fe255ee5d71b3d75f4db118d3bcdc4d228ca626f52ebb083b0
 # SHA256 tests/unit/TestPublicApiCompat.pas 018379bfe723e88a00790248aba198f12cfb0365ae7ba242c2252bdddbbedee7
-# SHA256 tests/unit/TestRestartCatchUp.pas 4960662039f340177d611e8a615dfd80149ee896303bda6d382a023aafa50026
+# SHA256 tests/unit/TestRestartCatchUp.pas 4b672c81bf479846cf6b1f9efc58b1438bb7f14ebd953618a642003b76bcdace
 # SHA256 tests/unit/TestRetryBackoff.pas cfb04571efb20796fc386b9e813a2c8fa3b7e2604cd229fa31ab379b49671085
 # SHA256 tests/unit/TestReviewFindings.pas f2fc264978f4427d9e8b1fa91da1c9597f6c50ffd3b0c7742f13cc9b816df429
 # SHA256 tests/unit/TestRobustCoverage.pas a2cfca5fa37fdfb9d4b0ded784394ff00731f46fbc1fd4937d65f96ca9c7e656

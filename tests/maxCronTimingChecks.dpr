@@ -18,6 +18,8 @@ uses
   maxCron.Plan in '..\maxCron.Plan.pas',
   maxCron.Plan.Language in '..\maxCron.Plan.Language.pas',
   maxCron.Store.Json in '..\maxCron.Store.Json.pas',
+  TestChildMain in 'unit\TestChildMain.pas',
+  TestChildProcess in 'unit\TestChildProcess.pas',
   TestDeadlineTimer in 'unit\TestDeadlineTimer.pas',
   TestDeadlineTimerStress in 'unit\TestDeadlineTimerStress.pas',
   TestEnvironment in 'unit\TestEnvironment.pas',

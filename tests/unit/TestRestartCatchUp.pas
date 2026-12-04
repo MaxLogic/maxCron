@@ -220,14 +220,19 @@ type
     [Test] procedure DetachedJournalJsonRoundTrip;
     [Test] procedure DetachedJournalSecondSaveAndPostRestoreRevocation;
     [Test] procedure DetachedJournalValidationAndLegacyFallback;
+    [Test] procedure SerializedDetachedReplayScaling;
+    [Test] procedure ExpiringCoalescingJournalScaling;
     [Test] procedure HeapContinuationRebuildInterleaving;
   end;
 
 implementation
 
 uses
-  {$IFNDEF FPC}
-  System.IOUtils,
+  System.Diagnostics,
+  {$IFDEF FPC}
+  Math,
+  {$ELSE}
+  System.IOUtils, System.Math,
   {$ENDIF}
   {$IFDEF LINUX}
     {$IFNDEF FPC}Posix.Unistd,{$ENDIF}
@@ -5096,6 +5101,234 @@ begin
   end;
 end;
 
+// Three alternating samples limit the effect of an isolated host scheduling pause.
+procedure AssertJournalScaling(const aContext: string; const aSmall, aLarge: array of Int64;
+  const aMaxRatio: Integer);
+var
+  lSmall, lLarge: Int64;
+  i: Integer;
+begin
+  lSmall := aSmall[0] + aSmall[1] + aSmall[2] -
+    Min(aSmall[0], Min(aSmall[1], aSmall[2])) - Max(aSmall[0], Max(aSmall[1], aSmall[2]));
+  lLarge := aLarge[0] + aLarge[1] + aLarge[2] -
+    Min(aLarge[0], Min(aLarge[1], aLarge[2])) - Max(aLarge[0], Max(aLarge[1], aLarge[2]));
+  for i := 0 to High(aSmall) do
+    WriteLn(aContext, ' sample=', i + 1, ' small_ticks=', aSmall[i], ' large_ticks=', aLarge[i]);
+  Assert.IsTrue((lSmall > 0) and (lLarge < lSmall * aMaxRatio),
+    Format('%s scaling ratio exceeded %d (median stopwatch ticks %d / %d)',
+      [aContext, aMaxRatio, lLarge, lSmall]));
+end;
+
+procedure TTestRestartCatchUp.SerializedDetachedReplayScaling;
+const
+  cSmall = 4000;
+  cLarge = 64000;
+var
+  lSmall, lLarge: array[0..2] of Int64;
+  i: Integer;
+
+  function MeasureReplay(const aCount: Integer): Int64;
+  var
+    lSeed: TMaxCronPersistedEvent;
+    lSlots: TArray<Int64>;
+    lCallbackCount, j: Integer;
+    lPublisher: TThread;
+    lPublished: TEvent;
+    lStartTicks: Int64;
+  begin
+    Start;
+    lPublished := TEvent.Create(nil, True, False, '');
+    lPublisher := nil;
+    try
+      lSeed := Default(TMaxCronPersistedEvent);
+      lSeed.Name := 'detached-serial-perf';
+      lSeed.EventPlan := '@every 1ms';
+      lSeed.InvokeMode := imMainThread;
+      lSeed.OverlapMode := omSerialize;
+      lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+      SetLength(lSeed.DetachedIntervalDueUtcMs, aCount);
+      for j := 0 to aCount - 1 do
+        lSeed.DetachedIntervalDueUtcMs[j] := fBase div cCronUsPerMs + j + 1;
+      fStore.Save([lSeed]);
+      lCallbackCount := 0;
+      SetLength(lSlots, aCount);
+      Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            var
+              lRun: TMaxCronRunInfo;
+            begin
+              if not TryGetCurrentCronRun(lRun) then
+                raise Exception.Create('Serialized replay missing run info');
+              lSlots[lCallbackCount] := lRun.ScheduledUtcUs;
+              Inc(lCallbackCount);
+            end;
+        end), 'Serialized replay restore failed');
+
+      // Queue the head from a worker, admitting the rest before the main thread pumps.
+      lPublisher := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            fCron.TickAtUtcUs(fNow);
+          finally
+            lPublished.SetEvent;
+          end;
+        end);
+      lPublisher.FreeOnTerminate := False;
+      lStartTicks := TStopwatch.GetTimeStamp;
+      lPublisher.Start;
+      Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'Serialized replay worker tick completed');
+      Assert.AreEqual(0, lCallbackCount, 'Head must remain queued before CheckSynchronize');
+      while lCallbackCount < aCount do
+        if not CheckSynchronize(10) then Break;
+      Result := TStopwatch.GetTimeStamp - lStartTicks;
+
+      Assert.AreEqual(aCount, lCallbackCount, 'All serialized tickets must complete');
+      for j := 0 to aCount - 1 do
+        Assert.AreEqual<Int64>(fBase + Int64(j + 1) * cCronUsPerMs, lSlots[j],
+          'Serialized replay delivery order mismatch');
+      Assert.AreEqual(0, Saved.DetachedIntervalJournalVersion, 'Settled replay must clear the journal');
+    finally
+      if lPublisher <> nil then
+      begin
+        lPublisher.WaitFor;
+        lPublisher.Free;
+      end;
+      while CheckSynchronize(0) do
+      begin
+        // Drain any residual queued callback before Finish.
+      end;
+      Finish;
+      lPublished.Free;
+    end;
+  end;
+
+begin
+  for i := 0 to High(lSmall) do
+  begin
+    lSmall[i] := MeasureReplay(cSmall);
+    lLarge[i] := MeasureReplay(cLarge);
+  end;
+  // 16x the tickets. Leave room for cache effects and scheduler noise.
+  AssertJournalScaling('Serialized detached replay', lSmall, lLarge, 48);
+end;
+
+procedure TTestRestartCatchUp.ExpiringCoalescingJournalScaling;
+const
+  cSmall = 2000;
+  cLarge = 16000;
+var
+  lSmall, lLarge: array[0..2] of Int64;
+  i: Integer;
+
+  function MeasureSave(const aFollowers, aSelected: Integer): Int64;
+  var
+    lSaved: TMaxCronPersistedEvent;
+    lPublisher: TThread;
+    lPublished: TEvent;
+    lCaptured: Boolean;
+    lCallbacks, lLastDue, lFirstFollower, j: Integer;
+    lBaseMs, lSaveTicks: Int64;
+  begin
+    Start;
+    lPublished := TEvent.Create(nil, True, False, '');
+    lPublisher := nil;
+    try
+      lBaseMs := fBase div cCronUsPerMs;
+      lLastDue := 1 + aFollowers + aSelected;
+      fCron.DefaultMisfirePolicy := mpCatchUpAll;
+      fCron.DefaultMisfireCatchUpLimit := Cardinal(lLastDue);
+      fEvent.EventPlan := '@every 1ms';
+      fEvent.ValidTo := CronInstantUsToDateTime(fBase + Int64(lLastDue) * cCronUsPerMs);
+      fEvent.OverlapMode := omSerialize;
+      lCallbacks := 0;
+      fEvent.OnScheduleProc :=
+        procedure(aSender: IMaxCronEvent)
+        begin
+          Inc(lCallbacks);
+        end;
+      fEvent.Run;
+      Inc(fNow, Int64(1 + aFollowers) * cCronUsPerMs);
+      Inc(fMono, Int64(1 + aFollowers) * cCronUsPerMs);
+      lPublisher := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            fCron.TickAtUtcUs(fNow);
+          finally
+            lPublished.SetEvent;
+          end;
+        end);
+      lPublisher.FreeOnTerminate := False;
+      lPublisher.Start;
+      Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'Serialized backlog worker tick completed');
+      Assert.AreEqual(0, lCallbacks, 'Serialized head must remain queued');
+
+      fEvent.OverlapMode := omSerializeCoalesce;
+      lCaptured := False;
+      lSaveTicks := 0;
+      SetMaxCronAdmissionHook(
+        procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+        var
+          lStart: Int64;
+        begin
+          if (aPoint = cCronBeforeExecutionForTests) and not lCaptured then
+          begin
+            lCaptured := True;
+            lStart := TStopwatch.GetTimeStamp;
+            lSaved := Saved;
+            lSaveTicks := TStopwatch.GetTimeStamp - lStart;
+            // End the scenario at the save boundary, before live coalescing.
+            aEvent.Stop;
+          end;
+        end);
+      Advance(Int64(aSelected + 1) * cCronUsPerMs);
+      Result := lSaveTicks;
+
+      Assert.IsTrue(lCaptured, 'Capture before the first admission in the expired batch');
+      Assert.AreEqual(0, lCallbacks, 'Coalescing must leave the main-thread head queued');
+      Assert.IsFalse(lSaved.Enabled, 'Captured batch must be expired');
+      Assert.AreEqual(cMaxCronDetachedJournalVersion, lSaved.DetachedIntervalJournalVersion);
+      Assert.AreEqual<NativeInt>(aFollowers + 1, Length(lSaved.DetachedIntervalDueUtcMs),
+        'Journal must retain the head and all post-rotation followers');
+      Assert.AreEqual<Int64>(lBaseMs + 1, lSaved.DetachedIntervalDueUtcMs[0], 'Head occurrence');
+      // Each selection discards the oldest follower and appends the new slot.
+      // After M rotations the survivors are the last N slots across both batches.
+      lFirstFollower := lLastDue - aFollowers + 1;
+      for j := 0 to aFollowers - 1 do
+        Assert.AreEqual<Int64>(lBaseMs + lFirstFollower + j, lSaved.DetachedIntervalDueUtcMs[j + 1],
+          'Journal follower order after coalescing');
+    finally
+      SetMaxCronAdmissionHook(nil);
+      if lPublisher <> nil then
+      begin
+        lPublisher.WaitFor;
+        lPublisher.Free;
+      end;
+      while CheckSynchronize(0) do
+      begin
+        // Release any queued main-thread callback before freeing the scheduler.
+      end;
+      Finish;
+      lPublished.Free;
+    end;
+  end;
+
+begin
+  // Check a partial rotation too, where old and newly selected followers both survive.
+  MeasureSave(5, 3);
+  for i := 0 to High(lSmall) do
+  begin
+    lSmall[i] := MeasureSave(cSmall, cSmall + 1);
+    lLarge[i] := MeasureSave(cLarge, cLarge + 1);
+  end;
+  // Both the pending queue and selected batch grow 8x. A whole-queue shift scales 64x.
+  AssertJournalScaling('Expiring coalescing journal save', lSmall, lLarge, 24);
+end;
+
 procedure TTestRestartCatchUp.DetachedJournalSecondSaveAndPostRestoreRevocation;
 
   procedure WaitLiveDrain(const aCron: TmaxCron; const aMessage: string);
@@ -6603,90 +6836,6 @@ begin
     begin
       // Drain any residual queued callback before Finish.
     end;
-    Finish;
-    lEntered1.Free;
-  end;
-
-  // Part 5p-perf-serial: Serialized detached replay must admit thousands of journaled tickets
-  // in linear time without quadratically scanning already-reserved ledger entries.
-  Start;
-  lEntered1 := TEvent.Create(nil, True, False, '');
-  lPublisher := nil;
-  try
-    lBaseMs := fBase div cCronUsPerMs;
-    lSeedRow := Default(TMaxCronPersistedEvent);
-    lSeedRow.Name := 'detached-serial-perf';
-    lSeedRow.EventPlan := '@every 1ms';
-    lSeedRow.Enabled := False;
-    lSeedRow.InvokeMode := imMainThread;
-    lSeedRow.OverlapMode := omSerialize;
-    lSeedRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
-    SetLength(lSeedRow.DetachedIntervalDueUtcMs, 16000);
-    for lPerfIndex := 0 to 15999 do
-      lSeedRow.DetachedIntervalDueUtcMs[lPerfIndex] := lBaseMs + Int64(lPerfIndex + 1);
-    fStore.Save([lSeedRow]);
-    lCallbackCount := 0;
-    SetLength(lSlots, 16000);
-    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
-      procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
-      begin
-        lEvent := aTarget;
-        aTarget.OnScheduleProc :=
-          procedure(aSender: IMaxCronEvent)
-          var
-            lRun: TMaxCronRunInfo;
-          begin
-            if not TryGetCurrentCronRun(lRun) then
-              raise Exception.Create('Part 5p-perf-serial missing run info');
-            lSlots[lCallbackCount] := lRun.ScheduledUtcUs;
-            Inc(lCallbackCount);
-          end;
-      end), 'Part 5p-perf-serial restore failed');
-    // Trigger detached replay from a worker thread so slot 0 queues to the main thread
-    // while all 15,999 serialized followers admit and enqueue during this single tick.
-    lPerfElapsedMs := 0;
-    lPublisher := TThread.CreateAnonymousThread(
-      procedure
-      var
-        lStart: UInt64;
-      begin
-        try
-          lStart := TThread.GetTickCount64;
-          fCron.TickAtUtcUs(fNow);
-          lPerfElapsedMs := TThread.GetTickCount64 - lStart;
-        finally
-          lEntered1.SetEvent;
-        end;
-      end);
-    lPublisher.FreeOnTerminate := False;
-    lPublisher.Start;
-    Assert.IsTrue(lEntered1.WaitFor(10000) = wrSignaled, 'Part 5p-perf-serial worker tick completed');
-    Assert.AreEqual(0, lCallbackCount,
-      'Part 5p-perf-serial queued head must remain pending until CheckSynchronize');
-    lPublisher.WaitFor;
-    FreeAndNil(lPublisher);
-    while lCallbackCount < 16000 do
-      if not CheckSynchronize(10) then Break;
-    Assert.AreEqual(16000, lCallbackCount, 'Part 5p-perf-serial expected all 16000 serialized deliveries');
-    for lPerfIndex := 0 to 15999 do
-    begin
-      lPerfExpectedUs := fBase + Int64(lPerfIndex + 1) * cCronUsPerMs;
-      Assert.AreEqual<Int64>(lPerfExpectedUs, lSlots[lPerfIndex],
-        'Part 5p-perf-serial delivery order mismatch');
-    end;
-    Assert.IsTrue(lPerfElapsedMs < 1500,
-      Format('Part 5p-perf-serial serialized detached admission regressed (%d ms)', [lPerfElapsedMs]));
-  finally
-    if lPublisher <> nil then
-    begin
-      lPublisher.WaitFor;
-      lPublisher.Free;
-    end;
-    while CheckSynchronize(0) do
-    begin
-      // Drain any residual queued callback before Finish.
-    end;
-    lEvent := nil;
     Finish;
     lEntered1.Free;
   end;

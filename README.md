@@ -425,7 +425,9 @@ onto a queue, `Pause` drops unadmitted detached callbacks like live catch-up
 callbacks). Custom schedule stores must preserve the order and entries of
 `DetachedIntervalJournalVersion` and `DetachedIntervalDueUtcMs` for exact
 recovery; older snapshots without the journal load with version `0` and use
-ordinary checkpoint recovery.
+ordinary checkpoint recovery. Large serialized journals drain without shifting
+the remaining tickets after each callback. Saving an expired coalescing batch
+rotates queued followers in FIFO order without copying the queue for each slot.
 
 When a catch-up batch reaches automatic expiry, `Enabled` is already false.
 Changing a validity bound then keeps the schedule generation. Each queued

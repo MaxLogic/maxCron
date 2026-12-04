@@ -23,6 +23,8 @@ uses
   maxCron.Coordination in '..\maxCron.Coordination.pas',
   maxCron.Holidays in '..\maxCron.Holidays.pas',
   maxCron in '..\maxCron.pas',
+  TestChildMain in 'unit\TestChildMain.pas',
+  TestChildProcess in 'unit\TestChildProcess.pas',
   TestGlobalLimits in 'unit\TestGlobalLimits.pas',
   TestHeavyStress in 'unit\TestHeavyStress.pas',
   TestHeavyStressMixed in 'unit\TestHeavyStressMixed.pas',
