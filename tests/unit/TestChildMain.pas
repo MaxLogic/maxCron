@@ -1734,7 +1734,9 @@ begin
         lTickB := nil;
         try
           if aInjectRebuildFailure then
-            SetMaxCronFailHeapRebuildForTests(True);
+            // Fail on the second insertion (between fHeapItems.Add and fHeapIndexById.AddOrSetValue)
+            // so the rebuild exception handler must clear both a populated index and partial heap.
+            SetMaxCronFailHeapRebuildForTests(2);
           lTickB := TThread.CreateAnonymousThread(
             procedure
             begin
@@ -1747,7 +1749,7 @@ begin
                 end;
               finally
                 if aInjectRebuildFailure then
-                  SetMaxCronFailHeapRebuildForTests(False);
+                  SetMaxCronFailHeapRebuildForTests(0);
                 lTickBDone.SetEvent;
               end;
             end);
@@ -1764,7 +1766,7 @@ begin
           GetMaxCronHeapCountsForTests(lCron, lHeapCountAfterB, lIndexCountAfterB);
         finally
           if aInjectRebuildFailure then
-            SetMaxCronFailHeapRebuildForTests(False);
+            SetMaxCronFailHeapRebuildForTests(0);
           lTickB.Free;
           lTickBDone.Free;
         end;
@@ -1853,7 +1855,7 @@ begin
     end;
     Result := 0;
   finally
-    SetMaxCronFailHeapRebuildForTests(False);
+    SetMaxCronFailHeapRebuildForTests(0);
     if lCron <> nil then
     begin
       lCron.Shutdown(5000, spWait);

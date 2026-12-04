@@ -835,7 +835,7 @@ procedure SetMaxCronBeforeSaveEventHook(const aHook: TmaxCronBeforeSaveEventHook
 procedure SetMaxCronAfterResolveHostZoneHook(const aHook: TmaxCronAfterResolveHostZoneHook);
 procedure SetMaxCronRefreshWaitHook(const aHook: TmaxCronRefreshWaitHook);
 procedure SetMaxCronFailRefreshEventCreateForTests(const aFail: Boolean);
-procedure SetMaxCronFailHeapRebuildForTests(const aFail: Boolean);
+procedure SetMaxCronFailHeapRebuildForTests(const aFailOnEntry: Integer);
 procedure GetMaxCronHeapCountsForTests(const aCron: TmaxCron; out aHeapCount, aIndexCount: Integer);
 {$IFNDEF FPC}
 function ExchangeMaxCronThreadDispatchPoolForTests(const aPool: TThreadPool): TThreadPool;
@@ -1015,9 +1015,9 @@ begin
   gMaxCronFailRefreshEventCreateForTests := aFail;
 end;
 
-procedure SetMaxCronFailHeapRebuildForTests(const aFail: Boolean);
+procedure SetMaxCronFailHeapRebuildForTests(const aFailOnEntry: Integer);
 begin
-  TInterlocked.Exchange(gMaxCronFailHeapRebuildForTests, Ord(aFail));
+  TInterlocked.Exchange(gMaxCronFailHeapRebuildForTests, aFailOnEntry);
 end;
 
 procedure GetMaxCronHeapCountsForTests(const aCron: TmaxCron; out aHeapCount, aIndexCount: Integer);
@@ -8591,7 +8591,8 @@ begin
       begin
         fHeapItems.Add(lEntry);
         {$IFDEF MAXCRON_TESTS}
-        if TInterlocked.CompareExchange(gMaxCronFailHeapRebuildForTests, 0, 1) = 1 then
+        if (TInterlocked.CompareExchange(gMaxCronFailHeapRebuildForTests, 0, 0) > 0) and
+          (TInterlocked.Decrement(gMaxCronFailHeapRebuildForTests) = 0) then
           raise Exception.Create('Injected heap rebuild allocation failure');
         {$ENDIF}
         fHeapIndexById.AddOrSetValue(lEntry.EventId, fHeapItems.Count - 1);

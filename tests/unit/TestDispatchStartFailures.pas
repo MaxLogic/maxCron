@@ -1130,6 +1130,8 @@ var
   lChild: TTestChildProcess;
   lExitCode: Integer;
   lLog: TStringList;
+  lFailed: Boolean;
+  lRec: TSearchRec;
 begin
   if CreateGUID(lId) <> 0 then
     raise Exception.Create('Could not create unique temp directory GUID');
@@ -1142,6 +1144,7 @@ begin
     'maxcron-alloc-' + StringReplace(StringReplace(GUIDToString(lId), '{', '', [rfReplaceAll]), '}', '', [rfReplaceAll]));
   if not ForceDirectories(lDir) then
     raise Exception.Create('Could not create temp directory: ' + lDir);
+  lFailed := True;
   lChild := TTestChildProcess.Create(lDir);
   try
     lChild.Start(cAllocChildMode, aSpec);
@@ -1159,12 +1162,25 @@ begin
       end;
     end;
     Assert.AreEqual(0, lExitCode, Format('Alloc child %s failed (exit=%d): %s', [aSpec, lExitCode, lDiagnostic]));
+    lFailed := False;
   finally
-    lChild.Free;
-    lLogPath := TestChildPath(lDir, 'out.log');
-    if FileExists(lLogPath) then
-      DeleteFile(lLogPath);
-    RemoveTestChildDirectory(lDir);
+    try
+      lChild.Free;
+      if FindFirst(TestChildPath(lDir, '*'), faAnyFile, lRec) = 0 then
+      try
+        repeat
+          if (lRec.Name <> '.') and (lRec.Name <> '..') and ((lRec.Attr and faDirectory) = 0) then
+            DeleteFile(TestChildPath(lDir, lRec.Name));
+        until FindNext(lRec) <> 0;
+      finally
+        FindClose(lRec);
+      end;
+      RemoveTestChildDirectory(lDir);
+    except
+      // Preserve the original child diagnostic or timeout exception if the probe failed.
+      if not lFailed then
+        raise;
+    end;
   end;
 end;
 
@@ -7135,7 +7151,7 @@ begin
       RestoreTestEnvironmentVariable(lSavedEngine);
     end;
   finally
-    SetMaxCronFailHeapRebuildForTests(False);
+    SetMaxCronFailHeapRebuildForTests(0);
     SetMaxCronFailRefreshEventCreateForTests(False);
     SetMaxCronRefreshWaitHook(nil);
     SetMaxCronAfterResolveHostZoneHook(nil);
