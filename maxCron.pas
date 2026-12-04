@@ -1374,6 +1374,7 @@ type
     function GetIntervalMs: Cardinal;
     function GetIntervalMode: TmaxCronIntervalMode;
     function GetExecutionLimitLocked: LongWord;
+    function EffectiveDueCountLocked: UInt64;
     procedure MarkSchedulerHeapDirty;
     procedure PublishIntervalWakeLocked;
     procedure ResumeCapacityWakeLocked;
@@ -2585,6 +2586,22 @@ begin
   else Result := fScheduler.ExecutionLimit;
 end;
 
+function TmaxCronEvent.EffectiveDueCountLocked: UInt64;
+var
+  i: Integer;
+  lEntry: TCronSettleEntry;
+begin
+  Result := fNumOfDue;
+  if fSettleEntries.Count = 0 then Exit;
+  for i := 0 to fSettleEntries.Count - 1 do
+  begin
+    lEntry := fSettleEntries[i];
+    if lEntry.DetachedReplay and not lEntry.Settled and
+      not lEntry.ExecutionStarted and not lEntry.ExecutionReserved then
+      Inc(Result);
+  end;
+end;
+
 procedure TmaxCronEvent.SetIntervalWakeLocked(const aWakeUs: Int64; const aHasDeadline: Boolean);
 begin
   fIntervalWakeUs := aWakeUs;
@@ -2627,9 +2644,10 @@ end;
 procedure TmaxCronEvent.ResumeCapacityWakeLocked;
 begin
   // A refund permits a new start. A committed last start lets the overdue
-  // limit check retire the event. Other outstanding reservations keep it parked.
+  // limit check retire the event. Other outstanding reservations or owed
+  // detached retries keep it parked.
   if fIntervalWakeParked and FEnabled and not fPendingDestroy and
-    ((fNumOfDue < fIntervalExecutionLimit) or (fNumOfExecutions >= fIntervalExecutionLimit)) then
+    ((EffectiveDueCountLocked < fIntervalExecutionLimit) or (fNumOfExecutions >= fIntervalExecutionLimit)) then
   begin
     fIntervalWakeParked := False;
     try
@@ -3381,7 +3399,7 @@ begin
   try
     if (fScheduleKind <> TCronScheduleKind.Interval) or not FEnabled or fPendingDestroy or fPaused or
       fIntervalAwaitingCompletion or not fIntervalHasDeadline or (aClock.MonoUs < fIntervalWakeUs) then Exit;
-    if (fIntervalExecutionLimit <> 0) and (fNumOfDue >= fIntervalExecutionLimit) and
+    if (fIntervalExecutionLimit <> 0) and (EffectiveDueCountLocked >= fIntervalExecutionLimit) and
       not CanReplaceManualFollowerLocked then
     begin
       if fNumOfExecutions >= fIntervalExecutionLimit then
@@ -7828,7 +7846,7 @@ var
   lSavedCronDue: TCronRestoredDue;
   lDueState: TCronClockState;
   lLimit: LongWord;
-  lCheckUs, lDueUtcMs: Int64;
+  lCheckUs, lDueUtcMs, lValidToUs: Int64;
   lFindResult: TFindNextScheduleResult;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
@@ -7940,11 +7958,12 @@ begin
     end;
 
     // A fresh search can be exhausted even when an eligible saved occurrence
-    // is overdue. Install the saved occurrence before deciding whether to run.
+    // is overdue. Stage the deadline and detached journal before enabling or
+    // publishing any wake so an allocation failure leaves the row disabled.
     fAutomaticallyDisabled := False;
     fExpiredInSharedScope := False;
     ClearCronContinuationLocked;
-    FEnabled := (GetExecutionLimitLocked = 0) or (fNumOfDue < GetExecutionLimitLocked);
+    lCanEnable := (GetExecutionLimitLocked = 0) or (fNumOfDue < GetExecutionLimitLocked);
     if lCheckUs > 0 then
     begin
       ResetSettleLedgerLocked(lCheckUs);
@@ -7959,24 +7978,54 @@ begin
       end else begin
         lFindResult := FindNextDueUtc(
           CronInstantFloorSecond(lCheckUs) * cCronMsPerSecond, CronSystemZoneRules, lDueUtcMs);
-        ApplyCronSearchResultLocked(lFindResult, False);
+        FEnabled := lCanEnable;
+        try
+          ApplyCronSearchResultLocked(lFindResult, False);
+          lCanEnable := FEnabled;
+        finally
+          FEnabled := False;
+        end;
       end;
-    end else if fScheduleKind = TCronScheduleKind.Interval then
-      lHasSavedDue := RestoreIntervalDueLocked(aState.NextSchedule, lSample.Clock)
-    else
-      ApplyRestoredCronDueLocked(lSavedCronDue);
-
-    if (lCheckUs = 0) and FEnabled and not lHasSavedDue then
-      // Missing/invalid saved state uses the ordinary current-time bootstrap.
-      ResetSchedule(lSample.Clock);
-    if lCheckUs = 0 then
+    end else begin
       // Keep a legacy checkpoint absent until real work settles.
       ResetSettleLedgerLocked(0);
+      if fScheduleKind = TCronScheduleKind.Interval then
+      begin
+        lHasSavedDue := RestoreIntervalDueLocked(aState.NextSchedule, lSample.Clock);
+        if lCanEnable and not lHasSavedDue then
+        begin
+          Inc(fScheduleGeneration);
+          Inc(fIntervalRunGeneration);
+          fIntervalAwaitingCompletion := False;
+          lValidToUs := CronDateTimeToInstantUs(FValidTo);
+          if (lValidToUs > 0) and (lValidToUs < lSample.Clock.WallUs) then
+          begin
+            DisableAutomaticallyLocked;
+            lCanEnable := False;
+          end else
+            InstallIntervalAnchorLocked(lSample.Clock.UtcUs + Int64(fIntervalMs) * cCronUsPerMs,
+              lSample.Clock.MonoUs, lSample.Clock.UtcUs);
+        end;
+      end else begin
+        FEnabled := lCanEnable;
+        try
+          ApplyRestoredCronDueLocked(lSavedCronDue);
+          if FEnabled and not lHasSavedDue then
+            ResetSchedule(lSample.Clock);
+          lCanEnable := FEnabled;
+        finally
+          FEnabled := False;
+        end;
+        ResetSettleLedgerLocked(0);
+      end;
+    end;
+
     if lHasDetached then
     begin
       EnqueueRestoredDetachedLocked(aState.DetachedIntervalDueUtcMs, False);
       fDetachedWakeUs := lSample.Clock.MonoUs;
     end;
+    FEnabled := lCanEnable;
     try
       if fScheduleKind = TCronScheduleKind.Interval then
         SetIntervalWakeLocked(fIntervalDueUs, FEnabled)
@@ -10726,7 +10775,7 @@ var
   lLimit: LongWord;
 begin
   lLimit := fScheduler.ExecutionLimit;
-  Result := (lLimit = 0) or (fNumOfDue < lLimit) or CanReplaceManualFollowerLocked;
+  Result := (lLimit = 0) or (EffectiveDueCountLocked < lLimit) or CanReplaceManualFollowerLocked;
   // Until a reservation starts, a launch failure or discard can return its
   // charge. Keep the due in place so the next pass can retry it.
   if not Result and (fNumOfExecutions >= lLimit) then DisableAutomaticallyLocked;
@@ -10738,6 +10787,7 @@ var
   lEntry: TCronSettleEntry;
   lIndex: Integer;
   lLimit: LongWord;
+  lEffectiveDue: UInt64;
   lTransfer: Boolean;
 begin
   fLock.Acquire;
@@ -10749,11 +10799,12 @@ begin
       if fPendingDestroy or not FEnabled then Exit(False);
       if lLimit <> 0 then
       begin
-        if fNumOfDue >= lLimit then Exit(False);
+        lEffectiveDue := EffectiveDueCountLocked;
+        if lEffectiveDue >= lLimit then Exit(False);
         // A cron pass has already selected this due. An extra request cannot
         // take its last available slot between selection and dispatch admission.
         if (fCronSelectedSeq <> 0) and (fScheduleKind = TCronScheduleKind.Cron) and
-          (fNumOfDue = lLimit - 1) then Exit(False);
+          (lEffectiveDue = lLimit - 1) then Exit(False);
       end;
       fManualReserved.Add(aTicket.ManualSeq);
       aTicket.ExecutionGeneration := fExecutionGeneration;
@@ -10776,7 +10827,8 @@ begin
     lEntry := fSettleEntries[lIndex];
     if lEntry.Settled then Exit(False);
     lTransfer := TicketReservedLocked(aReplace);
-    if not aTicket.DetachedInterval and not lTransfer and (lLimit <> 0) and (fNumOfDue >= lLimit) then
+    if not aTicket.DetachedInterval and not lTransfer and (lLimit <> 0) and
+      (EffectiveDueCountLocked >= lLimit) then
     begin
       if fNumOfExecutions >= lLimit then DisableAutomaticallyLocked;
       Exit(False);

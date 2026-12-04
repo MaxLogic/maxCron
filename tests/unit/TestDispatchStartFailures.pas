@@ -1602,6 +1602,121 @@ begin
     SetMaxCronUtcClockHook(nil);
     SetMaxCronMonotonicClockHook(nil);
   end;
+
+  // Scenario C: pre-publication failure on a detached occurrence must not let the
+  // same pass's ordinary admission steal the slot on a capped (limit 1) interval.
+  lUtcUs := lBaseUtcUs;
+  lMonoUs := 10000000;
+  lCalls := 0;
+  lHookHits := 0;
+  ResetMaxCronExecutionCountsForTests;
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  lCron := TmaxCron.Create(ctPortable);
+  lWorkerDone := TEvent.Create(nil, True, False, '');
+  lStoreObj := TDispatchMemoryStore.Create;
+  lStore := lStoreObj;
+  lWorker := nil;
+  try
+    lCron.ScheduleStore := lStore;
+    lSeed := Default(TMaxCronPersistedEvent);
+    lSeed.Name := 'rollback-same-pass-cap';
+    lSeed.EventPlan := '@every 1s limit 1';
+    lSeed.Enabled := True;
+    lSeed.InvokeMode := imMainThread;
+    lSeed.OverlapMode := omSerialize;
+    lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lSeed.DetachedIntervalDueUtcMs := [(lBaseUtcUs + cCronUsPerSecond) div cCronUsPerMs];
+    lStoreObj.Save([lSeed]);
+    Assert.IsTrue(lCron.RestoreScheduleState(True,
+      procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        lEvent := aTarget;
+        aTarget.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            TInterlocked.Increment(lCalls);
+          end;
+      end) = 1, 'Scenario C restore failed');
+
+    // Advance so BOTH detached +1s and ordinary +1s are due in the same pass.
+    Inc(lUtcUs, cCronUsPerSecond);
+    Inc(lMonoUs, cCronUsPerSecond);
+
+    SetMaxCronAdmissionHook(
+      procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+      begin
+        if (aPoint = cCronBeforePublishForTests) and (TInterlocked.Increment(lHookHits) = 1) then
+          raise EAdmissionFailure.Create('detached pre-publish failure in same pass');
+      end);
+
+    lWorker := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          try
+            lCron.TickAtUtcUs(lUtcUs);
+          except
+            on E: EAdmissionFailure do
+              lCaught := True;
+          end;
+        finally
+          lWorkerDone.SetEvent;
+        end;
+      end);
+    lWorker.FreeOnTerminate := False;
+    lCaught := False;
+    lWorker.Start;
+    Assert.AreEqual(TWaitResult.wrSignaled, lWorkerDone.WaitFor(5000), 'Scenario C worker timed out');
+    Assert.IsTrue(lCaught, 'Scenario C expected injected detached pre-publish failure');
+    SetMaxCronAdmissionHook(nil);
+    lWorker.WaitFor;
+
+    while CheckSynchronize(0) do
+    begin
+      // Pump any callback that might have been admitted in the failed pass.
+    end;
+    Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
+      'Ordinary admission stole the limit-1 slot after detached pre-publish rollback in same pass');
+
+    // Retry pass must deliver the detached occurrence once, then retire at limit 1.
+    lCron.TickAtUtcUs(lUtcUs);
+    while CheckSynchronize(0) do
+    begin
+      // Drain detached retry callback.
+    end;
+    Inc(lUtcUs, cCronUsPerSecond);
+    Inc(lMonoUs, cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+    while CheckSynchronize(0) do
+    begin
+      // Drain post-limit check.
+    end;
+    Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+      'Scenario C exceeded execution limit 1 across detached retry and ordinary schedule');
+    Assert.IsFalse(lEvent.Enabled, 'Scenario C capped event did not retire at limit 1');
+    lCron.SaveScheduleState;
+    Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+      'Scenario C detached journal not empty after retry finished');
+    Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario C shutdown timed out');
+    lCounts := GetMaxCronExecutionCountsForTests;
+    Assert.AreEqual(0, lCounts.Leaked, 'Scenario C leaked executions');
+  finally
+    SetMaxCronAdmissionHook(nil);
+    if lWorker <> nil then
+    begin
+      lWorker.WaitFor;
+      lWorker.Free;
+    end;
+    lCron.ScheduleStore := nil;
+    lCron.Shutdown(5000, spWait);
+    lCron.Free;
+    lEvent := nil;
+    lStore := nil;
+    lWorkerDone.Free;
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+  end;
 end;
 
 procedure TTestDispatchStartFailures.IntervalTickAllocationFailureRestoresTickDepth;
@@ -1617,6 +1732,7 @@ begin
   RunIsolatedAllocChild('fixed-delay-complete:0');
   RunIsolatedAllocChild('restore-replace:0');
   RunIsolatedAllocChild('restore-merge:0');
+  RunIsolatedAllocChild('restore-merge-enabled:0');
 end;
 
 
