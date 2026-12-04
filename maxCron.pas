@@ -626,9 +626,9 @@ type
     procedure HeapSiftDownLocked(const aIndex: Integer);
     function HeapEntryLessThan(const aLeft, aRight: TCronHeapEntry): Boolean;
     procedure DoTickAtScan(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
-      out aDueCount: Integer; var aDispatchError: TObject);
+      const aHostZoneRev: Int64; out aDueCount: Integer; var aDispatchError: TObject);
     procedure DoTickAtHeap(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
-      out aDueCount: Integer; var aDispatchError: TObject);
+      const aHostZoneRev: Int64; out aDueCount: Integer; var aDispatchError: TObject);
     procedure ValidateShadowParity(const aNowUs: TCronInstantUs);
     procedure CollectScanDueIdsLocked(const aNowUs: TCronInstantUs; const aIds: TList<Int64>);
     procedure CollectHeapDueIdsLocked(const aNowUs: TCronInstantUs; const aIds: TList<Int64>);
@@ -659,7 +659,7 @@ type
     procedure DoIntervalTickAt(const aClock: TIntervalPassClock; var aDispatchError: TObject);
     function GetActiveTimerResolution: TmaxCronTimerResolution;
     procedure DoTickAtUs(const aNowUtcUs: TCronInstantUs; var aDispatchError: TObject);
-    procedure RefreshCronHostZone(const aHostZone: ICronZoneRules);
+    function RefreshCronHostZone(const aHostZone: ICronZoneRules; out aHostZoneRev: Int64): Boolean;
     function SchedulerUtcNowUs: Int64;
     function TryCapturePersistenceClock(out aUtcUs, aMonoUs: Int64): Boolean;
     class function UtcUsToWallUs(const aUtcUs: Int64): Int64; static;
@@ -814,6 +814,8 @@ function MaxCronLocksAvailableForTests(const aCron: TmaxCron): Boolean;
 function MaxCronEventLockAvailableForTests(const aEvent: IMaxCronEvent): Boolean;
 function GetMaxCronExecutionChargesForTests(const aEvent: IMaxCronEvent): UInt64;
 function GetMaxCronCompletedThroughForTests(const aEvent: IMaxCronEvent): Int64;
+function TryGetMaxCronStoredDueUtcUsForTests(const aEvent: IMaxCronEvent;
+  out aDueUtcUs: Int64; out aDueHostZoneName: string): Boolean;
 procedure KeepMaxCronAsyncAliveForTests(const aCron: TmaxCron; const aReference: IInterface);
 procedure SetMaxCronDestroyDrainHook(const aHook: TmaxCronDestroyDrainHook);
 procedure SetMaxCronBeforeSaveEventHook(const aHook: TmaxCronBeforeSaveEventHook);
@@ -1466,7 +1468,7 @@ type
       const aRearmSearch: Boolean; const aDeferred: PCronDeferredZones;
       const aSettleThroughUs: Int64 = Low(Int64));
     function ResolvePendingCronContinuation(const aNowUs, aNowBaseUtcMs: Int64;
-      const aHostZone: ICronZoneRules): Boolean;
+      const aHostZone: ICronZoneRules; const aExpectedHostZoneRev: Int64 = 0): Boolean;
   private
     fExecDepth: Integer;
     fAllowDisabledDispatch: Integer;
@@ -1662,9 +1664,10 @@ type
     function IsHeapScheduleCurrent(const aDueAtUs: Int64): Boolean;
 
     function AsEventObject: TmaxCronEvent;
-    procedure checkTimer(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules; var aDispatchError: TObject);
+    procedure checkTimer(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
+      const aExpectedHostZoneRev: Int64; var aDispatchError: TObject);
     function IsDueHostZoneStaleLocked(const aHostZone: ICronZoneRules): Boolean;
-    procedure RefreshHostZone(const aHostZone: ICronZoneRules);
+    procedure RefreshHostZone(const aHostZone: ICronZoneRules; const aExpectedHostZoneRev: Int64 = 0);
     procedure ApplyRestoredCronDueLocked(var aDue: TCronRestoredDue;
       var aDeferred: TCronDeferredZones);
     function CaptureClockStateLocked: TCronClockState;
@@ -2268,6 +2271,37 @@ begin
   finally
     lEvent.fLock.Release;
   end;
+end;
+
+function TryGetMaxCronStoredDueUtcUsForTests(const aEvent: IMaxCronEvent;
+  out aDueUtcUs: Int64; out aDueHostZoneName: string): Boolean;
+var
+  lEvent: TmaxCronEvent;
+  lDueZone: ICronZoneRules;
+begin
+  aDueUtcUs := 0;
+  aDueHostZoneName := '';
+  if not TryGetCronEvent(aEvent, lEvent) then
+    raise Exception.Create('Expected maxCron event');
+  lDueZone := nil;
+  lEvent.fLock.Acquire;
+  try
+    if lEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval then
+    begin
+      Result := lEvent.fIntervalHasDeadline;
+      if Result then
+        aDueUtcUs := lEvent.fIntervalDueUtcUs;
+    end else begin
+      Result := lEvent.fNextDueUtcMs <> Low(Int64);
+      if Result then
+        aDueUtcUs := lEvent.fNextDueUtcMs * cCronUsPerMs;
+      lDueZone := lEvent.fDueHostZone;
+    end;
+  finally
+    lEvent.fLock.Release;
+  end;
+  if lDueZone <> nil then
+    aDueHostZoneName := lDueZone.GetName;
 end;
 
 function MaxCronLocksAvailableForTests(const aCron: TmaxCron): Boolean;
@@ -4456,7 +4490,7 @@ begin
 end;
 
 function TmaxCronEvent.ResolvePendingCronContinuation(const aNowUs, aNowBaseUtcMs: Int64;
-  const aHostZone: ICronZoneRules): Boolean;
+  const aHostZone: ICronZoneRules; const aExpectedHostZoneRev: Int64): Boolean;
 var
   lRearm: Boolean;
   lSearchBaseUtcMs: Int64;
@@ -4471,6 +4505,9 @@ begin
   fLock.Acquire;
   try
     repeat
+      if (aExpectedHostZoneRev <> 0) and (fSharedState <> nil) and
+        (fSharedState.GetCronHostZoneRevision <> aExpectedHostZoneRev) then
+        Exit(True);
       if (fScheduleKind <> TCronScheduleKind.Cron) or not HasCronScheduleWorkLocked or fPaused or
         (fContinuationKind = TCronContinuationKind.cckNone) then
         Exit(False);
@@ -4534,7 +4571,8 @@ begin
     (fDueHostZone <> aHostZone);
 end;
 
-procedure TmaxCronEvent.RefreshHostZone(const aHostZone: ICronZoneRules);
+procedure TmaxCronEvent.RefreshHostZone(const aHostZone: ICronZoneRules;
+  const aExpectedHostZoneRev: Int64);
 var
   lRearm: Boolean;
   lBaseUtcMs: Int64;
@@ -4549,6 +4587,9 @@ begin
   fLock.Acquire;
   try
     repeat
+      if (aExpectedHostZoneRev <> 0) and (fSharedState <> nil) and
+        (fSharedState.GetCronHostZoneRevision <> aExpectedHostZoneRev) then
+        Exit;
       if (fScheduleKind <> TCronScheduleKind.Cron) or not HasCronScheduleWorkLocked or fPaused or
         not IsDueHostZoneStaleLocked(aHostZone) or
         (fNextDueUtcMs = Low(Int64)) then Exit;
@@ -4570,7 +4611,7 @@ begin
   end;
 end;
 
-procedure TmaxCron.RefreshCronHostZone(const aHostZone: ICronZoneRules);
+function TmaxCron.RefreshCronHostZone(const aHostZone: ICronZoneRules; out aHostZoneRev: Int64): Boolean;
 var
   lItems: TArray<IMaxCronEvent>;
   lEvent: TmaxCronEvent;
@@ -4581,13 +4622,20 @@ var
   lCommitted: Boolean;
   i: Integer;
 begin
+  Result := False;
+  aHostZoneRev := 0;
   lItems := nil;
   lSharedState := nil;
   Supports(fSharedState, ICronSharedState, lSharedState);
   lObservedRev := 0;
   fItemsLock.Acquire;
   try
-    if (fCronHostZone = aHostZone) and not fCronHostZoneRefreshPending then Exit;
+    if (fCronHostZone = aHostZone) and not fCronHostZoneRefreshPending then
+    begin
+      if lSharedState <> nil then
+        aHostZoneRev := lSharedState.GetCronHostZoneRevision;
+      Exit(True);
+    end;
     // Mark refresh pending and bump the host-zone revision before releasing fItemsLock
     // so concurrent staged searches (e.g. Run on a disabled LOCAL event) invalidate and
     // re-stage with the new zone, and interrupted or superseded passes remain retryable.
@@ -4604,7 +4652,12 @@ begin
   lCommitted := False;
   try
     for i := 0 to High(lItems) do
-      if TryGetCronEvent(lItems[i], lEvent) then lEvent.RefreshHostZone(aHostZone);
+    begin
+      if (lSharedState <> nil) and (lSharedState.GetCronHostZoneRevision <> lObservedRev) then
+        Exit(False);
+      if TryGetCronEvent(lItems[i], lEvent) then
+        lEvent.RefreshHostZone(aHostZone, lObservedRev);
+    end;
     lNewZone := aHostZone;
     lDeferredZones := Default(TCronDeferredZones);
     fItemsLock.Acquire;
@@ -4613,6 +4666,8 @@ begin
       begin
         lDeferredZones.MoveIntoLocked(fCronHostZone, lNewZone);
         fCronHostZoneRefreshPending := False;
+        aHostZoneRev := lObservedRev;
+        Result := True;
       end;
       TInterlocked.Exchange(fHeapDirty, 1);
       lCommitted := True;
@@ -9010,6 +9065,7 @@ var
   lLimit: LongWord;
   lCheckUs, lValidToUs, lSavedNextUs, lIntervalUs, lCandidateUtcUs, lCronBaseUtcMs: Int64;
   lIntervalAnchorUtcUs, lAnchorClockUtcUs, lRestoredLastDueUtcMs: Int64;
+  lCurHostZoneRev, lAnchorHostZoneRev, lRestoredLastDueHostRev: Int64;
   lAnchorValidFrom, lAnchorValidTo: TDateTime;
   lAnchorIntervalMs: Cardinal;
   lZone: ICronZoneRules;
@@ -9032,6 +9088,8 @@ begin
   lAnchorClockUtcUs := 0;
   lCronBaseUtcMs := 0;
   lRestoredLastDueUtcMs := Low(Int64);
+  lAnchorHostZoneRev := 0;
+  lRestoredLastDueHostRev := 0;
   lAnchorValidFrom := 0;
   lAnchorValidTo := 0;
   lAnchorIntervalMs := 0;
@@ -9086,9 +9144,14 @@ begin
         else if lClockKind = sckUtc then lClockKind := sckMonoUtc;
       end;
       if not ScheduleClockReadyLocked(lClockKind, lSample, aItemsLock) then Continue;
+      if fSharedState <> nil then
+        lCurHostZoneRev := fSharedState.GetCronHostZoneRevision
+      else
+        lCurHostZoneRev := 0;
       if aState.Enabled and not aState.Paused and (lCheckUs > 0) and (aState.LastExecution > 0) and
-        not lHasRestoredLastDue then
+        (not lHasRestoredLastDue or (lRestoredLastDueHostRev <> lCurHostZoneRev)) then
       begin
+        lRestoredLastDueHostRev := lCurHostZoneRev;
         fLock.Release;
         if aItemsLock <> nil then aItemsLock.Release;
         try
@@ -9114,7 +9177,7 @@ begin
           if lNeedsAnchor and (not lIntervalAnchorReady or
             (lAnchorValidFrom <> FValidFrom) or (lAnchorValidTo <> FValidTo) or
             (lAnchorIntervalMs <> fIntervalMs) or (lAnchorClockUtcUs <> lSample.Clock.UtcUs) or
-            (lAnchorHasSavedDue <> lUseSavedDue)) then
+            (lAnchorHasSavedDue <> lUseSavedDue) or (lAnchorHostZoneRev <> lCurHostZoneRev)) then
           begin
             // Resolve restored interval wall conversion and validity anchor outside both
             // registry and event locks, then loop back to revalidate captured state.
@@ -9123,6 +9186,7 @@ begin
             lAnchorIntervalMs := fIntervalMs;
             lAnchorClockUtcUs := lSample.Clock.UtcUs;
             lAnchorHasSavedDue := lUseSavedDue;
+            lAnchorHostZoneRev := lCurHostZoneRev;
             fLock.Release;
             if aItemsLock <> nil then aItemsLock.Release;
             try
@@ -10047,6 +10111,7 @@ var
   lStartTicks: Int64;
   lWallUs: TCronInstantUs;
   lHostZone: ICronZoneRules;
+  lHostZoneRev: Int64;
 begin
   if IsShutdownRequested then
     Exit;
@@ -10054,7 +10119,12 @@ begin
   CronBeginZonePeriodMemo;
   try
     lHostZone := CronSystemZoneRules;
-    RefreshCronHostZone(lHostZone);
+    while not RefreshCronHostZone(lHostZone, lHostZoneRev) do
+    begin
+      if IsShutdownRequested then
+        Exit;
+      lHostZone := CronSystemZoneRules;
+    end;
     lDueCount := 0;
     lEventCount := 0;
     lWallUs := SchedulerUtcNowUs;
@@ -10081,22 +10151,22 @@ begin
 
     case fSchedulerEngine of
       TSchedulerEngine.seHeap:
-        DoTickAtHeap(aNowUtcUs, lHostZone, lDueCount, aDispatchError);
+        DoTickAtHeap(aNowUtcUs, lHostZone, lHostZoneRev, lDueCount, aDispatchError);
       TSchedulerEngine.seShadow:
         begin
           ValidateShadowParity(aNowUtcUs);
-          DoTickAtHeap(aNowUtcUs, lHostZone, lDueCount, aDispatchError);
+          DoTickAtHeap(aNowUtcUs, lHostZone, lHostZoneRev, lDueCount, aDispatchError);
           lEngineUsed := TSchedulerEngine.seHeap;
         end;
       TSchedulerEngine.seAuto:
         case lEngineUsed of
           TSchedulerEngine.seHeap:
-            DoTickAtHeap(aNowUtcUs, lHostZone, lDueCount, aDispatchError);
+            DoTickAtHeap(aNowUtcUs, lHostZone, lHostZoneRev, lDueCount, aDispatchError);
         else
-          DoTickAtScan(aNowUtcUs, lHostZone, lDueCount, aDispatchError);
+          DoTickAtScan(aNowUtcUs, lHostZone, lHostZoneRev, lDueCount, aDispatchError);
         end;
     else
-      DoTickAtScan(aNowUtcUs, lHostZone, lDueCount, aDispatchError);
+      DoTickAtScan(aNowUtcUs, lHostZone, lHostZoneRev, lDueCount, aDispatchError);
     end;
 
     if aDispatchError <> nil then
@@ -10120,7 +10190,7 @@ begin
 end;
 
 procedure TmaxCron.DoTickAtScan(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
-  out aDueCount: Integer; var aDispatchError: TObject);
+  const aHostZoneRev: Int64; out aDueCount: Integer; var aDispatchError: TObject);
 var
   x: Integer;
   lSnapshot: TArray<IMaxCronEvent>;
@@ -10152,7 +10222,7 @@ begin
           if lDueAtUs <= aNowUs then
             Inc(aDueCount);
         end;
-        lEvent.checkTimer(aNowUs, aHostZone, aDispatchError);
+        lEvent.checkTimer(aNowUs, aHostZone, aHostZoneRev, aDispatchError);
       end;
   finally
     if lDepthIncreased then
@@ -10163,7 +10233,7 @@ begin
 end;
 
 procedure TmaxCron.DoTickAtHeap(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
-  out aDueCount: Integer; var aDispatchError: TObject);
+  const aHostZoneRev: Int64; out aDueCount: Integer; var aDispatchError: TObject);
 type
   THeapRescheduleEntry = record
     Event: TmaxCronEvent;
@@ -10247,7 +10317,7 @@ begin
     begin
       Inc(aDueCount);
       lDueEvent := lDueEvents[lIndex];
-      lDueEvent.checkTimer(aNowUs, aHostZone, aDispatchError);
+      lDueEvent.checkTimer(aNowUs, aHostZone, aHostZoneRev, aDispatchError);
       if not lDueEvent.TryGetHeapScheduleSnapshot(lId, lDueAtUs) then
         Continue;
 
@@ -14822,7 +14892,8 @@ begin
   end;
 end;
 
-procedure TmaxCronEvent.checkTimer(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules; var aDispatchError: TObject);
+procedure TmaxCronEvent.checkTimer(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
+  const aExpectedHostZoneRev: Int64; var aDispatchError: TObject);
 var
   lOnEvent: TmaxCronNotifyEvent;
   lOnProc: TmaxCronNotifyProc;
@@ -14849,18 +14920,24 @@ begin
 
   fLock.Acquire;
   try
+    if (aExpectedHostZoneRev <> 0) and (fSharedState <> nil) and
+      (fSharedState.GetCronHostZoneRevision <> aExpectedHostZoneRev) then
+      Exit;
     if (fScheduleKind <> TCronScheduleKind.Cron) or not HasCronScheduleWorkLocked or fPaused then Exit;
     lNeedRefresh := IsDueHostZoneStaleLocked(aHostZone);
   finally
     fLock.Release;
   end;
   if lNeedRefresh then
-    RefreshHostZone(aHostZone);
+    RefreshHostZone(aHostZone, aExpectedHostZoneRev);
 
-  if ResolvePendingCronContinuation(aNowUs, lNowBaseUtcMs, aHostZone) then Exit;
+  if ResolvePendingCronContinuation(aNowUs, lNowBaseUtcMs, aHostZone, aExpectedHostZoneRev) then Exit;
 
   fLock.Acquire;
   try
+    if (aExpectedHostZoneRev <> 0) and (fSharedState <> nil) and
+      (fSharedState.GetCronHostZoneRevision <> aExpectedHostZoneRev) then
+      Exit;
     if (fScheduleKind <> TCronScheduleKind.Cron) or not HasCronScheduleWorkLocked or fPaused then Exit;
     if fContinuationKind <> TCronContinuationKind.cckNone then Exit;
     if fNextDueUtcMs = Low(Int64) then Exit;
@@ -14895,6 +14972,12 @@ begin
     fLock.Acquire;
     try
       repeat
+        if (aExpectedHostZoneRev <> 0) and (fSharedState <> nil) and
+          (fSharedState.GetCronHostZoneRevision <> aExpectedHostZoneRev) then
+        begin
+          lShouldExit := True;
+          Break;
+        end;
         if (fScheduleKind <> TCronScheduleKind.Cron) or not HasCronScheduleWorkLocked or
           fPaused or (fCronSelectedSeq <> 0) then
         begin
@@ -14994,7 +15077,7 @@ begin
 
     if lHasContinuation then
     begin
-      ResolvePendingCronContinuation(aNowUs, lNowBaseUtcMs, aHostZone);
+      ResolvePendingCronContinuation(aNowUs, lNowBaseUtcMs, aHostZone, aExpectedHostZoneRev);
       Exit;
     end;
     if lShouldExit then Exit;
