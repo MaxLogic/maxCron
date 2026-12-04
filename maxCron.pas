@@ -3615,8 +3615,10 @@ function TmaxCronEvent.StageIntervalAnchorLocked(const aCandidateUtcUs: Int64;
   const aValidFrom, aValidTo: TDateTime; var aStaged: TCronStagedIntervalAnchor;
   const aItemsLock: TCriticalSection): Boolean;
 var
+  lZone: ICronZoneRules;
   lWindow: TCronIntervalWindow;
   lHostZoneRev: Int64;
+  lError: TCronCleanupError;
 begin
   if fSharedState <> nil then
     lHostZoneRev := fSharedState.GetCronHostZoneRevision
@@ -3629,19 +3631,34 @@ begin
   aStaged.ValidTo := aValidTo;
   aStaged.CandidateUtcUs := aCandidateUtcUs;
   aStaged.HostZoneRevision := lHostZoneRev;
+  lZone := nil;
+  lWindow := Default(TCronIntervalWindow);
+  lError := Default(TCronCleanupError);
   fLock.Release;
   if aItemsLock <> nil then aItemsLock.Release;
   try
-    lWindow := CronIntervalWindow(CronSystemZoneRules, aStaged.ValidFrom, aStaged.ValidTo);
     try
+      lZone := CronSystemZoneRules;
+      lWindow := CronIntervalWindow(lZone, aStaged.ValidFrom, aStaged.ValidTo);
       aStaged.AnchorUs := CronIntervalAnchorUs(lWindow, aStaged.CandidateUtcUs);
-    finally
-      lWindow.Zone := nil;
+    except
+      lError.Capture;
+    end;
+    try
+      Finalize(lWindow.Zone);
+    except
+      lError.Capture;
+    end;
+    try
+      Finalize(lZone);
+    except
+      lError.Capture;
     end;
   finally
     if aItemsLock <> nil then aItemsLock.Acquire;
     fLock.Acquire;
   end;
+  lError.RaiseIfAny;
   aStaged.Ready := True;
   Result := False;
 end;
@@ -3650,10 +3667,12 @@ function TmaxCronEvent.StageExpiredIntervalTicketsLocked(const aValidFrom, aVali
   var aStaged: TCronStagedExpiredTickets): Boolean;
 var
   lInputs: TArray<TCronSaveEligibilityInput>;
+  lZone: ICronZoneRules;
   lWindow: TCronIntervalWindow;
   lEntry: TCronSettleEntry;
   lCurHostZoneRev: Int64;
   lNeedZone: Boolean;
+  lError: TCronCleanupError;
   i: Integer;
 begin
   if (aValidFrom = 0) and (aValidTo = 0) then
@@ -3708,10 +3727,14 @@ begin
       lInputs[i].SlotMs := CronFloorDiv(lEntry.DueUtcUs, cCronUsPerMs);
     end;
   end;
+  lZone := nil;
+  lWindow := Default(TCronIntervalWindow);
+  lError := Default(TCronCleanupError);
   fLock.Release;
   try
-    lWindow := CronIntervalWindow(CronSystemZoneRules, aStaged.ValidFrom, aStaged.ValidTo);
     try
+      lZone := CronSystemZoneRules;
+      lWindow := CronIntervalWindow(lZone, aStaged.ValidFrom, aStaged.ValidTo);
       SetLength(aStaged.Eligible, Length(lInputs));
       for i := 0 to High(lInputs) do
         if lInputs[i].NeedsCheck then
@@ -3719,12 +3742,23 @@ begin
             lWindow, lInputs[i].BatchAnchorMs, lInputs[i].SlotMs, aStaged.IntervalMs)
         else
           aStaged.Eligible[i] := False;
-    finally
-      lWindow.Zone := nil;
+    except
+      lError.Capture;
+    end;
+    try
+      Finalize(lWindow.Zone);
+    except
+      lError.Capture;
+    end;
+    try
+      Finalize(lZone);
+    except
+      lError.Capture;
     end;
   finally
     fLock.Acquire;
   end;
+  lError.RaiseIfAny;
   aStaged.Ready := True;
   Result := False;
 end;
@@ -3737,6 +3771,7 @@ var
   lProxy: TCronSearchProxy;
   lRearmHostZone: ICronZoneRules;
   lRearmResolveFromUtcMs: Int64;
+  lError: TCronCleanupError;
 begin
   if aStaged.Ready and SameClockStateLocked(aStaged.State) and
     (aStaged.BaseUtcMs = aBaseUtcMs) and (aStaged.RetryBaseUtcMs = aRetryBaseUtcMs) and
@@ -3772,20 +3807,31 @@ begin
     lRearmHostZone := fDueHostZone;
     lRearmResolveFromUtcMs := fResolveFromUtcMs;
   end;
+  lError := Default(TCronCleanupError);
   fLock.Release;
   if aItemsLock <> nil then aItemsLock.Release;
   try
     try
       aStaged.Outcome := lProxy.ExecuteSearch(aBaseUtcMs, aRetryBaseUtcMs, aContinuationKind,
         aUseRearmCursor, lRearmHostZone, lRearmResolveFromUtcMs, aOverrides.HostZone, aConvertUtcMs);
-    finally
-      lRearmHostZone := nil;
+    except
+      lError.Capture;
+    end;
+    try
+      Finalize(lRearmHostZone);
+    except
+      lError.Capture;
+    end;
+    try
       lProxy.Free;
+    except
+      lError.Capture;
     end;
   finally
     if aItemsLock <> nil then aItemsLock.Acquire;
     fLock.Acquire;
   end;
+  lError.RaiseIfAny;
   aStaged.Ready := True;
   Result := False;
 end;
@@ -3812,6 +3858,7 @@ function TmaxCronEvent.StageCronTicketEligibleLocked(const aTicket: TCronDispatc
 var
   lProxy: TCronSearchProxy;
   lCurHostZoneRev: Int64;
+  lError: TCronCleanupError;
 begin
   if fSharedState <> nil then
     lCurHostZoneRev := fSharedState.GetCronHostZoneRevision
@@ -3837,16 +3884,23 @@ begin
   aStaged.ScheduledUtcUs := aTicket.ScheduledUtcUs;
   aStaged.HostZoneRevision := lCurHostZoneRev;
   lProxy := TCronSearchProxy.CreateSnapshotLocked(Self, Default(TCronSearchOverrides));
+  lError := Default(TCronCleanupError);
   fLock.Release;
   try
     try
       aStaged.Eligible := lProxy.CheckTicketEligible(aStaged.ScheduledUtcUs);
-    finally
+    except
+      lError.Capture;
+    end;
+    try
       lProxy.Free;
+    except
+      lError.Capture;
     end;
   finally
     fLock.Acquire;
   end;
+  lError.RaiseIfAny;
   aStaged.Ready := True;
   Result := False;
 end;
@@ -3859,6 +3913,7 @@ var
   lProxy: TCronSearchProxy;
   lCurrentNext: TDateTime;
   lCurrentCont: TCronContinuationKind;
+  lError: TCronCleanupError;
 begin
   if aPrepared and SameClockStateLocked(aDueState) then
     Exit(True);
@@ -3866,19 +3921,26 @@ begin
   lCurrentNext := fNextSchedule;
   lCurrentCont := fContinuationKind;
   lProxy := TCronSearchProxy.CreateSnapshotLocked(Self, Default(TCronSearchOverrides));
+  lError := Default(TCronCleanupError);
   fLock.Release;
   if aItemsLock <> nil then aItemsLock.Release;
   try
     try
       aHasSavedDue := lProxy.ExecutePrepareRestoredDue(aNext, aLast, aNeedsResolve,
         lCurrentNext, lCurrentCont, aDue);
-    finally
+    except
+      lError.Capture;
+    end;
+    try
       lProxy.Free;
+    except
+      lError.Capture;
     end;
   finally
     if aItemsLock <> nil then aItemsLock.Acquire;
     fLock.Acquire;
   end;
+  lError.RaiseIfAny;
   aPrepared := True;
   Result := False;
 end;
@@ -4198,7 +4260,6 @@ begin
   lInvokeMode := TmaxCronInvokeMode.imMainThread;
   lSnapInvokeMode := TmaxCronInvokeMode.imDefault;
   lSnapMisfire := mpDefault;
-  lFires := 0;
   lSnapIntervalMs := 0;
   lSnapFixedDelay := False;
   lSnapValidFrom := 0;
@@ -4381,14 +4442,6 @@ begin
     finally
       fLock.Release;
     end;
-    if lDeferredZones.Count > 0 then
-    try
-      lDeferredZones.ReleaseAll;
-    except
-      for i := 1 to lFires do
-        FinishDispatch(lTickets[i - 1], False);
-      raise;
-    end;
 
     lInvokeMode := lSnapInvokeMode;
     if lInvokeMode = TmaxCronInvokeMode.imDefault then
@@ -4417,10 +4470,18 @@ begin
         lPeriod := lWindow.Zone.GetPeriod(CronFloorDiv(lLastUtcUs, cCronUsPerMs));
       end;
     finally
-      lWindow.Zone := nil;
+      Finalize(lWindow.Zone);
     end;
     lHasPick := True;
   until False;
+  if lDeferredZones.Count > 0 then
+  try
+    lDeferredZones.ReleaseAll;
+  except
+    for i := 1 to lFires do
+      FinishDispatch(lTickets[i - 1], False);
+    raise;
+  end;
   {$IFDEF MAXCRON_TESTS}
   if Assigned(gMaxCronAdmissionHook) then
     gMaxCronAdmissionHook(Self, cCronAfterIntervalSelectForTests);
@@ -4640,6 +4701,7 @@ begin
     ApplyCronSearchOutcomeLocked(lStaged.Outcome, lDeferredZones);
     ApplyCronSearchResultLocked(lStaged.Outcome.FindResult, lRearm,
       @lDeferredZones, aNowBaseUtcMs * cCronUsPerMs);
+    MarkSchedulerHeapDirty;
     Result := True;
   finally
     fLock.Release;
@@ -4720,6 +4782,7 @@ begin
     ApplyCronSearchOutcomeLocked(lStaged.Outcome, lDeferredZones);
     ApplyCronSearchResultLocked(lStaged.Outcome.FindResult, lRearm,
       @lDeferredZones, lBaseUtcMs * cCronUsPerMs);
+    MarkSchedulerHeapDirty;
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
@@ -4920,11 +4983,11 @@ begin
       SetIntervalWakeLocked(0, False);
     end else if HasDetachedPendingLocked then
       PublishIntervalWakeLocked;
+    MarkSchedulerHeapDirty;
   finally
     fLock.Release;
     AwaitRecoveryCommits;
   end;
-  MarkSchedulerHeapDirty;
   Result := True;
 end;
 
@@ -5025,13 +5088,13 @@ begin
       if fSharedState <> nil then
         fSharedState.MarkIntervalWakesDirty;
     end;
+    MarkSchedulerHeapDirty;
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
     lCronStaged.Outcome.EventZone := nil;
     lCronStaged.Outcome.DueHostZone := nil;
   end;
-  MarkSchedulerHeapDirty;
   Result := True;
 end;
 
@@ -5411,10 +5474,12 @@ end;
 
 procedure TmaxCronEvent.SetScope(const aValue: TmaxCronEventScope);
 var
-  lHasCoordinator, lRequestRecovery, lChanged: Boolean;
+  lHasCoordinator, lRequestRecovery, lChanged, lCommitted: Boolean;
   lDeferredZones: TCronDeferredZones;
 begin
   lDeferredZones := Default(TCronDeferredZones);
+  lRequestRecovery := False;
+  lCommitted := False;
   fLock.Acquire;
   try
     lHasCoordinator := (aValue = esShared) and (fSharedState <> nil) and fSharedState.HasRunCoordinator;
@@ -5433,12 +5498,16 @@ begin
     lRequestRecovery := (aValue = esShared) and lChanged and FEnabled;
     fScope := aValue;
     if (aValue = esShared) and not lHasCoordinator then CancelPendingRearmLocked(@lDeferredZones);
+    lCommitted := True;
   finally
     fLock.Release;
+    if lCommitted then
+    begin
+      AwaitRecoveryCommits;
+      if lRequestRecovery then RequestSharedRecoveryCheck;
+    end;
     lDeferredZones.ReleaseAll;
   end;
-  AwaitRecoveryCommits;
-  if lRequestRecovery then RequestSharedRecoveryCheck;
 end;
 
 function TmaxCronEvent.GetCrashPolicy: TmaxCronCrashPolicy;
@@ -5475,13 +5544,15 @@ end;
 
 function TmaxCronEvent.Run: IMaxCronEvent;
 var
-  lShared: Boolean;
+  lShared, lCommitted: Boolean;
   lSample: TCronScheduleClock;
   lIntervalAnchor: TCronStagedIntervalAnchor;
   lCronStaged: TCronStagedCronSearch;
   lDeferredZones: TCronDeferredZones;
   lBaseUtcMs, lValidToUs: Int64;
 begin
+  lShared := False;
+  lCommitted := False;
   lSample := Default(TCronScheduleClock);
   lIntervalAnchor := Default(TCronStagedIntervalAnchor);
   lCronStaged := Default(TCronStagedCronSearch);
@@ -5528,20 +5599,21 @@ begin
       ApplyCronSearchOutcomeLocked(lCronStaged.Outcome, lDeferredZones);
       ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False,
         @lDeferredZones, lBaseUtcMs * cCronUsPerMs);
-      MarkSchedulerHeapDirty;
     end;
+    MarkSchedulerHeapDirty;
+    lCommitted := True;
   finally
     fLock.Release;
+    if lCommitted and lShared then RequestSharedRecoveryCheck;
     lDeferredZones.ReleaseAll;
     lCronStaged.Outcome.EventZone := nil;
     lCronStaged.Outcome.DueHostZone := nil;
   end;
-  if lShared then RequestSharedRecoveryCheck;
 end;
 
 procedure TmaxCronEvent.SetEnabled(const Value: Boolean);
 var
-  lShared: Boolean;
+  lShared, lCommitted: Boolean;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
   lIntervalAnchor: TCronStagedIntervalAnchor;
@@ -5549,6 +5621,8 @@ var
   lDeferredZones: TCronDeferredZones;
   lBaseUtcMs, lValidToUs: Int64;
 begin
+  lShared := False;
+  lCommitted := False;
   lSample := Default(TCronScheduleClock);
   lIntervalAnchor := Default(TCronStagedIntervalAnchor);
   lCronStaged := Default(TCronStagedCronSearch);
@@ -5620,7 +5694,6 @@ begin
         ApplyCronSearchOutcomeLocked(lCronStaged.Outcome, lDeferredZones);
         ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False,
           @lDeferredZones, lBaseUtcMs * cCronUsPerMs);
-        MarkSchedulerHeapDirty;
       end;
     end else begin
       FEnabled := False;
@@ -5636,16 +5709,16 @@ begin
       end else
         PublishIntervalWakeLocked;
     end;
+    MarkSchedulerHeapDirty;
+    lCommitted := True;
   finally
     fLock.Release;
+    if not Value then AwaitRecoveryCommits;
+    if lCommitted and Value and lShared then RequestSharedRecoveryCheck;
     lDeferredZones.ReleaseAll;
     lCronStaged.Outcome.EventZone := nil;
     lCronStaged.Outcome.DueHostZone := nil;
-    if not Value then AwaitRecoveryCommits;
   end;
-
-  MarkSchedulerHeapDirty;
-  if Value and lShared then RequestSharedRecoveryCheck;
 end;
 
 function TmaxCronEvent.BuildCronSchedulerLocked(const aPlan: string; const aDialect: TmaxCronDialect;
@@ -6273,9 +6346,9 @@ begin
     StopLocked(@lDeferredZones);
   finally
     fLock.Release;
+    AwaitRecoveryCommits;
     lDeferredZones.ReleaseAll;
   end;
-  AwaitRecoveryCommits;
 end;
 
 { TSchEventList }
@@ -9302,10 +9375,12 @@ var
   lAnchorValidFrom, lAnchorValidTo: TDateTime;
   lAnchorIntervalMs: Cardinal;
   lZone: ICronZoneRules;
+  lIntervalWindow: TCronIntervalWindow;
   lDeferredZones: TCronDeferredZones;
   lCronStaged: TCronStagedCronSearch;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
+  lError: TCronCleanupError;
 begin
   lSample := Default(TCronScheduleClock);
   lSavedCronDue := Default(TCronRestoredDue);
@@ -9420,11 +9495,14 @@ begin
             lAnchorClockUtcUs := lSample.Clock.UtcUs;
             lAnchorHasSavedDue := lUseSavedDue;
             lAnchorHostZoneRev := lCurHostZoneRev;
+            lZone := nil;
+            lIntervalWindow := Default(TCronIntervalWindow);
+            lError := Default(TCronCleanupError);
             fLock.Release;
             if aItemsLock <> nil then aItemsLock.Release;
             try
-              lZone := CronSystemZoneRules;
               try
+                lZone := CronSystemZoneRules;
                 lIntervalUs := Int64(lAnchorIntervalMs) * cCronUsPerMs;
                 if lCheckUs > 0 then
                   lCandidateUtcUs := ClampRestoredIntervalDue(lCheckUs + lIntervalUs, lAnchorClockUtcUs + lIntervalUs)
@@ -9434,15 +9512,26 @@ begin
                     lSavedNextUs - UtcUsToWallUsWithZone(lAnchorClockUtcUs, lZone), lIntervalUs)
                 else
                   lCandidateUtcUs := lAnchorClockUtcUs + lIntervalUs;
-                lIntervalAnchorUtcUs := CronIntervalAnchorUs(
-                  CronIntervalWindow(lZone, lAnchorValidFrom, lAnchorValidTo), lCandidateUtcUs);
-              finally
-                lZone := nil;
+                lIntervalWindow := CronIntervalWindow(lZone, lAnchorValidFrom, lAnchorValidTo);
+                lIntervalAnchorUtcUs := CronIntervalAnchorUs(lIntervalWindow, lCandidateUtcUs);
+              except
+                lError.Capture;
+              end;
+              try
+                Finalize(lIntervalWindow.Zone);
+              except
+                lError.Capture;
+              end;
+              try
+                Finalize(lZone);
+              except
+                lError.Capture;
               end;
             finally
               if aItemsLock <> nil then aItemsLock.Acquire;
               fLock.Acquire;
             end;
+            lError.RaiseIfAny;
             lIntervalAnchorReady := True;
             Continue;
           end;
@@ -14833,8 +14922,10 @@ var
     lCheckValidFrom, lCheckValidTo, lSnapValidFrom, lSnapValidTo: TDateTime;
     lCheckIntervalMs, lSnapIntervalMs: Cardinal;
     lCheckAnchorMs, lCheckSlotMs, lSnapAnchorMs, lSnapSlotMs, lCurHostZoneRev, lSnapHostZoneRev: Int64;
+    lZone: ICronZoneRules;
     lIntervalWindow: TCronIntervalWindow;
     lCronElig: TCronStagedTicketEligibility;
+    lError: TCronCleanupError;
   begin
     lCronElig := Default(TCronStagedTicketEligibility);
     lHasIntervalZone := False;
@@ -14883,18 +14974,33 @@ var
           end;
         end;
         if not lNeedIntervalZone then Break;
+        lZone := nil;
+        lIntervalWindow := Default(TCronIntervalWindow);
+        lError := Default(TCronCleanupError);
         fLock.Release;
         try
-          lIntervalWindow := CronIntervalWindow(CronSystemZoneRules, lSnapValidFrom, lSnapValidTo);
           try
+            lZone := CronSystemZoneRules;
+            lIntervalWindow := CronIntervalWindow(lZone, lSnapValidFrom, lSnapValidTo);
             lIntervalZoneEligible := CronIntervalSlotEligible(
               lIntervalWindow, lSnapAnchorMs, lSnapSlotMs, lSnapIntervalMs);
-          finally
-            lIntervalWindow.Zone := nil;
+          except
+            lError.Capture;
+          end;
+          try
+            Finalize(lIntervalWindow.Zone);
+          except
+            lError.Capture;
+          end;
+          try
+            Finalize(lZone);
+          except
+            lError.Capture;
           end;
         finally
           fLock.Acquire;
         end;
+        lError.RaiseIfAny;
         lHasIntervalZone := True;
       until False;
       // Admission and permit acquisition can both precede a schedule edit.

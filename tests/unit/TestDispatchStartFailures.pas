@@ -6912,6 +6912,110 @@ begin
         end;
         lEvent := nil;
       end;
+
+      // Scenario S5f: a throwing zone _Release during Resume's post-commit deferred cleanup
+      // must still leave the heap marked dirty so subsequent due ticks fire (instead of
+      // delivering 0 callbacks while reporting Enabled=True and Paused=False); and a
+      // throwing zone _Release during unlocked staging must always re-acquire fLock cleanly.
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lReleaseThrowArmed := 0;
+      lEvent := nil;
+      lCron := nil;
+      try
+        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+          TThrowingReleaseZoneRules.Create(
+            CreateCronZone('s5f-utc0', TCronFixedZoneSource.Create(0)),
+            function: Boolean
+            var
+              lMode: Integer;
+            begin
+              Result := False;
+              if lEvent = nil then Exit;
+              lMode := TInterlocked.CompareExchange(lReleaseThrowArmed, 0, 0);
+              if (lMode = 1) and (not lEvent.Paused) then
+                Result := TInterlocked.CompareExchange(lReleaseThrowArmed, 0, 1) = 1
+              else if (lMode = 2) and lEvent.Paused then
+                Result := TInterlocked.CompareExchange(lReleaseThrowArmed, 0, 2) = 2;
+            end)));
+        lCron := TmaxCron.Create(ctPortable);
+        lEvent := lCron.Add('resume-release-throw-heap', '* * * * * * * 0',
+          procedure(aSender: IMaxCronEvent)
+          begin
+            TInterlocked.Increment(lCalls);
+          end);
+        lEvent.InvokeMode := imMainThread;
+        lEvent.MisfirePolicy := mpSkip;
+        lEvent.Run;
+        // Prime heap at T+0s, pause, then tick at T+1s so heap drops the paused event.
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.IsTrue(lEvent.Pause, 'Scenario S5f pause');
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.IsTrue(lEvent.Enabled and lEvent.Paused, 'Scenario S5f expected enabled+paused');
+        Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0), 'Scenario S5f paused tick calls');
+        // Part 1: trigger throwing _Release in Resume's post-commit deferred cleanup (after fPaused := False).
+        TInterlocked.Exchange(lReleaseThrowArmed, 1);
+        lManualOk := False;
+        try
+          lEvent.Resume;
+        except
+          on E: EAdmissionFailure do
+            lManualOk := E.Message = 'retired target release boom';
+        end;
+        TInterlocked.Exchange(lReleaseThrowArmed, 0);
+        Assert.IsTrue(lManualOk, 'Scenario S5f Part 1 expected throwing zone release during Resume');
+        Assert.IsTrue(lEvent.Enabled and (not lEvent.Paused),
+          'Scenario S5f Part 1 expected enabled and unpaused after Resume commit');
+        // Three subsequent due ticks must deliver all 3 callbacks in heap mode.
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.AreEqual(3, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario S5f Part 1 missed due callbacks after Resume release exception in heap mode');
+        // Part 2: trigger throwing _Release during unlocked StageCronSearchLocked before commit;
+        // fLock must be re-acquired cleanly on unwind and a subsequent Resume must succeed.
+        Assert.IsTrue(lEvent.Pause, 'Scenario S5f Part 2 pause');
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        TInterlocked.Exchange(lReleaseThrowArmed, 2);
+        lManualOk := False;
+        try
+          lEvent.Resume;
+        except
+          on E: EAdmissionFailure do
+            lManualOk := E.Message = 'retired target release boom';
+        end;
+        TInterlocked.Exchange(lReleaseThrowArmed, 0);
+        Assert.IsTrue(lManualOk, 'Scenario S5f Part 2 expected throwing zone release during staging');
+        Assert.IsTrue(lEvent.Enabled and lEvent.Paused,
+          'Scenario S5f Part 2 expected event to remain paused after pre-commit staging failure');
+        Assert.IsTrue(lEvent.Resume, 'Scenario S5f Part 2 retry Resume after staging failure');
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.AreEqual(4, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario S5f Part 2 expected callback after retry Resume');
+        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S5f shutdown');
+      finally
+        TInterlocked.Exchange(lReleaseThrowArmed, 0);
+        if lCron <> nil then
+        begin
+          lCron.Shutdown(5000, spWait);
+          lCron.Free;
+          lCron := nil;
+        end;
+        lEvent := nil;
+      end;
     finally
       lZoneProbeArmed := False;
       if lCron <> nil then
