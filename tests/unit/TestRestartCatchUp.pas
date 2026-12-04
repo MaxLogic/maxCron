@@ -6607,6 +6607,137 @@ begin
     lEntered1.Free;
   end;
 
+  // Part 5p-perf-serial: Serialized detached replay must admit thousands of journaled tickets
+  // in linear time without quadratically scanning already-reserved ledger entries.
+  Start;
+  lEntered1 := TEvent.Create(nil, True, False, '');
+  lPublisher := nil;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    lSeedRow := Default(TMaxCronPersistedEvent);
+    lSeedRow.Name := 'detached-serial-perf';
+    lSeedRow.EventPlan := '@every 1ms';
+    lSeedRow.Enabled := False;
+    lSeedRow.InvokeMode := imMainThread;
+    lSeedRow.OverlapMode := omSerialize;
+    lSeedRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    SetLength(lSeedRow.DetachedIntervalDueUtcMs, 16000);
+    for lPerfIndex := 0 to 15999 do
+      lSeedRow.DetachedIntervalDueUtcMs[lPerfIndex] := lBaseMs + Int64(lPerfIndex + 1);
+    fStore.Save([lSeedRow]);
+    lCallbackCount := 0;
+    SetLength(lSlots, 16000);
+    Assert.AreEqual(1, fCron.RestoreScheduleState(True,
+      procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        lEvent := aTarget;
+        aTarget.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          var
+            lRun: TMaxCronRunInfo;
+          begin
+            if not TryGetCurrentCronRun(lRun) then
+              raise Exception.Create('Part 5p-perf-serial missing run info');
+            lSlots[lCallbackCount] := lRun.ScheduledUtcUs;
+            Inc(lCallbackCount);
+          end;
+      end), 'Part 5p-perf-serial restore failed');
+    // Trigger detached replay from a worker thread so slot 0 queues to the main thread
+    // while all 15,999 serialized followers admit and enqueue during this single tick.
+    lPerfElapsedMs := 0;
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      var
+        lStart: UInt64;
+      begin
+        try
+          lStart := TThread.GetTickCount64;
+          fCron.TickAtUtcUs(fNow);
+          lPerfElapsedMs := TThread.GetTickCount64 - lStart;
+        finally
+          lEntered1.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    Assert.IsTrue(lEntered1.WaitFor(10000) = wrSignaled, 'Part 5p-perf-serial worker tick completed');
+    Assert.AreEqual(0, lCallbackCount,
+      'Part 5p-perf-serial queued head must remain pending until CheckSynchronize');
+    lPublisher.WaitFor;
+    FreeAndNil(lPublisher);
+    while lCallbackCount < 16000 do
+      if not CheckSynchronize(10) then Break;
+    Assert.AreEqual(16000, lCallbackCount, 'Part 5p-perf-serial expected all 16000 serialized deliveries');
+    for lPerfIndex := 0 to 15999 do
+    begin
+      lPerfExpectedUs := fBase + Int64(lPerfIndex + 1) * cCronUsPerMs;
+      Assert.AreEqual<Int64>(lPerfExpectedUs, lSlots[lPerfIndex],
+        'Part 5p-perf-serial delivery order mismatch');
+    end;
+    Assert.IsTrue(lPerfElapsedMs < 1500,
+      Format('Part 5p-perf-serial serialized detached admission regressed (%d ms)', [lPerfElapsedMs]));
+  finally
+    if lPublisher <> nil then
+    begin
+      lPublisher.WaitFor;
+      lPublisher.Free;
+    end;
+    while CheckSynchronize(0) do
+    begin
+      // Drain any residual queued callback before Finish.
+    end;
+    lEvent := nil;
+    Finish;
+    lEntered1.Free;
+  end;
+
+  // Part 5p-perf-cron: Ordinary cron ticks must reuse compiled inclusion/exclusion plans
+  // instead of reparsing EventPlan and ExceptPlan on every occurrence.
+  Start;
+  try
+    fEvent.TimeZoneId := 'UTC';
+    fEvent.InvokeMode := imMainThread;
+    fEvent.OverlapMode := omAllowOverlap;
+    fEvent.EventPlan :=
+      '* * * * * * * 0 | */2 * * * * * * 0 | 1-59/2 * * * * * * 0 | ' +
+      '*/3 * * * * * * 0 | */5 * * * * * * 0 | */7 * * * * * * 0';
+    fEvent.ExceptPlan :=
+      '0 0 1 1 * 2099 | 0 0 2 1 * 2099 | 0 0 3 1 * 2099 | ' +
+      '0 0 4 1 * 2099 | 0 0 5 1 * 2099 | 0 0 6 1 * 2099';
+    lCallbackCount := 0;
+    SetLength(lSlots, 4000);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lRun: TMaxCronRunInfo;
+      begin
+        if not TryGetCurrentCronRun(lRun) then
+          raise Exception.Create('Part 5p-perf-cron missing run info');
+        lSlots[lCallbackCount] := lRun.ScheduledUtcUs;
+        Inc(lCallbackCount);
+      end;
+    fEvent.Run;
+    lPerfStartTick := TThread.GetTickCount64;
+    for lPerfIndex := 0 to 3999 do
+    begin
+      Inc(fNow, cCronUsPerSecond);
+      Inc(fMono, cCronUsPerSecond);
+      fCron.TickAtUtcUs(fNow);
+    end;
+    lPerfElapsedMs := TThread.GetTickCount64 - lPerfStartTick;
+    Assert.AreEqual(4000, lCallbackCount, 'Part 5p-perf-cron expected 4000 cron deliveries');
+    for lPerfIndex := 0 to 3999 do
+    begin
+      lPerfExpectedUs := fBase + Int64(lPerfIndex + 1) * cCronUsPerSecond;
+      Assert.AreEqual<Int64>(lPerfExpectedUs, lSlots[lPerfIndex],
+        'Part 5p-perf-cron delivery order mismatch');
+    end;
+    Assert.IsTrue(lPerfElapsedMs < 1500,
+      Format('Part 5p-perf-cron multi-clause cron ticks regressed (%d ms)', [lPerfElapsedMs]));
+  finally
+    Finish;
+  end;
+
   // Part 5q: Inline omSerializeCoalesce head with a queued detached follower promotes the detached
   // follower on return so +3s coalesces over +2s; journal must match live and not emit +2s.
   Start;
