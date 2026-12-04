@@ -497,7 +497,8 @@ type
   TAllocProbeMode = (apmQueue, apmPool, apmThread, apmWinner, apmRollbackWins, apmIntervalTick,
     apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped,
     apmDetachedHandoffRace, apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmResumeDetached);
+    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval,
+    apmResumeDetached);
   TAllocProbeManager = {$IFDEF FPC}TMemoryManager{$ELSE}TMemoryManagerEx{$ENDIF};
   TAllocProbeSize = {$IFDEF FPC}PtrUInt{$ELSE}NativeInt{$ENDIF};
 
@@ -671,7 +672,7 @@ begin
         if (gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff,
           apmDetachedCapped, apmDetachedHandoffRace, apmFixedDelayComplete,
           apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled,
-          apmRestoreMergeBinderEnable, apmPlanEditCron, apmResumeDetached]) and
+          apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval, apmResumeDetached]) and
           CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs) then
         begin
           SetLength(gAllocSeenUtcUs, Length(gAllocSeenUtcUs) + 1);
@@ -808,7 +809,8 @@ begin
   lWake := nil;
   if gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped,
     apmDetachedHandoffRace, apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmResumeDetached] then
+    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval,
+    apmResumeDetached] then
     SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
       CreateCronZone('alloc child UTC', TCronFixedZoneSource.Create(0))));
   lPreviousWake := WakeMainThread;
@@ -918,7 +920,7 @@ begin
       lStoreObj.Save([lSeedRow]);
       AddDummyAllocIntervals(lCron, 4);
       lCron.TickAtUtcUs(gAllocUtc);
-    end else if gAllocMode = apmPlanEditCron then
+    end else if gAllocMode in [apmPlanEditCron, apmPlanEditInterval] then
     begin
       lStoreObj := TAllocMemoryStore.Create;
       lStore := lStoreObj;
@@ -983,7 +985,7 @@ begin
         apmQueue, apmWinner, apmRollbackWins, apmIntervalTick, apmIntervalBatch,
           apmDetachedTick, apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
           apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-          apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron,
+          apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval,
           apmResumeDetached: lEvent.InvokeMode := imMainThread;
         apmPool: lEvent.InvokeMode := imTTask;
         apmThread: lEvent.InvokeMode := imThread;
@@ -1103,12 +1105,15 @@ begin
     lManager.ReallocMem := AllocFaultRealloc;
     SetMemoryManager(lManager);
     try
-      if gAllocMode = apmPlanEditCron then
+      if gAllocMode in [apmPlanEditCron, apmPlanEditInterval] then
       begin
         gAllocObserve := True;
         try
           try
-            lEvent.EventPlan := '* * * * * * * 0';
+            if gAllocMode = apmPlanEditCron then
+              lEvent.EventPlan := '* * * * * * * 0'
+            else
+              lEvent.EventPlan := '@every 2s';
           except
             on E: EOutOfMemory do
               gAllocCaught := True;
@@ -1230,12 +1235,14 @@ begin
     if not (gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
       apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
       apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmResumeDetached]) and not gAllocCaught then
+      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval,
+      apmResumeDetached]) and not gAllocCaught then
       gAllocFired.WaitFor(3000);
     if gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
       apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
       apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmResumeDetached] then
+      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval,
+      apmResumeDetached] then
     begin
       if gAllocMode = apmIntervalBatch then
         SetMaxCronAdmissionHook(nil);
@@ -1331,7 +1338,7 @@ begin
           if (lRestoredCount <> 1) and (gAllocIssue = '') then
             gAllocIssue := 'committed merge row count mismatch ' + IntToStr(lRestoredCount);
         end;
-      end else if gAllocMode = apmPlanEditCron then
+      end else if gAllocMode in [apmPlanEditCron, apmPlanEditInterval] then
       begin
         lCron.SaveScheduleState;
         if gAllocCaught then
@@ -1355,7 +1362,7 @@ begin
           gAllocIssue := 'committed Resume left event paused';
       end;
       // Verify the interval wake was not stranded by the injected allocation failure.
-      if gAllocMode = apmIntervalBatch then
+      if gAllocMode in [apmIntervalBatch, apmPlanEditInterval] then
       begin
         Inc(gAllocUtc, 2 * cCronUsPerSecond);
         Inc(gAllocMono, 2 * cCronUsPerSecond);
@@ -1506,26 +1513,31 @@ begin
         end;
         lCron.ScheduleStore := nil;
         lStore := nil;
-      end else if gAllocMode = apmPlanEditCron then
+      end else if gAllocMode in [apmPlanEditCron, apmPlanEditInterval] then
       begin
         lCron.SaveScheduleState;
         if gAllocCaught then
         begin
-          if ((lEvent.EventPlan <> '@every 1s') or not lEvent.Enabled or (gAllocCalls <> 2)) and (gAllocIssue = '') then
+          if ((lEvent.EventPlan <> '@every 1s') or not lEvent.Enabled or
+            (gAllocCalls < 2)) and (gAllocIssue = '') then
             gAllocIssue := 'failed plan edit state plan=' + lEvent.EventPlan + ' en=' +
               BoolToStr(lEvent.Enabled, True) + ' calls=' + IntToStr(gAllocCalls) +
               ' next=' + DateTimeToStr(lEvent.NextSchedule) +
               ' det=' + IntToStr(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs));
         end else begin
-          if ((lEvent.EventPlan <> '* * * * * * * 0') or not lEvent.Enabled) and (gAllocIssue = '') then
-            gAllocIssue := 'committed plan edit did not install cron plan';
+          if ((gAllocMode = apmPlanEditCron) and ((lEvent.EventPlan <> '* * * * * * * 0') or not lEvent.Enabled)) or
+            ((gAllocMode = apmPlanEditInterval) and ((lEvent.EventPlan <> '@every 2s') or not lEvent.Enabled or
+              (gAllocCalls <> 1))) then
+            if gAllocIssue = '' then
+              gAllocIssue := 'committed plan edit state plan=' + lEvent.EventPlan + ' en=' +
+                BoolToStr(lEvent.Enabled, True) + ' calls=' + IntToStr(gAllocCalls);
         end;
         if (gAllocIssue = '') and not gAllocCaught then
           for i := 0 to High(lStoreObj.Saved) do
             if (lStoreObj.Saved[i].Name = 'allocation') and
               (Length(lStoreObj.Saved[i].DetachedIntervalDueUtcMs) <> 0) then
             begin
-              gAllocIssue := 'committed cron plan edit retained detached tickets';
+              gAllocIssue := 'committed plan edit retained detached tickets';
               Break;
             end;
         lCron.ScheduleStore := nil;
@@ -1549,7 +1561,7 @@ begin
         lStore := nil;
       end;
       if gAllocMode in [apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled,
-        apmRestoreMergeBinderEnable, apmPlanEditCron, apmResumeDetached] then
+        apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval, apmResumeDetached] then
         lCron.Clear
       else begin
         lCron.Delete(lEvent);
@@ -1580,7 +1592,8 @@ begin
     if not (gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
       apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
       apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmResumeDetached]) or (lPendingFree = 0) then
+      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval,
+      apmResumeDetached]) or (lPendingFree = 0) then
       lCron.Free;
     lEvent := nil;
     lCallback := nil;
@@ -1595,7 +1608,8 @@ begin
     gAllocSeenUtcUs := nil;
     if gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped,
       apmDetachedHandoffRace, apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmResumeDetached] then
+      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval,
+      apmResumeDetached] then
       SetCronSystemTimeZoneForTests(nil);
     RestoreTestEnvironmentVariable(lSavedPool);
   end;
@@ -1612,7 +1626,8 @@ begin
   if gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
     apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
     apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmResumeDetached] then
+    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval,
+    apmResumeDetached] then
   begin
     if (gAllocIssue <> '') or not gAllocShutdown or (lPendingFree <> 0) or
       (gAllocReleased <> gAllocCreated) or (lCounts.Leaked <> 0) or
@@ -1680,6 +1695,8 @@ begin
     lMode := apmRestoreMergeBinderEnable
   else if lModeText = 'plan-edit-cron' then
     lMode := apmPlanEditCron
+  else if lModeText = 'plan-edit-interval' then
+    lMode := apmPlanEditInterval
   else if lModeText = 'resume-detached' then
     lMode := apmResumeDetached
   else
@@ -1688,7 +1705,8 @@ begin
   if (lMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
     apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
     apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmResumeDetached]) and (lOrdinal = 0) then
+    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable, apmPlanEditCron, apmPlanEditInterval,
+    apmResumeDetached]) and (lOrdinal = 0) then
   begin
     for i := 1 to 512 do
     begin

@@ -1055,6 +1055,11 @@ type
     Reserved: Boolean;
   end;
 
+  TCronSaveEligibilityInput = record
+    BatchAnchorMs, SlotMs: Int64;
+    NeedsCheck: Boolean;
+  end;
+
   ICronSharedState = interface
     ['{6A7A6429-48F6-4F7A-854A-55C8DFA7FC31}']
     procedure Detach;
@@ -1332,9 +1337,12 @@ type
       const aDetachedReplay: Boolean = False;
       const aBatchOverlap: TmaxCronOverlapMode = TmaxCronOverlapMode.omAllowOverlap;
       const aBatchInlineId: UInt64 = 0): UInt64;
+    function CollectSaveEligibilityInputsLocked(out aValidFrom, aValidTo: TDateTime;
+      out aIntervalMs: Cardinal; out aRunGen, aHeadSeq: UInt64; out aEntryCount: Integer;
+      out aInputs: TArray<TCronSaveEligibilityInput>): Boolean;
     function ClassifySettleEntryLocked(const aIndex: Integer;
-      const aHostZone: ICronZoneRules): Byte;
-    procedure ClassifySettleEntriesLocked(const aHostZone: ICronZoneRules;
+      const aPrecomputedEligible: TArray<Boolean>): Byte;
+    procedure ClassifySettleEntriesLocked(const aPrecomputedEligible: TArray<Boolean>;
       out aKinds: TArray<Byte>);
     function HasDetachedPendingLocked: Boolean; inline;
     function HasEarlierDetachedPendingLocked(const aSeq: UInt64): Boolean;
@@ -2323,6 +2331,25 @@ begin
   until False;
 end;
 
+function CronIntervalSlotEligible(const aWindow: TCronIntervalWindow; const aBatchAnchorMs,
+  aSlotMs: Int64; const aIntervalMs: Cardinal): Boolean;
+var
+  lIndex, lFrom, lFirst, lCount: Int64;
+begin
+  Result := False;
+  if aIntervalMs < 1 then Exit;
+  lIndex := (aSlotMs - aBatchAnchorMs) div aIntervalMs;
+  lFrom := 0;
+  // A tightened upper bound can end the batch before a fold returns a later
+  // slot to the window. Walk eligible spans from the original batch deadline.
+  while CronIntervalNextSpan(aWindow, aBatchAnchorMs, aIntervalMs, lFrom, lFirst, lCount) do
+  begin
+    if lFirst > lIndex then Exit;
+    if lIndex - lFirst < lCount then Exit(True);
+    lFrom := lFirst + lCount;
+  end;
+end;
+
 procedure AddCronIntervalSpan(var aPick: TCronIntervalPick; const aFirst, aCount: Int64);
 var
   lSpanIndex: NativeInt;
@@ -2736,11 +2763,44 @@ const
   cSettleEntryDetached = 1;
   cSettleEntryExpiredIneligible = 2;
 
+function TmaxCronEvent.CollectSaveEligibilityInputsLocked(out aValidFrom, aValidTo: TDateTime;
+  out aIntervalMs: Cardinal; out aRunGen, aHeadSeq: UInt64; out aEntryCount: Integer;
+  out aInputs: TArray<TCronSaveEligibilityInput>): Boolean;
+var
+  i: Integer;
+  lEntry: TCronSettleEntry;
+begin
+  Result := False;
+  aValidFrom := FValidFrom;
+  aValidTo := FValidTo;
+  aIntervalMs := fIntervalMs;
+  aRunGen := fIntervalRunGeneration;
+  aHeadSeq := fSettleHeadSeq;
+  aEntryCount := fSettleEntries.Count;
+  aInputs := nil;
+  if (fScheduleKind <> TCronScheduleKind.Interval) or
+    ((aValidFrom = 0) and (aValidTo = 0)) or (aEntryCount = 0) then Exit;
+  for i := 0 to aEntryCount - 1 do
+  begin
+    lEntry := fSettleEntries[i];
+    if lEntry.Settled or lEntry.DetachedReplay or (lEntry.IntervalGeneration = 0) or
+      (lEntry.IntervalGeneration <> aRunGen) then Continue;
+    if not Result then
+    begin
+      SetLength(aInputs, aEntryCount);
+      Result := True;
+    end;
+    aInputs[i].NeedsCheck := True;
+    aInputs[i].BatchAnchorMs := lEntry.IntervalBatchAnchorMs;
+    aInputs[i].SlotMs := CronFloorDiv(lEntry.DueUtcUs, cCronUsPerMs);
+  end;
+end;
+
 function TmaxCronEvent.ClassifySettleEntryLocked(const aIndex: Integer;
-  const aHostZone: ICronZoneRules): Byte;
+  const aPrecomputedEligible: TArray<Boolean>): Byte;
 var
   lEntry: TCronSettleEntry;
-  lSeq: UInt64;
+  lEligible: Boolean;
 begin
   lEntry := fSettleEntries[aIndex];
   if lEntry.Settled then Exit(cSettleEntryNormal);
@@ -2748,29 +2808,36 @@ begin
   if lEntry.IntervalGeneration = 0 then Exit(cSettleEntryNormal);
   if (fScheduleKind <> TCronScheduleKind.Interval) or
     (lEntry.IntervalGeneration <> fIntervalRunGeneration) then Exit(cSettleEntryDetached);
-  lSeq := fSettleHeadSeq + UInt64(aIndex);
+  if fPendingDestroy then
+    lEligible := False
+  else if (FValidFrom = 0) and (FValidTo = 0) then
+    lEligible := True
+  else if aIndex < Length(aPrecomputedEligible) then
+    lEligible := aPrecomputedEligible[aIndex]
+  else
+    lEligible := False;
   if not FEnabled then
   begin
     if not fAutomaticallyDisabled or lEntry.ExecutionStarted then Exit(cSettleEntryDetached);
-    if (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry) and
-      IntervalTicketEligibleLocked(lSeq, aHostZone) then Exit(cSettleEntryDetached);
+    if (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry) and lEligible then
+      Exit(cSettleEntryDetached);
     Exit(cSettleEntryExpiredIneligible);
   end;
-  // Retain the eligibility check with caller-resolved zone rules so a host
-  // time-zone shift that moves ValidFrom past a started callback still journals it.
-  if lEntry.ExecutionStarted and not IntervalTicketEligibleLocked(lSeq, aHostZone) then
+  // Use pre-resolved zone eligibility so a host time-zone shift that moves
+  // ValidFrom past a started callback still journals it without calling the zone under fLock.
+  if lEntry.ExecutionStarted and not lEligible then
     Exit(cSettleEntryDetached);
   Result := cSettleEntryNormal;
 end;
 
-procedure TmaxCronEvent.ClassifySettleEntriesLocked(const aHostZone: ICronZoneRules;
+procedure TmaxCronEvent.ClassifySettleEntriesLocked(const aPrecomputedEligible: TArray<Boolean>;
   out aKinds: TArray<Byte>);
 var
   i: Integer;
 begin
   SetLength(aKinds, fSettleEntries.Count);
   for i := 0 to fSettleEntries.Count - 1 do
-    aKinds[i] := ClassifySettleEntryLocked(i, aHostZone);
+    aKinds[i] := ClassifySettleEntryLocked(i, aPrecomputedEligible);
 end;
 
 function TmaxCronEvent.HasDetachedPendingLocked: Boolean;
@@ -4667,12 +4734,13 @@ procedure TmaxCronEvent.SetEventPlan(const aValue: string);
 var
   lInterval: TCronIntervalPlan;
   lError, lNewPlan: string;
-  lIsInterval, lParsedInterval: Boolean;
+  lIsInterval, lParsedInterval, lIntervalExpired: Boolean;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
   lPrepared: TCronSchedulePlan;
   lPlanState: TCronClockState;
   lBaseUtcMs, lDueUtcMs, lOldNextDueUtcMs, lOldResolveFromUtcMs, lOldDueBaseUtcMs: Int64;
+  lValidToUs, lAnchorUs: Int64;
   lOldNextSchedule: TDateTime;
   lOldEventZone, lOldDueHostZone: ICronZoneRules;
   lOldContinuationKind: TCronContinuationKind;
@@ -4714,15 +4782,30 @@ begin
     until ScheduleClockReadyLocked(lClockKind, lSample);
     if lIsInterval then
     begin
+      // Stage ledger capacity and replacement anchor before mutating plan state
+      // or revoking detached tickets so an allocation or zone failure leaves the
+      // existing plan, wake, and detached journal intact.
       if (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
         fSettleEntries.Capacity := fSettleEntries.Count + 1;
+      lIntervalExpired := False;
+      lAnchorUs := 0;
+      if FEnabled and not fPendingDestroy then
+      begin
+        lValidToUs := CronDateTimeToInstantUs(FValidTo);
+        if (lValidToUs > 0) and (lValidToUs < lSample.Clock.WallUs) then
+          lIntervalExpired := True
+        else
+          lAnchorUs := CronIntervalAnchorUs(
+            CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo),
+            lSample.Clock.UtcUs + Int64(lInterval.IntervalMs) * cCronUsPerMs);
+      end;
+      // Commit point: zero allocations in state updates below.
       fScheduleKind := TCronScheduleKind.Interval;
       fIntervalMs := lInterval.IntervalMs;
       fIntervalFixedDelay := lInterval.FixedDelay;
       fIntervalExecutionLimit := lInterval.ExecutionLimit;
       fNextSchedule := 0;
       fNextDueUtcMs := Low(Int64);
-
       fContinuationKind := TCronContinuationKind.cckNone;
       fResolveFromUtcMs := Low(Int64);
       FEventPlan := lNewPlan;
@@ -4730,7 +4813,35 @@ begin
       fAutomaticallyDisabled := False;
       fExpiredInSharedScope := False;
       RevokeDetachedIntervalTicketsLocked;
-      ResetSchedule(lSample.Clock);
+      Inc(fScheduleGeneration);
+      Inc(fIntervalRunGeneration);
+      fIntervalAwaitingCompletion := False;
+      fIntervalDueUs := 0;
+      if FEnabled then
+      begin
+        MarkSettledThroughLocked(lSample.Clock.UtcUs);
+        if not fPendingDestroy then
+        begin
+          if lIntervalExpired then
+            DisableAutomaticallyLocked
+          else begin
+            SetIntervalDeadlineLocked(lAnchorUs, lSample.Clock.MonoUs, lSample.Clock.UtcUs);
+            if fPaused then
+            begin
+              fPausedRemainingUs := Max(Int64(0), fIntervalDueUs - lSample.Clock.MonoUs);
+              fIntervalDueUs := 0;
+            end;
+          end;
+        end;
+      end;
+      RevokeIneligibleIntervalTicketsLocked;
+      try
+        SetIntervalWakeLocked(fIntervalDueUs, FEnabled and not fPendingDestroy and not fPaused);
+      except
+        // New interval plan is already committed; defer wake queue repair.
+        if fSharedState <> nil then
+          fSharedState.MarkIntervalWakesDirty;
+      end;
       MarkSchedulerHeapDirty;
     end else begin
       // Stage cron search and ledger capacity before mutating interval state or
@@ -7866,6 +7977,14 @@ var
   lDetachedDueUtcMs: TArray<Int64>;
   lEntryKinds: TArray<Byte>;
   lHostZone: ICronZoneRules;
+  lCachedValidFrom, lCachedValidTo: TDateTime;
+  lCachedIntervalMs: Cardinal;
+  lCachedRunGen, lCachedHeadSeq: UInt64;
+  lCachedEntryCount, lEligIdx: Integer;
+  lHasEligibleCache, lNeedEligibilityEval, lSkipEvent: Boolean;
+  lEligibleInputs: TArray<TCronSaveEligibilityInput>;
+  lEligibleResults: TArray<Boolean>;
+  lWindow: TCronIntervalWindow;
 begin
   Result := 0;
   lStore := GetScheduleStore;
@@ -7894,95 +8013,150 @@ begin
     lState := Default(TMaxCronPersistedEvent);
     if TryGetCronEvent(lEvent, lCronEvent) then
     begin
-      lCronEvent.fLock.Acquire;
-      try
-        // Capture all configuration, validity bounds, time fields, and detached
-        // journal under one event lock so a concurrent edit cannot split them.
-        lState.Name := lCronEvent.FName;
-        if lState.Name = '' then
-          Continue;
-        lState.InvokeMode := lCronEvent.fInvokeMode;
-        lState.OverlapMode := lCronEvent.fOverlapMode;
-        lState.DayMatchMode := lCronEvent.fDayMatchMode;
-        lState.MisfirePolicy := lCronEvent.fMisfirePolicy;
-        lState.TimeZoneId := lCronEvent.fTimeZoneId;
-        lState.DstSpringPolicy := lCronEvent.fDstSpringPolicy;
-        lState.DstFallPolicy := lCronEvent.fDstFallPolicy;
-        lState.WeekdaysOnly := lCronEvent.fWeekdaysOnly;
-        lState.ExcludedDatesCsv := lCronEvent.fExcludedDatesCsv;
-        lState.BlackoutStartTime := lCronEvent.fBlackoutStartTime;
-        lState.BlackoutEndTime := lCronEvent.fBlackoutEndTime;
-        lState.ValidFrom := lCronEvent.FValidFrom;
-        lState.ValidTo := lCronEvent.FValidTo;
-        lState.Tag := lCronEvent.FTag;
-        lState.RetryMaxAttempts := lCronEvent.fRetryMaxAttempts;
-        lState.RetryInitialDelayMs := lCronEvent.fRetryInitialDelayMs;
-        lState.RetryBackoffMultiplier := lCronEvent.fRetryBackoffMultiplier;
-        lState.RetryMaxDelayMs := lCronEvent.fRetryMaxDelayMs;
-        lState.LastExecution := lCronEvent.fLastExecutionTime;
-        lState.NextSchedule := lCronEvent.fNextSchedule;
-        lState.Paused := lCronEvent.fPaused;
-        lState.Scope := lCronEvent.fScope;
-        lState.CrashPolicy := lCronEvent.fCrashPolicy;
-        lState.HolidayCalendarId := lCronEvent.fHolidayCalendarId;
-        lState.EventPlan := lCronEvent.FEventPlan;
-        lState.ExceptPlan := lCronEvent.fExceptPlan;
-        lState.Dialect := lCronEvent.fDialect;
-        if lCronEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval then
-        begin
-          lState.NextSchedule := 0;
-          if lState.Paused then
+      lHasEligibleCache := False;
+      lCachedValidFrom := 0;
+      lCachedValidTo := 0;
+      lCachedIntervalMs := 0;
+      lCachedRunGen := 0;
+      lCachedHeadSeq := 0;
+      lCachedEntryCount := 0;
+      lEligibleInputs := nil;
+      lEligibleResults := nil;
+      lSkipEvent := False;
+      repeat
+        lNeedEligibilityEval := False;
+        lCronEvent.fLock.Acquire;
+        try
+          if not lHasEligibleCache or
+            (lCachedValidFrom <> lCronEvent.FValidFrom) or
+            (lCachedValidTo <> lCronEvent.FValidTo) or
+            (lCachedIntervalMs <> lCronEvent.fIntervalMs) or
+            (lCachedRunGen <> lCronEvent.fIntervalRunGeneration) or
+            (lCachedHeadSeq <> lCronEvent.fSettleHeadSeq) or
+            (lCachedEntryCount <> lCronEvent.fSettleEntries.Count) then
           begin
-            if lCronEvent.fPausedRemainingUs = -1 then
-              lState.PausedRemainingMs := lCronEvent.fIntervalMs
-            else
-              lState.PausedRemainingMs := CronCeilDiv(lCronEvent.fPausedRemainingUs, cCronUsPerMs);
+            if lCronEvent.CollectSaveEligibilityInputsLocked(
+              lCachedValidFrom, lCachedValidTo, lCachedIntervalMs, lCachedRunGen,
+              lCachedHeadSeq, lCachedEntryCount, lEligibleInputs) then
+            begin
+              lNeedEligibilityEval := True;
+              lHasEligibleCache := False;
+            end else begin
+              lHasEligibleCache := True;
+              lEligibleResults := nil;
+            end;
           end;
-          if lClockCoherent and lCronEvent.FEnabled and lCronEvent.fIntervalHasDeadline then
-            // Preserve the existing Wp(x)=Wall(sample)+(x-Mono(sample))
-            // contract, including a deadline spanning a zone-offset change.
-            lState.NextSchedule := CronInstantUsToDateTime(
-              (lSaveWallUs - lSaveUtcUs) + IntervalDueAtSample(lCronEvent.fIntervalDueUtcUs,
-                lCronEvent.fIntervalDueUs, lSaveUtcUs, lSaveMonoUs));
-        end;
-        lState.NextScheduleNeedsResolve := lCronEvent.fContinuationKind = TCronContinuationKind.cckActive;
-        if lCronEvent.fContinuationKind = TCronContinuationKind.cckRearm then lState.NextSchedule := 0;
-        lCronEvent.ClassifySettleEntriesLocked(lHostZone, lEntryKinds);
-        lCronEvent.CollectDetachedIntervalDueUtcMsLocked(lEntryKinds, lDetachedDueUtcMs);
-        if Length(lDetachedDueUtcMs) > 0 then
-        begin
-          lState.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
-          lState.DetachedIntervalDueUtcMs := lDetachedDueUtcMs;
-        end;
-        lCheckpointUs := lCronEvent.PersistenceCheckpointLocked(
-          lClockCoherent, lSaveUtcUs, lSaveMonoUs, lEntryKinds, lEarliestUtcUs,
-          lSkippedSettledStarts, lHasNonDetachedUnsettled);
-        lState.CompletedThrough := CronInstantUsToDateTime(lCheckpointUs);
-        if (lCheckpointUs = 0) and (lEarliestUtcUs <> High(Int64)) and
-          ((lCronEvent.fCompletedThroughUtcUs > 0) or lHasNonDetachedUnsettled or
-          (lEarliestUtcUs = Low(Int64))) then
-        begin
-          // No safe positive predecessor: use the existing absent-C branch,
-          // with its saved deadline set to the earliest unfinished instance
-          // (including an in-flight fixed-delay ticket with no live deadline).
-          if lEarliestUtcUs = Low(Int64) then
+          if not lNeedEligibilityEval then
           begin
-            // Without any coherent pair, use no projection at all. The first
-            // representable positive legacy deadline (or ValidFrom) is no
-            // later than valid unfinished work; replay may contain duplicates.
-            lState.NextSchedule := CronInstantUsToDateTime(cCronUsPerMs);
-            if lState.ValidFrom > lState.NextSchedule then lState.NextSchedule := lState.ValidFrom;
-          end else
-            lState.NextSchedule := CronInstantUsToDateTime(UtcUsToWallUs(lEarliestUtcUs));
-          lState.LastExecution := 0;
+            // Capture all configuration, validity bounds, time fields, and detached
+            // journal under one event lock without invoking timezone callbacks under fLock.
+            lState.Name := lCronEvent.FName;
+            if lState.Name = '' then
+            begin
+              lSkipEvent := True;
+              Break;
+            end;
+            lState.InvokeMode := lCronEvent.fInvokeMode;
+            lState.OverlapMode := lCronEvent.fOverlapMode;
+            lState.DayMatchMode := lCronEvent.fDayMatchMode;
+            lState.MisfirePolicy := lCronEvent.fMisfirePolicy;
+            lState.TimeZoneId := lCronEvent.fTimeZoneId;
+            lState.DstSpringPolicy := lCronEvent.fDstSpringPolicy;
+            lState.DstFallPolicy := lCronEvent.fDstFallPolicy;
+            lState.WeekdaysOnly := lCronEvent.fWeekdaysOnly;
+            lState.ExcludedDatesCsv := lCronEvent.fExcludedDatesCsv;
+            lState.BlackoutStartTime := lCronEvent.fBlackoutStartTime;
+            lState.BlackoutEndTime := lCronEvent.fBlackoutEndTime;
+            lState.ValidFrom := lCronEvent.FValidFrom;
+            lState.ValidTo := lCronEvent.FValidTo;
+            lState.Tag := lCronEvent.FTag;
+            lState.RetryMaxAttempts := lCronEvent.fRetryMaxAttempts;
+            lState.RetryInitialDelayMs := lCronEvent.fRetryInitialDelayMs;
+            lState.RetryBackoffMultiplier := lCronEvent.fRetryBackoffMultiplier;
+            lState.RetryMaxDelayMs := lCronEvent.fRetryMaxDelayMs;
+            lState.LastExecution := lCronEvent.fLastExecutionTime;
+            lState.NextSchedule := lCronEvent.fNextSchedule;
+            lState.Paused := lCronEvent.fPaused;
+            lState.Scope := lCronEvent.fScope;
+            lState.CrashPolicy := lCronEvent.fCrashPolicy;
+            lState.HolidayCalendarId := lCronEvent.fHolidayCalendarId;
+            lState.EventPlan := lCronEvent.FEventPlan;
+            lState.ExceptPlan := lCronEvent.fExceptPlan;
+            lState.Dialect := lCronEvent.fDialect;
+            if lCronEvent.fScheduleKind = TmaxCronEvent.TCronScheduleKind.Interval then
+            begin
+              lState.NextSchedule := 0;
+              if lState.Paused then
+              begin
+                if lCronEvent.fPausedRemainingUs = -1 then
+                  lState.PausedRemainingMs := lCronEvent.fIntervalMs
+                else
+                  lState.PausedRemainingMs := CronCeilDiv(lCronEvent.fPausedRemainingUs, cCronUsPerMs);
+              end;
+              if lClockCoherent and lCronEvent.FEnabled and lCronEvent.fIntervalHasDeadline then
+                // Preserve the existing Wp(x)=Wall(sample)+(x-Mono(sample))
+                // contract, including a deadline spanning a zone-offset change.
+                lState.NextSchedule := CronInstantUsToDateTime(
+                  (lSaveWallUs - lSaveUtcUs) + IntervalDueAtSample(lCronEvent.fIntervalDueUtcUs,
+                    lCronEvent.fIntervalDueUs, lSaveUtcUs, lSaveMonoUs));
+            end;
+            lState.NextScheduleNeedsResolve := lCronEvent.fContinuationKind = TCronContinuationKind.cckActive;
+            if lCronEvent.fContinuationKind = TCronContinuationKind.cckRearm then lState.NextSchedule := 0;
+            lCronEvent.ClassifySettleEntriesLocked(lEligibleResults, lEntryKinds);
+            lCronEvent.CollectDetachedIntervalDueUtcMsLocked(lEntryKinds, lDetachedDueUtcMs);
+            if Length(lDetachedDueUtcMs) > 0 then
+            begin
+              lState.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+              lState.DetachedIntervalDueUtcMs := lDetachedDueUtcMs;
+            end;
+            lCheckpointUs := lCronEvent.PersistenceCheckpointLocked(
+              lClockCoherent, lSaveUtcUs, lSaveMonoUs, lEntryKinds, lEarliestUtcUs,
+              lSkippedSettledStarts, lHasNonDetachedUnsettled);
+            lState.CompletedThrough := CronInstantUsToDateTime(lCheckpointUs);
+            if (lCheckpointUs = 0) and (lEarliestUtcUs <> High(Int64)) and
+              ((lCronEvent.fCompletedThroughUtcUs > 0) or lHasNonDetachedUnsettled or
+              (lEarliestUtcUs = Low(Int64))) then
+            begin
+              // No safe positive predecessor: use the existing absent-C branch,
+              // with its saved deadline set to the earliest unfinished instance
+              // (including an in-flight fixed-delay ticket with no live deadline).
+              if lEarliestUtcUs = Low(Int64) then
+              begin
+                // Without any coherent pair, use no projection at all. The first
+                // representable positive legacy deadline (or ValidFrom) is no
+                // later than valid unfinished work; replay may contain duplicates.
+                lState.NextSchedule := CronInstantUsToDateTime(cCronUsPerMs);
+                if lState.ValidFrom > lState.NextSchedule then lState.NextSchedule := lState.ValidFrom;
+              end else
+                lState.NextSchedule := CronInstantUsToDateTime(UtcUsToWallUs(lEarliestUtcUs));
+              lState.LastExecution := 0;
+            end;
+            lState.Enabled := lCronEvent.FEnabled or (lCronEvent.fAutomaticallyDisabled and
+              lHasNonDetachedUnsettled);
+            lState.NumOfExecutionsPerformed := lCronEvent.fNumOfExecutions -
+              (lCronEvent.fUncheckpointedExecutions - lSkippedSettledStarts);
+          end;
+        finally
+          lCronEvent.fLock.Release;
         end;
-        lState.Enabled := lCronEvent.FEnabled or (lCronEvent.fAutomaticallyDisabled and
-          lHasNonDetachedUnsettled);
-        lState.NumOfExecutionsPerformed := lCronEvent.fNumOfExecutions -
-          (lCronEvent.fUncheckpointedExecutions - lSkippedSettledStarts);
-      finally
-        lCronEvent.fLock.Release;
-      end;
+        if lNeedEligibilityEval then
+        begin
+          // Resolve zone periods completely outside lCronEvent.fLock.
+          lWindow := CronIntervalWindow(lHostZone, lCachedValidFrom, lCachedValidTo);
+          SetLength(lEligibleResults, Length(lEligibleInputs));
+          for lEligIdx := 0 to High(lEligibleInputs) do
+            if lEligibleInputs[lEligIdx].NeedsCheck then
+              lEligibleResults[lEligIdx] := CronIntervalSlotEligible(lWindow,
+                lEligibleInputs[lEligIdx].BatchAnchorMs,
+                lEligibleInputs[lEligIdx].SlotMs,
+                lCachedIntervalMs)
+            else
+              lEligibleResults[lEligIdx] := False;
+          lHasEligibleCache := True;
+        end;
+      until not lNeedEligibilityEval;
+      if lSkipEvent then
+        Continue;
     end else begin
       // Preserve the existing interface fallback for non-library events.
       lState.Name := lEvent.Name;
@@ -10901,7 +11075,7 @@ function TmaxCronEvent.IntervalTicketEligibleLocked(const aSeq: UInt64;
 var
   lWindow: TCronIntervalWindow;
   lEntry: TCronSettleEntry;
-  lSlotMs, lIndex, lFrom, lFirst, lCount: Int64;
+  lSlotMs: Int64;
 begin
   Result := False;
   if (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
@@ -10915,16 +11089,7 @@ begin
     lWindow := CronIntervalWindow(aHostZone, FValidFrom, FValidTo)
   else
     lWindow := CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo);
-  lIndex := (lSlotMs - lEntry.IntervalBatchAnchorMs) div fIntervalMs;
-  lFrom := 0;
-  // A tightened upper bound can end the batch before a fold returns a later
-  // slot to the window. Walk eligible spans from the original batch deadline.
-  while CronIntervalNextSpan(lWindow, lEntry.IntervalBatchAnchorMs, fIntervalMs, lFrom, lFirst, lCount) do
-  begin
-    if lFirst > lIndex then Exit;
-    if lIndex - lFirst < lCount then Exit(True);
-    lFrom := lFirst + lCount;
-  end;
+  Result := CronIntervalSlotEligible(lWindow, lEntry.IntervalBatchAnchorMs, lSlotMs, fIntervalMs);
 end;
 
 function TmaxCronEvent.CronTicketNeedsEligibilityCheckLocked(const aTicket: TCronDispatchTicket): Boolean;
@@ -11800,6 +11965,7 @@ var
   lChain, lSuccessor: ICronExecution;
   lNext, lCur: TCronExecution;
   lPreviousProc: TmaxCronNotifyProc;
+  lReleaseError: TCronCleanupError;
 begin
   try
     {$IFDEF MAXCRON_TESTS}
@@ -11868,7 +12034,15 @@ begin
       end;
     end;
 
-    lPreviousProc := nil;
+    lReleaseError := Default(TCronCleanupError);
+    try
+      // Finalize clears lPreviousProc before _Release so FPC cannot double-release,
+      // and captures any throwing callback destructor until settlement and successor
+      // handoff complete.
+      Finalize(lPreviousProc);
+    except
+      lReleaseError.Capture;
+    end;
     {$IFDEF MAXCRON_TESTS}
     if (aTo = TCronExecutionState.cesRolledBack) and fTicket.DetachedInterval and
       Assigned(gMaxCronAdmissionHook) then
@@ -11876,7 +12050,12 @@ begin
     {$ENDIF}
     // On Delphi Linux64 a raise inside a nested finally can skip the outer
     // finally in the same frame. Keep the handoff in a separate routine.
-    SettleAndDispatchFollowers(aTo, lChain, lSuccessor);
+    try
+      SettleAndDispatchFollowers(aTo, lChain, lSuccessor);
+    except
+      lReleaseError.Capture;
+    end;
+    lReleaseError.RaiseIfAny;
   finally
     if fLive then
     begin
