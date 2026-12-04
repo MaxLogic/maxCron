@@ -3882,6 +3882,87 @@ begin
       Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
         'Scenario O2 cancelled detached ticket must not replay after Resume');
       Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario O2 shutdown');
+
+      // O3: under omSkipIfRunning, reasserting Enabled := True revokes a queued
+      // unstarted detached callback immediately so an arriving ordinary deadline
+      // is not suppressed while the cancelled wrapper is still waiting in the queue.
+      lCron.Free;
+      lCron := TmaxCron.Create(ctPortable);
+      lCron.ScheduleStore := lStore;
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lSeen := nil;
+      lEvent := nil;
+      lHeadEntered.ResetEvent;
+      ResetMaxCronExecutionCountsForTests;
+      lSeed := Default(TMaxCronPersistedEvent);
+      lSeed.Name := 'reenable-queued-detached-skip';
+      lSeed.EventPlan := '@every 1s';
+      lSeed.Dialect := cdMaxCron;
+      lSeed.Enabled := True;
+      lSeed.CompletedThrough := CronInstantUsToDateTime(lBaseUtcUs);
+      lSeed.InvokeMode := imMainThread;
+      lSeed.OverlapMode := omSkipIfRunning;
+      lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+      lSeed.DetachedIntervalDueUtcMs := [(lBaseUtcUs + 500 * cCronUsPerMs) div cCronUsPerMs];
+      lStoreObj.Save([lSeed]);
+      Assert.AreEqual(1, lCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          lEvent := aTarget;
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            var
+              lDueUs, lMonoDueUs: Int64;
+            begin
+              if CurrentMaxCronOccurrenceForTests(lDueUs, lMonoDueUs) then
+              begin
+                SetLength(lSeen, Length(lSeen) + 1);
+                lSeen[High(lSeen)] := lDueUs;
+              end;
+              TInterlocked.Increment(lCalls);
+            end;
+        end), 'Scenario O3 restore failed');
+      // Queue the detached callback from a worker thread without pumping the main thread yet
+      // (avoid TThread.WaitFor before CheckSynchronize because Delphi WaitFor pumps the queue).
+      lWorker := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            lCron.TickAtUtcUs(lUtcUs);
+          finally
+            lHeadEntered.SetEvent;
+          end;
+        end);
+      lWorker.FreeOnTerminate := False;
+      try
+        lWorker.Start;
+        Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+          'Scenario O3 worker queue tick timed out');
+        // Revoke the queued unstarted detached ticket before pumping CheckSynchronize.
+        lEvent.Enabled := True;
+        // Ordinary deadline arrives on main thread while the cancelled wrapper is still queued.
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario O3 cancelled queued detached callback suppressed ordinary omSkipIfRunning deadline');
+        Assert.AreEqual(1, Integer(Length(lSeen)), 'Scenario O3 ordinary occurrence count');
+        Assert.AreEqual(lBaseUtcUs + cCronUsPerSecond, lSeen[0],
+          'Scenario O3 expected ordinary deadline occurrence');
+        while CheckSynchronize(0) do
+        begin
+          // Drain the revoked detached wrapper from the main-thread queue.
+        end;
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario O3 revoked detached wrapper should not execute when drained');
+        lWorker.WaitFor;
+      finally
+        lWorker.Free;
+      end;
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario O3 shutdown');
+      Assert.AreEqual(0, GetMaxCronExecutionCountsForTests.Leaked, 'Scenario O3 leaked execution');
     finally
       lHeadHold.SetEvent;
       lCron.ScheduleStore := nil;
@@ -3894,12 +3975,14 @@ begin
     end;
 
     // Scenario P: if a merge restore binder enables an interval and zone preparation then
-    // raises, the binder-published ordinary wake must be rolled back and never fire.
+    // raises, the binder-published ordinary wake must already be unpublished BEFORE
+    // preparation throws and must remain disabled after failure.
     lUtcUs := lBaseUtcUs;
     lMonoUs := 10000000;
     lCalls := 0;
     lEvent := nil;
     lZoneProbeArmed := False;
+    lZoneProbeHit := False;
     lCron := TmaxCron.Create(ctPortable);
     lStoreObj := TDispatchMemoryStore.Create;
     lStore := lStoreObj;
@@ -3918,9 +4001,31 @@ begin
       lStoreObj.Save([lSeed]);
       SetCronSystemTimeZoneForTests(TZoneLockProbeTimeZone.Create(
         procedure
+        var
+          lSavedUtc, lSavedMono: Int64;
         begin
-          if lZoneProbeArmed then
-            raise EAdmissionFailure.Create('merge anchor zone boom');
+          if not lZoneProbeArmed then Exit;
+          lZoneProbeArmed := False;
+          lZoneProbeHit := True;
+          // Prove early StopLocked already disabled the binder-enabled row and removed
+          // its wake BEFORE preparation fails or the outer exception handler runs.
+          Assert.IsFalse(lEvent.Enabled,
+            'Scenario P binder-enabled event must already be disabled during merge preparation');
+          Assert.IsTrue(lEvent.NextSchedule = 0,
+            'Scenario P binder-enabled event must have no deadline during merge preparation');
+          lSavedUtc := lUtcUs;
+          lSavedMono := lMonoUs;
+          try
+            Inc(lUtcUs, 2 * cCronUsPerSecond);
+            Inc(lMonoUs, 2 * cCronUsPerSecond);
+            lCron.TickAtUtcUs(lUtcUs);
+          finally
+            lUtcUs := lSavedUtc;
+            lMonoUs := lSavedMono;
+          end;
+          Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
+            'Scenario P binder-published wake dispatched during merge preparation');
+          raise EAdmissionFailure.Create('merge anchor zone boom');
         end));
       lManualOk := False;
       try
@@ -3942,6 +4047,7 @@ begin
           lManualOk := E.Message = 'merge anchor zone boom';
       end;
       lZoneProbeArmed := False;
+      Assert.IsTrue(lZoneProbeHit, 'Scenario P preparation probe did not run');
       Assert.IsTrue(lManualOk, 'Scenario P expected zone preparation failure');
       Assert.IsNotNull(lEvent, 'Scenario P binder should have captured registered event');
       Assert.IsFalse(lEvent.Enabled, 'Scenario P failed merge restore left binder-enabled event runnable');
