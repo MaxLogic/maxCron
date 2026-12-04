@@ -1350,6 +1350,7 @@ type
     fBlackoutEndTime: TDateTime;
     fContinuationKind: TCronContinuationKind;
     fRunning: Integer;
+    fSerializedHead: TCronExecution;
     fActiveDetachedHead: TCronExecution;
     fPendingExecutions: TQueue<ICronExecution>;
     fChainBackground: Boolean;
@@ -1457,6 +1458,8 @@ type
     procedure AddActiveDetachedLocked(const aExecution: TCronExecution);
     procedure RemoveActiveDetachedLocked(const aExecution: TCronExecution);
     function HasActiveDetachedOverlapLocked: Boolean;
+    function IsSerializedHeadRevokedDetachedLocked: Boolean;
+    function HasActivePendingFollowerLocked: Boolean;
     function RestoreExecutionState(const aState: TMaxCronPersistedEvent;
       const aItemsLock: TCriticalSection = nil): Boolean;
     function CompleteIntervalRun(const aRunGeneration: UInt64): Int64;
@@ -1536,7 +1539,7 @@ type
     procedure ValidateSharedEventLocked(const aHasCoordinator: Boolean);
     function CanRecoverSharedLocked: Boolean;
     procedure AwaitRecoveryCommits;
-    procedure StopLocked(const aDeferred: PCronDeferredZones = nil);
+    procedure StopLocked(const aDeferred: PCronDeferredZones);
     function RecoveryConfigurationCurrentLocked(const aTicket: TCronDispatchTicket): Boolean;
     function RecoveryTicketCurrentLocked(const aTicket: TCronDispatchTicket): Boolean;
     procedure ReportCoordination(const aFailure: TmaxCronCoordinationFailure;
@@ -2724,6 +2727,7 @@ begin
   fContinuationKind := TCronContinuationKind.cckNone;
   fResolveFromUtcMs := Low(Int64);
   fRunning := 0;
+  fSerializedHead := nil;
   fActiveDetachedHead := nil;
   fPendingExecutions := TQueue<ICronExecution>.Create;
   fSettleEntries := TList<TCronSettleEntry>.Create;
@@ -2965,7 +2969,14 @@ begin
   lEntry := fSettleEntries[aIndex];
   if lEntry.Settled then Exit(cSettleEntryNormal);
   if lEntry.DetachedReplay then Exit(cSettleEntryDetached);
-  if lEntry.IntervalGeneration = 0 then Exit(cSettleEntryNormal);
+  if lEntry.IntervalGeneration = 0 then
+  begin
+    // Prior-plan cron tickets do not belong to a replacement interval schedule and
+    // must not re-enable an expired interval or pull its checkpoint backwards.
+    if fScheduleKind = TCronScheduleKind.Interval then
+      Exit(cSettleEntryExpiredIneligible);
+    Exit(cSettleEntryNormal);
+  end;
   if (fScheduleKind <> TCronScheduleKind.Interval) or
     (lEntry.IntervalGeneration <> fIntervalRunGeneration) then Exit(cSettleEntryDetached);
   if fPendingDestroy then
@@ -3160,7 +3171,7 @@ var
   lEntry: TCronSettleEntry;
   lLimit, lUnreservedBudget: LongWord;
   lSeq, lReplacedSeq, lHeadInlineId, lEffectiveDue: UInt64;
-  lUseLimit, lTransfer, lRunningHead, lSlotBusy: Boolean;
+  lUseLimit, lTransfer, lRunningHead, lSlotBusy, lRevokedDetachedHead: Boolean;
   lKeep: TArray<Boolean>;
   lQueue: TArray<TCronPendingSlot>;
   lPending: ICronExecution;
@@ -3205,6 +3216,7 @@ begin
   // Only discount an inline head when the unreserved entry belongs to the exact same
   // inline dispatch batch (which cannot advance to the next slot until its head returns).
   // A RunNow or another batch's inline head still blocks this batch's live admissions.
+  lRevokedDetachedHead := IsSerializedHeadRevokedDetachedLocked and not HasActivePendingFollowerLocked;
   lRunningHead := (TInterlocked.CompareExchange(fRunning, 0, 0) <> 0) or (lQueueCount > 0);
   lHeadInlineId := fHeadInlineBatchId;
 
@@ -3240,13 +3252,23 @@ begin
       end else
         lRunningHead := False;
     end;
-    lSlotBusy := (lQueueCount > 0) or lRunningHead or
-      ((lEntry.BatchOverlap = TmaxCronOverlapMode.omSkipIfRunning) and HasActiveDetachedOverlapLocked);
+    lSlotBusy := ((lQueueCount > 0) or lRunningHead) and
+      not ((lEntry.BatchOverlap = TmaxCronOverlapMode.omSkipIfRunning) and lRevokedDetachedHead);
+    if lEntry.BatchOverlap = TmaxCronOverlapMode.omSkipIfRunning then
+      lSlotBusy := lSlotBusy or HasActiveDetachedOverlapLocked;
     if not lSlotBusy then
     begin
       if lUseLimit and (lUnreservedBudget = 0) then Continue;
       if lUseLimit then Dec(lUnreservedBudget);
       lKeep[i] := True;
+      if lRevokedDetachedHead then
+      begin
+        lRevokedDetachedHead := False;
+        lQueueCount := 0;
+        SetLength(lQueue, 0);
+        lRunningHead := False;
+        lHeadInlineId := 0;
+      end;
       if lEntry.BatchInlineId = 0 then
       begin
         lRunningHead := True;
@@ -3569,12 +3591,14 @@ begin
   aStaged.ValidTo := aValidTo;
   lRearmHostZone := nil;
   lRearmResolveFromUtcMs := Low(Int64);
+  // Allocate proxy before taking lRearmHostZone so an OOM in proxy creation never
+  // unwinds a retained zone reference while fLock is still held.
+  lProxy := TCronSearchProxy.CreateSnapshotLocked(Self, aSchedulerOverride, aOverrideValidity, aValidFrom, aValidTo);
   if aUseRearmCursor then
   begin
     lRearmHostZone := fDueHostZone;
     lRearmResolveFromUtcMs := fResolveFromUtcMs;
   end;
-  lProxy := TCronSearchProxy.CreateSnapshotLocked(Self, aSchedulerOverride, aOverrideValidity, aValidFrom, aValidTo);
   fLock.Release;
   if aItemsLock <> nil then aItemsLock.Release;
   try
@@ -3680,6 +3704,34 @@ begin
     lCur := lCur.fDetachedNext;
   end;
   Result := False;
+end;
+
+function TmaxCronEvent.IsSerializedHeadRevokedDetachedLocked: Boolean;
+begin
+  Result := (fSerializedHead <> nil) and
+    fSerializedHead.fTicket.DetachedInterval and
+    not fSerializedHead.fStarted and
+    (not DetachedTicketEligibleLocked(fSerializedHead.fTicket.SettleSeq) or
+     not TicketReservedLocked(fSerializedHead.fTicket));
+end;
+
+function TmaxCronEvent.HasActivePendingFollowerLocked: Boolean;
+var
+  lPending: ICronExecution;
+  lExec: TCronExecution;
+begin
+  Result := False;
+  for lPending in fPendingExecutions do
+  begin
+    lExec := lPending.AsObject;
+    if not lExec.fTicket.DetachedInterval or
+      (DetachedTicketEligibleLocked(lExec.fTicket.SettleSeq) and TicketReservedLocked(lExec.fTicket)) then
+    begin
+      Result := True;
+      Break;
+    end;
+  end;
+  lPending := nil;
 end;
 
 function ClampRestoredIntervalDue(const aSavedUs, aLatestUs: Int64): Int64;
@@ -5758,12 +5810,16 @@ begin
 end;
 
 procedure TmaxCronEvent.Stop;
+var
+  lDeferredZones: TCronDeferredZones;
 begin
+  lDeferredZones := Default(TCronDeferredZones);
   fLock.Acquire;
   try
-    StopLocked;
+    StopLocked(@lDeferredZones);
   finally
     fLock.Release;
+    lDeferredZones.ReleaseAll;
   end;
   AwaitRecoveryCommits;
 end;
@@ -9094,6 +9150,8 @@ var
   end;
 
   procedure ConfigureEvent(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent);
+  var
+    lDeferredZones: TCronDeferredZones;
   begin
     ValidateDetachedJournal(aState);
     aEvent.InvokeMode := aState.InvokeMode;
@@ -9128,6 +9186,7 @@ var
     end;
     if TryGetCronEvent(aEvent, lCronEvent) then
     begin
+      lDeferredZones := Default(TCronDeferredZones);
       lCronEvent.fLock.Acquire;
       try
         if aState.Scope = esShared then
@@ -9136,7 +9195,7 @@ var
             raise Exception.Create(cSharedEventNeedsCron);
           if aState.Enabled and (TInterlocked.CompareExchange(fHasRunCoordinator, 0, 0) = 0) then
           begin
-            lCronEvent.StopLocked;
+            lCronEvent.StopLocked(@lDeferredZones);
             raise Exception.Create(cSharedEventNeedsCoordinator);
           end;
         end;
@@ -9145,6 +9204,7 @@ var
         lCronEvent.fCrashPolicy := aState.CrashPolicy;
       finally
         lCronEvent.fLock.Release;
+        lDeferredZones.ReleaseAll;
       end;
     end;
   end;
@@ -12526,7 +12586,10 @@ begin
 end;
 
 procedure TmaxCronEvent.MarkPendingDestroy;
+var
+  lDeferredZones: TCronDeferredZones;
 begin
+  lDeferredZones := Default(TCronDeferredZones);
   fLock.Acquire;
   try
     fPendingDestroy := True;
@@ -12536,7 +12599,7 @@ begin
     fPausedRemainingUs := 0;
     fAutomaticallyDisabled := False;
     fExpiredInSharedScope := False;
-    ClearCronContinuationLocked;
+    ClearCronContinuationLocked(@lDeferredZones);
     fNextDueUtcMs := Low(Int64);
     fResolveFromUtcMs := Low(Int64);
     FEnabled := False;
@@ -12548,6 +12611,7 @@ begin
     RevokeIneligibleIntervalTicketsLocked;
   finally
     fLock.Release;
+    lDeferredZones.ReleaseAll;
   end;
   MarkSchedulerHeapDirty;
 end;
@@ -12849,7 +12913,7 @@ var
   lHead: TCronExecutionState;
   lReplacement: TCronDispatchTicket;
   lHostZone: ICronZoneRules;
-  lHeadLive, lNeedHostZone, lNeedHeadLive, lSlotFree: Boolean;
+  lHeadLive, lNeedHostZone, lNeedHeadLive, lSlotFree, lRevokedDetachedHead: Boolean;
   lNeedIntervalZone, lHasIntervalZone, lIntervalZoneEligible, lHasIntervalEligible, lIntervalEligible: Boolean;
   lIntervalBaseOk, lIntervalNeedZone: Boolean;
   lCheckValidFrom, lCheckValidTo, lSnapValidFrom, lSnapValidTo: TDateTime;
@@ -12913,7 +12977,9 @@ begin
               RequeueDetachedTicketLocked(aTicket.SettleSeq, 0);
               Exit(TCronAdmission.cadAdmitted);
             end;
-            lSlotFree := (TInterlocked.CompareExchange(fRunning, 0, 0) = 0) and
+            lRevokedDetachedHead := (aOverlapMode = TmaxCronOverlapMode.omSkipIfRunning) and
+              IsSerializedHeadRevokedDetachedLocked and not HasActivePendingFollowerLocked;
+            lSlotFree := ((TInterlocked.CompareExchange(fRunning, 0, 0) = 0) or lRevokedDetachedHead) and
               ((aOverlapMode <> TmaxCronOverlapMode.omSkipIfRunning) or not HasActiveDetachedOverlapLocked);
             lHasIntervalEligible := False;
             lIntervalEligible := False;
@@ -12976,8 +13042,16 @@ begin
                   fHeadInlineBatchId := aTicket.InlineBatchId
                 else
                   fHeadInlineBatchId := 0;
-                if fPendingExecutions.Count > 0 then
+                if lRevokedDetachedHead then
+                begin
+                  // Preempt the revoked unstarted detached head by replacing fSerializedHead;
+                  // its late ApplyTerminal checks fEvent.fSerializedHead = Self under fLock
+                  // and will not touch fRunning or the new head's followers.
+                  if fPendingExecutions.Count > 0 then
+                    lOrphans := TakePendingChainLocked;
+                end else if fPendingExecutions.Count > 0 then
                   lOrphans := TakeOrphansChainLocked;
+                fSerializedHead := lExecution;
                 lExecution.fHoldsSlot := True;
                 lExecution.fLive := lHeadLive;
                 lExecution.fOwnerPointer := lHeadOwner;
@@ -13306,53 +13380,58 @@ begin
         lReplacementProc := fOnProc;
       fEvent.fLock.Acquire;
       try
-        if (aTo = TCronExecutionState.cesCompleted) and not fEvent.fPendingDestroy and
-          (fEvent.fPendingExecutions.Count > 0) then
+        if fEvent.fSerializedHead = Self then
         begin
-          lSuccessor := fEvent.fPendingExecutions.Dequeue;
-          lNext := lSuccessor.AsObject;
-          lNext.fInvokeMode := fInvokeMode;
-          lNext.fOverlapMode := fOverlapMode;
-          lNext.fOnEvent := fOnEvent;
-          lEmpty := nil;
-          Move(lNext.fOnProc, lPreviousProc, SizeOf(Pointer));
-          Move(lReplacementProc, lNext.fOnProc, SizeOf(Pointer));
-          Move(lEmpty, lReplacementProc, SizeOf(Pointer));
-          lNext.fHoldsSlot := True;
-          lNext.fFromHandoff := True;
-          fEvent.fHeadInlineBatchId := 0;
-        end else begin
-          // A removed event's caller owns its pending followers.
-          if not fEvent.fPendingDestroy then lChain := fEvent.TakePendingChainLocked;
-          if aTo = TCronExecutionState.cesRolledBack then
+          if (aTo = TCronExecutionState.cesCompleted) and not fEvent.fPendingDestroy and
+            (fEvent.fPendingExecutions.Count > 0) then
           begin
-            // Mark rolled-back detached tickets pending retry before clearing fRunning
-            // so a concurrent producer loop cannot admit a later detached ticket ahead of them,
-            // and transfer single ownership so post-release cleanup never mutates a newer retry.
-            if fTicket.DetachedInterval then
+            lSuccessor := fEvent.fPendingExecutions.Dequeue;
+            lNext := lSuccessor.AsObject;
+            lNext.fInvokeMode := fInvokeMode;
+            lNext.fOverlapMode := fOverlapMode;
+            lNext.fOnEvent := fOnEvent;
+            lEmpty := nil;
+            Move(lNext.fOnProc, lPreviousProc, SizeOf(Pointer));
+            Move(lReplacementProc, lNext.fOnProc, SizeOf(Pointer));
+            Move(lEmpty, lReplacementProc, SizeOf(Pointer));
+            fEvent.fSerializedHead := lNext;
+            lNext.fHoldsSlot := True;
+            lNext.fFromHandoff := True;
+            fEvent.fHeadInlineBatchId := 0;
+          end else begin
+            // A removed event's caller owns its pending followers.
+            if not fEvent.fPendingDestroy then lChain := fEvent.TakePendingChainLocked;
+            if aTo = TCronExecutionState.cesRolledBack then
             begin
-              fEvent.RequeueDetachedTicketLocked(fTicket.SettleSeq, 0);
-              fDetachedRequeued := True;
-            end;
-            if lChain <> nil then
-              lCur := lChain.AsObject
-            else
-              lCur := nil;
-            while lCur <> nil do
-            begin
-              if lCur.fTicket.DetachedInterval then
+              // Mark rolled-back detached tickets pending retry before clearing fRunning
+              // so a concurrent producer loop cannot admit a later detached ticket ahead of them,
+              // and transfer single ownership so post-release cleanup never mutates a newer retry.
+              if fTicket.DetachedInterval then
               begin
-                fEvent.RequeueDetachedTicketLocked(lCur.fTicket.SettleSeq, 0);
-                lCur.fDetachedRequeued := True;
+                fEvent.RequeueDetachedTicketLocked(fTicket.SettleSeq, 0);
+                fDetachedRequeued := True;
               end;
-              if lCur.fNextDrain <> nil then
-                lCur := lCur.fNextDrain.AsObject
+              if lChain <> nil then
+                lCur := lChain.AsObject
               else
                 lCur := nil;
+              while lCur <> nil do
+              begin
+                if lCur.fTicket.DetachedInterval then
+                begin
+                  fEvent.RequeueDetachedTicketLocked(lCur.fTicket.SettleSeq, 0);
+                  lCur.fDetachedRequeued := True;
+                end;
+                if lCur.fNextDrain <> nil then
+                  lCur := lCur.fNextDrain.AsObject
+                else
+                  lCur := nil;
+              end;
             end;
+            fEvent.fSerializedHead := nil;
+            fEvent.fHeadInlineBatchId := 0;
+            TInterlocked.Exchange(fEvent.fRunning, 0);
           end;
-          fEvent.fHeadInlineBatchId := 0;
-          TInterlocked.Exchange(fEvent.fRunning, 0);
         end;
         fHoldsSlot := False;
       finally

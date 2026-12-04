@@ -3963,6 +3963,106 @@ begin
       end;
       Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario O3 shutdown');
       Assert.AreEqual(0, GetMaxCronExecutionCountsForTests.Leaked, 'Scenario O3 leaked execution');
+
+      // O4: queue an unstarted detached replay in omSerialize (so it holds fRunning as
+      // fSerializedHead), switch to omSkipIfRunning, and reassert Enabled := True before
+      // pumping CheckSynchronize; both live admission and save-time classification must
+      // ignore the revoked serialized detached head immediately.
+      lCron.Free;
+      lCron := TmaxCron.Create(ctPortable);
+      lCron.ScheduleStore := lStore;
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lSeen := nil;
+      lEvent := nil;
+      lSavedCount := -1;
+      lHeadEntered.ResetEvent;
+      ResetMaxCronExecutionCountsForTests;
+      lSeed := Default(TMaxCronPersistedEvent);
+      lSeed.Name := 'reenable-serialized-detached-head-skip';
+      lSeed.EventPlan := '@every 1s';
+      lSeed.Dialect := cdMaxCron;
+      lSeed.Enabled := True;
+      lSeed.ValidTo := CronInstantUsToDateTime(lBaseUtcUs + cCronUsPerSecond);
+      lSeed.CompletedThrough := CronInstantUsToDateTime(lBaseUtcUs);
+      lSeed.InvokeMode := imMainThread;
+      lSeed.OverlapMode := omSerialize;
+      lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+      lSeed.DetachedIntervalDueUtcMs := [(lBaseUtcUs + 500 * cCronUsPerMs) div cCronUsPerMs];
+      lStoreObj.Save([lSeed]);
+      Assert.AreEqual(1, lCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          lEvent := aTarget;
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            var
+              lDueUs, lMonoDueUs: Int64;
+            begin
+              if CurrentMaxCronOccurrenceForTests(lDueUs, lMonoDueUs) then
+              begin
+                SetLength(lSeen, Length(lSeen) + 1);
+                lSeen[High(lSeen)] := lDueUs;
+              end;
+              TInterlocked.Increment(lCalls);
+            end;
+        end), 'Scenario O4 restore failed');
+      lWorker := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            lCron.TickAtUtcUs(lUtcUs);
+          finally
+            lHeadEntered.SetEvent;
+          end;
+        end);
+      lWorker.FreeOnTerminate := False;
+      try
+        lWorker.Start;
+        Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+          'Scenario O4 worker queue tick timed out');
+        lEvent.OverlapMode := omSkipIfRunning;
+        lEvent.Enabled := True;
+        // Save right at the selection-to-dispatch boundary so CollectDetachedIntervalDueUtcMsLocked
+        // evaluates the unreserved omSkipIfRunning expiry slot against the revoked serialized head.
+        SetMaxCronAdmissionHook(
+          procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+          begin
+            if (aTarget = lEvent) and (aPoint = cCronAfterIntervalSelectForTests) and (lSavedCount < 0) then
+            begin
+              lCron.SaveScheduleState;
+              if Length(lStoreObj.Saved) = 1 then
+                lSavedCount := Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs);
+            end;
+          end);
+        try
+          Inc(lUtcUs, Int64(24) * 3600 * cCronUsPerSecond);
+          Inc(lMonoUs, Int64(24) * 3600 * cCronUsPerSecond);
+          lCron.TickAtUtcUs(lUtcUs);
+        finally
+          SetMaxCronAdmissionHook(nil);
+        end;
+        Assert.AreEqual(1, lSavedCount,
+          'Scenario O4 save-time classification treated revoked serialized detached head as busy');
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario O4 revoked serialized detached head suppressed ordinary omSkipIfRunning deadline');
+        Assert.AreEqual(1, Integer(Length(lSeen)), 'Scenario O4 ordinary occurrence count');
+        Assert.AreEqual(lBaseUtcUs + cCronUsPerSecond, lSeen[0],
+          'Scenario O4 expected ordinary deadline occurrence');
+        while CheckSynchronize(0) do
+        begin
+          // Drain the revoked serialized detached head from the main-thread queue.
+        end;
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario O4 revoked serialized detached head should not execute when drained');
+        lWorker.WaitFor;
+      finally
+        SetMaxCronAdmissionHook(nil);
+        lWorker.Free;
+      end;
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario O4 shutdown');
+      Assert.AreEqual(0, GetMaxCronExecutionCountsForTests.Leaked, 'Scenario O4 leaked execution');
     finally
       lHeadHold.SetEvent;
       lCron.ScheduleStore := nil;
@@ -4066,6 +4166,97 @@ begin
       lCron.Free;
       lEvent := nil;
       lStore := nil;
+    end;
+
+    // Scenario Q: an in-flight prior-plan cron callback must not re-enable an expired
+    // replacement interval or pull its checkpoint back to the old cron due on Save/Restore.
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 10000000;
+    lCalls := 0;
+    lEvent := nil;
+    lHeadHold := TEvent.Create(nil, True, False, '');
+    lHeadEntered := TEvent.Create(nil, True, False, '');
+    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+      CreateCronZone('scenario-q UTC', TCronFixedZoneSource.Create(0))));
+    lCron := TmaxCron.Create(ctPortable);
+    lRestoredCron := TmaxCron.Create(ctPortable);
+    lStoreObj := TDispatchMemoryStore.Create;
+    lStore := lStoreObj;
+    try
+      lCron.ScheduleStore := lStore;
+      lCron.DefaultMisfirePolicy := mpCatchUpAll;
+      lCron.DefaultMisfireCatchUpLimit := 4;
+      lEvent := lCron.Add('cron-replaced-by-expired-interval', '* * * * * * * 0',
+        procedure(aSender: IMaxCronEvent)
+        begin
+          if TInterlocked.Increment(lCalls) = 1 then
+          begin
+            lHeadEntered.SetEvent;
+            lHeadHold.WaitFor(5000);
+          end;
+        end);
+      lEvent.TimeZoneId := 'UTC';
+      lEvent.InvokeMode := imThread;
+      lEvent.OverlapMode := omAllowOverlap;
+      lEvent.Run;
+      // 1. Fire the cron event at +1s and hold its callback open.
+      Inc(lUtcUs, cCronUsPerSecond);
+      Inc(lMonoUs, cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+        'Scenario Q cron callback did not start');
+      // 2. Replace the plan with an interval that expires after one slot, while cron is still running.
+      lEvent.InvokeMode := imMainThread;
+      lEvent.ValidTo := CronInstantUsToDateTime(lUtcUs + 2 * cCronUsPerSecond);
+      lEvent.EventPlan := '@every 1s';
+      // 3. Advance past ValidTo + max offset so the replacement interval runs its slots and auto-expires.
+      Inc(lUtcUs, Int64(24) * 3600 * cCronUsPerSecond);
+      Inc(lMonoUs, Int64(24) * 3600 * cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+      Assert.IsFalse(lEvent.Enabled, 'Scenario Q replacement interval should have expired');
+      // 4. Save while the old cron callback is still running.
+      lCron.SaveScheduleState;
+      Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario Q saved row count');
+      Assert.IsFalse(lStoreObj.Saved[0].Enabled,
+        'Scenario Q prior-plan cron callback re-enabled expired replacement interval on save');
+      Assert.IsTrue(CronDateTimeToInstantUs(lStoreObj.Saved[0].CompletedThrough) >=
+        lBaseUtcUs + 2 * cCronUsPerSecond,
+        'Scenario Q prior-plan cron callback pulled checkpoint backwards');
+      Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+        'Scenario Q expired interval with settled runs should have empty detached journal');
+      // 5. Restore into a fresh scheduler and verify the expired interval stays disabled and silent.
+      lRestoredCron.ScheduleStore := lStore;
+      lCalls := 0;
+      Assert.AreEqual(1, lRestoredCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          Assert.IsFalse(aRow.Enabled, 'Scenario Q restored row should be disabled');
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              TInterlocked.Increment(lCalls);
+            end;
+        end), 'Scenario Q restore failed');
+      Inc(lUtcUs, 5 * cCronUsPerSecond);
+      Inc(lMonoUs, 5 * cCronUsPerSecond);
+      lRestoredCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
+        'Scenario Q restored expired interval must not run');
+      lHeadHold.SetEvent;
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario Q source shutdown');
+      Assert.IsTrue(lRestoredCron.Shutdown(5000, spWait), 'Scenario Q restored shutdown');
+    finally
+      lHeadHold.SetEvent;
+      lCron.ScheduleStore := nil;
+      lRestoredCron.ScheduleStore := nil;
+      lCron.Shutdown(5000, spWait);
+      lRestoredCron.Shutdown(5000, spWait);
+      lCron.Free;
+      lRestoredCron.Free;
+      lEvent := nil;
+      lStore := nil;
+      lHeadHold.Free;
+      lHeadEntered.Free;
     end;
   finally
     SetMaxCronUtcClockHook(nil);
