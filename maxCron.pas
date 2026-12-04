@@ -1485,8 +1485,8 @@ type
     procedure RevokeIneligibleIntervalTicketsLocked(const aNewRun: Boolean = False);
     procedure ReleaseReservation(const aTicket: TCronDispatchTicket);
     procedure PublishPendingLocked(const aExecution: ICronExecution);
-    function TakePendingLocked: TArray<ICronExecution>;
-    function TakeOrphansLocked: TArray<ICronExecution>;
+    function TakePendingChainLocked: ICronExecution;
+    function TakeOrphansChainLocked: ICronExecution;
     function AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
       const aHoldsSlot: Boolean): TCronAdmission;
     function DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
@@ -1619,6 +1619,7 @@ type
     fEventRef: IMaxCronEvent;
     fEvent: TmaxCronEvent;
     fSharedState: ICronSharedState;
+    fNextDrain: ICronExecution;
     fOwnerPointer: Pointer;
     fTicket: TCronDispatchTicket;
     fInvokeMode: TmaxCronInvokeMode;
@@ -1635,7 +1636,7 @@ type
     function TryMove(const aFrom, aTo: TCronExecutionState): Boolean;
     procedure ApplyTerminal(const aFrom, aTo: TCronExecutionState);
     procedure SettleAndDispatchFollowers(const aTo: TCronExecutionState;
-      const aChain: TArray<ICronExecution>; const aSuccessor: ICronExecution);
+      var aChain: ICronExecution; const aSuccessor: ICronExecution);
     function AcquireOccurrencePermit: Boolean;
     procedure ReleaseOccurrencePermit;
     procedure EnterRunning(const aConsumeRateCharge: Boolean);
@@ -2625,7 +2626,14 @@ begin
     ((fNumOfDue < fIntervalExecutionLimit) or (fNumOfExecutions >= fIntervalExecutionLimit)) then
   begin
     fIntervalWakeParked := False;
-    PublishIntervalWakeLocked;
+    try
+      PublishIntervalWakeLocked;
+    except
+      // Never abort a committed start or reservation refund on wake heap growth.
+      // The dirty flag triggers a full wake rebuild on the next scheduler pass.
+      if fSharedState <> nil then
+        fSharedState.MarkIntervalWakesDirty;
+    end;
   end;
 end;
 
@@ -10641,16 +10649,17 @@ procedure TmaxCronEvent.RevokeTicketLocked(const aSeq: UInt64; const aSettle: Bo
 var
   lIndex: Integer;
   lEntry: TCronSettleEntry;
+  lRefunded: Boolean;
 begin
   if (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
   lIndex := Integer(aSeq - fSettleHeadSeq);
   lEntry := fSettleEntries[lIndex];
   if lEntry.Settled or lEntry.ExecutionStarted then Exit;
-  if lEntry.ExecutionReserved then
+  lRefunded := lEntry.ExecutionReserved;
+  if lRefunded then
   begin
     Dec(fNumOfDue);
     lEntry.ExecutionReserved := False;
-    ResumeCapacityWakeLocked;
   end;
   if aSettle then
   begin
@@ -10662,6 +10671,8 @@ begin
     lEntry.Settled := True;
   end;
   fSettleEntries[lIndex] := lEntry;
+  if lRefunded then
+    ResumeCapacityWakeLocked;
 end;
 
 procedure TmaxCronEvent.RevokeIneligibleIntervalTicketsLocked(const aNewRun: Boolean);
@@ -10728,7 +10739,7 @@ end;
 
 procedure TmaxCronEvent.ReleasePendingDestroy(const aDiscardUnpublished: Boolean);
 var
-  lPending: TArray<ICronExecution>;
+  lPending, lCurrent: ICronExecution;
   lExecution: TCronExecution;
   lScheduleProc: TmaxCronNotifyProc;
   lDeadLetterProc: TmaxCronDeadLetterProc;
@@ -10737,11 +10748,10 @@ var
   lHoliday: ICronHolidayReference;
   lHolidayDays: TMaxCronHolidayDaySet;
   lError: TCronCleanupError;
-  i: Integer;
 begin
   fLock.Acquire;
   try
-    lPending := TakePendingLocked;
+    lPending := TakePendingChainLocked;
     FOnScheduleEvent := nil;
     lEmpty := nil;
     Move(FOnScheduleProc, lScheduleProc, SizeOf(Pointer));
@@ -10767,13 +10777,15 @@ begin
   end;
 
   lError := Default(TCronCleanupError);
-  for i := 0 to High(lPending) do
+  lCurrent := lPending;
+  while lCurrent <> nil do
   begin
     try
-      lPending[i].AsObject.Finish(TCronExecutionState.cesPending, TCronExecutionState.cesDiscarded);
+      lCurrent.AsObject.Finish(TCronExecutionState.cesPending, TCronExecutionState.cesDiscarded);
     except
       lError.Capture;
     end;
+    lCurrent := lCurrent.AsObject.fNextDrain;
   end;
   // Clear each local before invoking its final release. FPC interface
   // assignment can leave the destination unchanged if _Release raises.
@@ -10802,18 +10814,21 @@ begin
   except
     lError.Capture;
   end;
-  for i := 0 to High(lPending) do
+  while lPending <> nil do
   begin
     // Discarded followers exclusively belong to this removal. Release their
     // callbacks before destroying the execution wrappers.
-    lExecution := lPending[i].AsObject;
+    lCurrent := lPending;
+    lPending := lCurrent.AsObject.fNextDrain;
+    lCurrent.AsObject.fNextDrain := nil;
+    lExecution := lCurrent.AsObject;
     try
       Finalize(lExecution.fOnProc);
     except
       lError.Capture;
     end;
     try
-      Finalize(lPending[i]);
+      Finalize(lCurrent);
     except
       lError.Capture;
     end;
@@ -10874,23 +10889,58 @@ begin
   fPendingExecutions.Enqueue(aExecution);
 end;
 
-function TmaxCronEvent.TakePendingLocked: TArray<ICronExecution>;
+procedure DrainExecutionChain(var aHead: ICronExecution; const aTo: TCronExecutionState);
 var
-  i: Integer;
+  lMember: ICronExecution;
+  lError: TCronCleanupError;
 begin
-  Result := nil;
-  if fPendingExecutions.Count = 0 then
-    Exit;
-  SetLength(Result, fPendingExecutions.Count);
-  for i := 0 to High(Result) do
-    Result[i] := fPendingExecutions.Dequeue;
+  lError := Default(TCronCleanupError);
+  while aHead <> nil do
+  begin
+    lMember := aHead;
+    aHead := lMember.AsObject.fNextDrain;
+    lMember.AsObject.fNextDrain := nil;
+    try
+      lMember.AsObject.Finish(TCronExecutionState.cesPending, aTo);
+    except
+      lError.Capture;
+    end;
+    lMember := nil;
+  end;
+  lError.RaiseIfAny;
 end;
 
-function TmaxCronEvent.TakeOrphansLocked: TArray<ICronExecution>;
+function TmaxCronEvent.TakePendingChainLocked: ICronExecution;
+var
+  lMember, lTail: ICronExecution;
 begin
-  Result := TakePendingLocked;
+  Result := nil;
+  lTail := nil;
+  while fPendingExecutions.Count > 0 do
+  begin
+    lMember := fPendingExecutions.Dequeue;
+    lMember.AsObject.fNextDrain := nil;
+    if lTail <> nil then
+      lTail.AsObject.fNextDrain := lMember
+    else
+      Result := lMember;
+    lTail := lMember;
+  end;
+end;
+
+function TmaxCronEvent.TakeOrphansChainLocked: ICronExecution;
+{$IFDEF MAXCRON_TESTS}
+var
+  lCount: Integer;
+{$ENDIF}
+begin
   {$IFDEF MAXCRON_TESTS}
-  TInterlocked.Add(gMaxCronExecutionCountsForTests.OrphanedFollowers, Length(Result));
+  lCount := fPendingExecutions.Count;
+  {$ENDIF}
+  Result := TakePendingChainLocked;
+  {$IFDEF MAXCRON_TESTS}
+  if lCount > 0 then
+    TInterlocked.Add(gMaxCronExecutionCountsForTests.OrphanedFollowers, lCount);
   {$ENDIF}
 end;
 
@@ -10940,8 +10990,7 @@ function TmaxCronEvent.DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInv
   const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket): TCronAdmission;
 var
   lExecution: TCronExecution;
-  lReference, lOrphan, lFollower: ICronExecution;
-  lOrphans, lFailedOrphans: TArray<ICronExecution>;
+  lReference, lOrphans, lFailedOrphans, lFollower: ICronExecution;
   lHead: TCronExecutionState;
   lReplacement: TCronDispatchTicket;
   lSlotAdmitted: Boolean;
@@ -10986,14 +11035,14 @@ begin
               gMaxCronAdmissionHook(Self, cCronSlotAcquiredForTests);
             {$ENDIF}
             if fPendingExecutions.Count > 0 then
-              lOrphans := TakeOrphansLocked;
+              lOrphans := TakeOrphansChainLocked;
             Result := AdmitHead(lExecution, lHead, True);
             lSlotAdmitted := Result = TCronAdmission.cadAdmitted;
           finally
             if not lSlotAdmitted then
             begin
               if fPendingExecutions.Count > 0 then
-                lFailedOrphans := TakeOrphansLocked;
+                lFailedOrphans := TakeOrphansChainLocked;
               fHeadInlineBatchId := 0;
               TInterlocked.Exchange(fRunning, 0);
             end;
@@ -11071,10 +11120,8 @@ begin
         end;
       finally
         fLock.Release;
-        for lOrphan in lOrphans do
-          lOrphan.AsObject.Finish(TCronExecutionState.cesPending, TCronExecutionState.cesDiscarded);
-        for lOrphan in lFailedOrphans do
-          lOrphan.AsObject.Finish(TCronExecutionState.cesPending, TCronExecutionState.cesDiscarded);
+        DrainExecutionChain(lOrphans, TCronExecutionState.cesDiscarded);
+        DrainExecutionChain(lFailedOrphans, TCronExecutionState.cesDiscarded);
       end;
     end;
   except
@@ -11224,17 +11271,14 @@ begin
 end;
 
 procedure TCronExecution.SettleAndDispatchFollowers(const aTo: TCronExecutionState;
-  const aChain: TArray<ICronExecution>; const aSuccessor: ICronExecution);
-var
-  lMember: ICronExecution;
+  var aChain: ICronExecution; const aSuccessor: ICronExecution);
 begin
   try
     if aTo = TCronExecutionState.cesDiscarded then fEvent.ReleaseReservation(fTicket);
     fEvent.FinishDispatch(fTicket, aTo = TCronExecutionState.cesDiscarded,
       aTo = TCronExecutionState.cesRolledBack);
   finally
-    for lMember in aChain do
-      lMember.AsObject.Finish(TCronExecutionState.cesPending, aTo);
+    DrainExecutionChain(aChain, aTo);
     if aSuccessor <> nil then
       aSuccessor.AsObject.StartSuccessor;
   end;
@@ -11242,8 +11286,7 @@ end;
 
 procedure TCronExecution.ApplyTerminal(const aFrom, aTo: TCronExecutionState);
 var
-  lChain: TArray<ICronExecution>;
-  lSuccessor: ICronExecution;
+  lChain, lSuccessor: ICronExecution;
   lNext: TCronExecution;
   lPreviousProc: TmaxCronNotifyProc;
 begin
@@ -11277,7 +11320,7 @@ begin
           fEvent.fHeadInlineBatchId := 0;
         end else begin
           // A removed event's caller owns its pending followers.
-          if not fEvent.fPendingDestroy then lChain := fEvent.TakePendingLocked;
+          if not fEvent.fPendingDestroy then lChain := fEvent.TakePendingChainLocked;
           fEvent.fHeadInlineBatchId := 0;
           TInterlocked.Exchange(fEvent.fRunning, 0);
         end;

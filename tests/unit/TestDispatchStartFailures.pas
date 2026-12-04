@@ -1188,6 +1188,8 @@ begin
   RunIsolatedAllocChild('interval-tick:0');
   RunIsolatedAllocChild('interval-batch:0');
   RunIsolatedAllocChild('detached-tick:0');
+  RunIsolatedAllocChild('detached-handoff:0');
+  RunIsolatedAllocChild('detached-capped:0');
 end;
 
 
