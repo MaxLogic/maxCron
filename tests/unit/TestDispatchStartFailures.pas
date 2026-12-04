@@ -6846,6 +6846,72 @@ begin
       end;
       Assert.IsTrue(lManualOk, 'Scenario S5d expected injected refresh event allocation exception');
       Assert.IsNull(lCron, 'Scenario S5d failed constructor must not leave instance assigned');
+
+      // Scenario S5e: a throwing zone _Release during checkTimer's post-selection cleanup
+      // (after fCronSelectedSeq := lTicket.SettleSeq) must settle the ticket and clear
+      // fCronSelectedSeq so the following tick delivers callbacks instead of wedging at 0.
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lReleaseThrowArmed := 0;
+      lEvent := nil;
+      lCron := nil;
+      try
+        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+          TThrowingReleaseZoneRules.Create(
+            CreateCronZone('s5e-utc0', TCronFixedZoneSource.Create(0)),
+            function: Boolean
+            begin
+              Result := (lEvent <> nil) and (TInterlocked.CompareExchange(lReleaseThrowArmed, 0, 0) = 1) and
+                (lEvent.LastExecution > 0) and
+                (TInterlocked.CompareExchange(lReleaseThrowArmed, 0, 1) = 1);
+            end)));
+        lCron := TmaxCron.Create(ctPortable);
+        lEvent := lCron.Add('cron-release-throw-selected', '* * * * * * * 0',
+          procedure(aSender: IMaxCronEvent)
+          begin
+            TInterlocked.Increment(lCalls);
+          end);
+        lEvent.InvokeMode := imMainThread;
+        lEvent.MisfirePolicy := mpSkip;
+        lEvent.Run;
+        // Prime heap at T+0s before T+1s is due.
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.AreEqual(Double(0), Double(lEvent.LastExecution),
+          'Scenario S5e expected LastExecution = 0 before first due tick');
+        // Advance to T+1s and arm the one-shot zone _Release throw right after fLastExecutionTime
+        // and fCronSelectedSeq are set during checkTimer commit.
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        TInterlocked.Exchange(lReleaseThrowArmed, 1);
+        lManualOk := False;
+        try
+          lCron.TickAtUtcUs(lUtcUs);
+        except
+          on E: EAdmissionFailure do
+            lManualOk := E.Message = 'retired target release boom';
+        end;
+        TInterlocked.Exchange(lReleaseThrowArmed, 0);
+        Assert.IsTrue(lManualOk, 'Scenario S5e expected throwing zone release during checkTimer commit');
+        Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario S5e throwing zone release should abort before T+1s callback runs');
+        // Next tick at T+2s must NOT wedge on a stale fCronSelectedSeq; it must deliver 1 callback.
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario S5e throwing zone release left fCronSelectedSeq stuck and blocked T+2s callback');
+        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S5e shutdown');
+      finally
+        TInterlocked.Exchange(lReleaseThrowArmed, 0);
+        if lCron <> nil then
+        begin
+          lCron.Shutdown(5000, spWait);
+          lCron.Free;
+          lCron := nil;
+        end;
+        lEvent := nil;
+      end;
     finally
       lZoneProbeArmed := False;
       if lCron <> nil then

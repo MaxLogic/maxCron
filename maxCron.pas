@@ -4198,6 +4198,7 @@ begin
   lInvokeMode := TmaxCronInvokeMode.imMainThread;
   lSnapInvokeMode := TmaxCronInvokeMode.imDefault;
   lSnapMisfire := mpDefault;
+  lFires := 0;
   lSnapIntervalMs := 0;
   lSnapFixedDelay := False;
   lSnapValidFrom := 0;
@@ -4379,7 +4380,14 @@ begin
       end;
     finally
       fLock.Release;
+    end;
+    if lDeferredZones.Count > 0 then
+    try
       lDeferredZones.ReleaseAll;
+    except
+      for i := 1 to lFires do
+        FinishDispatch(lTickets[i - 1], False);
+      raise;
     end;
 
     lInvokeMode := lSnapInvokeMode;
@@ -4789,15 +4797,17 @@ begin
         lDeferredZones.MoveIntoLocked(fCronHostZoneRefreshTarget, lTargetZone);
         fCronHostZoneRefreshOwnerRev := lObservedRev;
         fCronHostZoneRefreshOwnerThread := lCurrentThreadId;
+        lOwnsRefresh := True;
         if fCronHostZoneRefreshDone <> nil then
           fCronHostZoneRefreshDone.ResetEvent;
-        lOwnsRefresh := True;
       end;
     finally
       fItemsLock.Release;
-      lDeferredZones.ReleaseAll;
-      lTargetZone := nil;
     end;
+    // Release displaced target outside the inner finally so a throwing _Release always
+    // unwinds through the outer ownership cleanup guard (including under LLVM Linux64).
+    lDeferredZones.ReleaseAll;
+    lTargetZone := nil;
 
     if lWaitForOwner then
     begin
@@ -4854,9 +4864,9 @@ begin
       lCommitted := True;
     finally
       fItemsLock.Release;
-      lDeferredZones.ReleaseAll;
-      lNewZone := nil;
     end;
+    lDeferredZones.ReleaseAll;
+    lNewZone := nil;
   finally
     if lOwnsRefresh and not lCommitted then
     begin
@@ -4875,8 +4885,8 @@ begin
         TInterlocked.Exchange(fHeapDirty, 1);
       finally
         fItemsLock.Release;
-        lDeferredZones.ReleaseAll;
       end;
+      lDeferredZones.ReleaseAll;
     end;
   end;
 end;
@@ -14196,8 +14206,8 @@ begin
             end;
           finally
             fLock.Release;
-            lDeferredZones.ReleaseAll;
           end;
+          lDeferredZones.ReleaseAll;
           // Release any peeked follower reference outside fLock before looping.
           lFollower := nil;
 
@@ -14232,6 +14242,7 @@ begin
       finally
         if lHeadLive then
           ReleaseLive;
+        lDeferredZones.ReleaseAll;
       end;
     end;
   except
@@ -15200,7 +15211,7 @@ var
   lInvokeMode: TmaxCronInvokeMode;
   lOverlap: TmaxCronOverlapMode;
   lMisfire, lSnapMisfire: TmaxCronMisfirePolicy;
-  lHasCallbacks, lNeedRefresh, lHasContinuation, lSelectOk, lShouldExit, lHasMisfire: Boolean;
+  lHasCallbacks, lNeedRefresh, lHasContinuation, lSelectOk, lShouldExit, lHasMisfire, lDispatched: Boolean;
   lAdmission: TCronAdmission;
   lCatchUpLimit: Cardinal;
   lCatchUpCount: Cardinal;
@@ -15269,154 +15280,170 @@ begin
     lShouldExit := False;
     lSelectOk := False;
     lAllowDisabledDispatch := False;
-    fLock.Acquire;
+    lTicket := Default(TCronDispatchTicket);
+    lDispatched := False;
     try
-      repeat
-        if (aExpectedHostZoneRev <> 0) and (fSharedState <> nil) and
-          (fSharedState.GetCronHostZoneRevision <> aExpectedHostZoneRev) then
-        begin
-          lShouldExit := True;
-          Break;
-        end;
-        if (fScheduleKind <> TCronScheduleKind.Cron) or not HasCronScheduleWorkLocked or
-          fPaused or (fCronSelectedSeq <> 0) then
-        begin
-          lShouldExit := True;
-          Break;
-        end;
-        if fContinuationKind <> TCronContinuationKind.cckNone then
-        begin
-          lHasContinuation := True;
-          Break;
-        end;
-        if fNextDueUtcMs = Low(Int64) then
-        begin
-          lShouldExit := True;
-          Break;
-        end;
-
-        lDueUs := fNextDueUtcMs * cCronUsPerMs;
-        if aNowUs < lDueUs then
-        begin
-          lShouldExit := True;
-          Break;
-        end;
-
-        if not CronHasExecutionCapacityLocked(@lDeferredZones) then
-        begin
-          lShouldExit := True;
-          Break;
-        end;
-
-        if not lHasMisfire or (fMisfirePolicy <> lSnapMisfire) then
-        begin
-          lSnapMisfire := fMisfirePolicy;
-          fLock.Release;
-          try
-            lMisfire := lSnapMisfire;
-            ResolveScheduleMisfire(TCronScheduleKind.Cron, lMisfire, lCatchUpLimit);
-          finally
-            fLock.Acquire;
-          end;
-          lHasMisfire := True;
-          Continue;
-        end;
-
-        lSelectOk := SelectCronPassDue(lDueUs, aNowUs, lMisfire, lSearchBaseUtcMs);
-        if lSelectOk then
-          lConvertUtcMs := fNextDueUtcMs
-        else
-          lConvertUtcMs := Low(Int64);
-        if not StageCronSearchLocked(lSearchBaseUtcMs, Low(Int64), fContinuationKind,
-          False, lCronStaged, lOverrides, nil, lConvertUtcMs) then Continue;
-        Break;
-      until False;
-
-      if not lShouldExit and not lHasContinuation then
-      begin
-        if not lSelectOk then
-        begin
-          fLastDueUtcMs := fNextDueUtcMs;
-          MarkSettledThroughLocked(lNowBaseUtcMs * cCronUsPerMs);
-          ApplyCronSearchOutcomeLocked(lCronStaged.Outcome, lDeferredZones);
-          ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False, @lDeferredZones);
-          lShouldExit := True;
-        end else begin
-          // Capture callbacks and dispatch settings on commit while lOnProc is nil
-          // so no user closure is released under fLock and concurrent edits are respected.
-          lOnEvent := FOnScheduleEvent;
-          lOnProc := FOnScheduleProc;
-          lInvokeMode := fInvokeMode;
-          lOverlap := fOverlapMode;
-          lHasCallbacks := Assigned(lOnEvent) or Assigned(lOnProc);
-          fLastExecutionTime := lCronStaged.Outcome.ConvertedLocalTime;
-          fLastDueUtcMs := fNextDueUtcMs;
-          ApplyCronSearchOutcomeLocked(lCronStaged.Outcome, lDeferredZones);
-          ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False, @lDeferredZones);
-          lAllowDisabledDispatch := lCronStaged.Outcome.FindResult = fnsNotFound;
-          lThroughUs := lDueUs;
-          if lMisfire <> mpCatchUpAll then lThroughUs := lNowBaseUtcMs * cCronUsPerMs;
-          lTicket := Default(TCronDispatchTicket);
-          lTicket.ScheduledUtcUs := lDueUs;
-          lTicket.PauseGeneration := fPauseGeneration;
-          lTicket.CronEligibilityRevision := fCronEligibilityRevision;
-          if lHasCallbacks then
-          begin
-            lTicket.SettleSeq := OpenSettleTicketLocked(lThroughUs, False, Low(Int64), lDueUs);
-            fCronSelectedSeq := lTicket.SettleSeq;
-          end else
-            MarkSettledThroughLocked(lThroughUs);
-        end;
-      end;
-    finally
-      fLock.Release;
-      lDeferredZones.ReleaseAll;
-      lCronStaged.Outcome.EventZone := nil;
-      lCronStaged.Outcome.DueHostZone := nil;
-    end;
-
-    if lHasContinuation then
-    begin
-      ResolvePendingCronContinuation(aNowUs, lNowBaseUtcMs, aHostZone, aExpectedHostZoneRev);
-      Exit;
-    end;
-    if lShouldExit then Exit;
-
-    if not lHasCallbacks then
-      Exit;
-
-    if lInvokeMode = TmaxCronInvokeMode.imDefault then
-    begin
-      if (fSharedState = nil) or (not fSharedState.TryGetDefaultInvokeMode(lInvokeMode)) then
-        lInvokeMode := TmaxCronInvokeMode.imMainThread;
-    end;
-
-    if lAllowDisabledDispatch then
-      TInterlocked.Exchange(fAllowDisabledDispatch, 1);
-    try
-      try
-        lAdmission := DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, lOverlap, lTicket);
-      except
-        // Report the first start failure after the remaining jobs have been
-        // dispatched and their schedules restored. Leave this job's catch-up
-        // loop at the failed occurrence, as on an exceptional tick.
-        if aDispatchError = nil then
-          aDispatchError := TObject(AcquireExceptionObject);
-        Exit;
-      end;
-      case lAdmission of
-        TCronAdmission.cadNotAdmitted: FinishDispatch(lTicket, False);
-        TCronAdmission.cadClosed: FinishDispatch(lTicket, True);
-      end;
-    finally
-      if lAllowDisabledDispatch then
-        TInterlocked.Exchange(fAllowDisabledDispatch, 0);
       fLock.Acquire;
       try
-        if fCronSelectedSeq = lTicket.SettleSeq then fCronSelectedSeq := 0;
+        repeat
+          if (aExpectedHostZoneRev <> 0) and (fSharedState <> nil) and
+            (fSharedState.GetCronHostZoneRevision <> aExpectedHostZoneRev) then
+          begin
+            lShouldExit := True;
+            Break;
+          end;
+          if (fScheduleKind <> TCronScheduleKind.Cron) or not HasCronScheduleWorkLocked or
+            fPaused or (fCronSelectedSeq <> 0) then
+          begin
+            lShouldExit := True;
+            Break;
+          end;
+          if fContinuationKind <> TCronContinuationKind.cckNone then
+          begin
+            lHasContinuation := True;
+            Break;
+          end;
+          if fNextDueUtcMs = Low(Int64) then
+          begin
+            lShouldExit := True;
+            Break;
+          end;
+
+          lDueUs := fNextDueUtcMs * cCronUsPerMs;
+          if aNowUs < lDueUs then
+          begin
+            lShouldExit := True;
+            Break;
+          end;
+
+          if not CronHasExecutionCapacityLocked(@lDeferredZones) then
+          begin
+            lShouldExit := True;
+            Break;
+          end;
+
+          if not lHasMisfire or (fMisfirePolicy <> lSnapMisfire) then
+          begin
+            lSnapMisfire := fMisfirePolicy;
+            fLock.Release;
+            try
+              lMisfire := lSnapMisfire;
+              ResolveScheduleMisfire(TCronScheduleKind.Cron, lMisfire, lCatchUpLimit);
+            finally
+              fLock.Acquire;
+            end;
+            lHasMisfire := True;
+            Continue;
+          end;
+
+          lSelectOk := SelectCronPassDue(lDueUs, aNowUs, lMisfire, lSearchBaseUtcMs);
+          if lSelectOk then
+            lConvertUtcMs := fNextDueUtcMs
+          else
+            lConvertUtcMs := Low(Int64);
+          if not StageCronSearchLocked(lSearchBaseUtcMs, Low(Int64), fContinuationKind,
+            False, lCronStaged, lOverrides, nil, lConvertUtcMs) then Continue;
+          Break;
+        until False;
+
+        if not lShouldExit and not lHasContinuation then
+        begin
+          if not lSelectOk then
+          begin
+            fLastDueUtcMs := fNextDueUtcMs;
+            MarkSettledThroughLocked(lNowBaseUtcMs * cCronUsPerMs);
+            ApplyCronSearchOutcomeLocked(lCronStaged.Outcome, lDeferredZones);
+            ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False, @lDeferredZones);
+            lShouldExit := True;
+          end else begin
+            // Capture callbacks and dispatch settings on commit while lOnProc is nil
+            // so no user closure is released under fLock and concurrent edits are respected.
+            lOnEvent := FOnScheduleEvent;
+            lOnProc := FOnScheduleProc;
+            lInvokeMode := fInvokeMode;
+            lOverlap := fOverlapMode;
+            lHasCallbacks := Assigned(lOnEvent) or Assigned(lOnProc);
+            fLastExecutionTime := lCronStaged.Outcome.ConvertedLocalTime;
+            fLastDueUtcMs := fNextDueUtcMs;
+            ApplyCronSearchOutcomeLocked(lCronStaged.Outcome, lDeferredZones);
+            ApplyCronSearchResultLocked(lCronStaged.Outcome.FindResult, False, @lDeferredZones);
+            lAllowDisabledDispatch := lCronStaged.Outcome.FindResult = fnsNotFound;
+            lThroughUs := lDueUs;
+            if lMisfire <> mpCatchUpAll then lThroughUs := lNowBaseUtcMs * cCronUsPerMs;
+            lTicket := Default(TCronDispatchTicket);
+            lTicket.ScheduledUtcUs := lDueUs;
+            lTicket.PauseGeneration := fPauseGeneration;
+            lTicket.CronEligibilityRevision := fCronEligibilityRevision;
+            if lHasCallbacks then
+            begin
+              lTicket.SettleSeq := OpenSettleTicketLocked(lThroughUs, False, Low(Int64), lDueUs);
+              fCronSelectedSeq := lTicket.SettleSeq;
+            end else
+              MarkSettledThroughLocked(lThroughUs);
+          end;
+        end;
       finally
         fLock.Release;
       end;
+      // Release displaced zone references outside the inner finally so a throwing _Release
+      // unwinds through the outer ticket/fCronSelectedSeq cleanup guard on all compilers.
+      lDeferredZones.ReleaseAll;
+      lCronStaged.Outcome.EventZone := nil;
+      lCronStaged.Outcome.DueHostZone := nil;
+
+      if lHasContinuation then
+      begin
+        ResolvePendingCronContinuation(aNowUs, lNowBaseUtcMs, aHostZone, aExpectedHostZoneRev);
+        Exit;
+      end;
+      if lShouldExit then Exit;
+
+      if not lHasCallbacks then
+        Exit;
+
+      if lInvokeMode = TmaxCronInvokeMode.imDefault then
+      begin
+        if (fSharedState = nil) or (not fSharedState.TryGetDefaultInvokeMode(lInvokeMode)) then
+          lInvokeMode := TmaxCronInvokeMode.imMainThread;
+      end;
+
+      if lAllowDisabledDispatch then
+        TInterlocked.Exchange(fAllowDisabledDispatch, 1);
+      try
+        try
+          lDispatched := True;
+          lAdmission := DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, lOverlap, lTicket);
+        except
+          // Report the first start failure after the remaining jobs have been
+          // dispatched and their schedules restored. Leave this job's catch-up
+          // loop at the failed occurrence, as on an exceptional tick.
+          if aDispatchError = nil then
+            aDispatchError := TObject(AcquireExceptionObject);
+          Exit;
+        end;
+        case lAdmission of
+          TCronAdmission.cadNotAdmitted: FinishDispatch(lTicket, False);
+          TCronAdmission.cadClosed: FinishDispatch(lTicket, True);
+        end;
+      finally
+        if lAllowDisabledDispatch then
+          TInterlocked.Exchange(fAllowDisabledDispatch, 0);
+      end;
+    finally
+      if lTicket.SettleSeq <> 0 then
+      begin
+        if not lDispatched then
+          FinishDispatch(lTicket, False);
+        fLock.Acquire;
+        try
+          if fCronSelectedSeq = lTicket.SettleSeq then fCronSelectedSeq := 0;
+        finally
+          fLock.Release;
+        end;
+      end;
+      lDeferredZones.ReleaseAll;
+      lCronStaged.Outcome.EventZone := nil;
+      lCronStaged.Outcome.DueHostZone := nil;
     end;
 
     Inc(lCatchUpCount);

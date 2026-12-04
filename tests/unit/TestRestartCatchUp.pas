@@ -6591,16 +6591,16 @@ begin
       procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
       begin
         if (aPoint = cCronBeforePublishForTests) and (TInterlocked.Increment(lAdmissions) = 1) then
-          raise EOutOfMemory.Create('simulated handoff publish OOM');
+          raise EInvalidOp.Create('simulated handoff publish failure');
       end);
-    // Suppress Vcl.Forms modal Application.HandleException dialog during expected ForceQueue OOM.
+    // Suppress Vcl.Forms modal Application.HandleException dialog during expected ForceQueue failure.
     {$IFNDEF FPC}
     ApplicationHandleException := nil;
     {$ENDIF}
     try
       while CheckSynchronize(0) do ;
     except
-      on EOutOfMemory do ; // expected from StartSuccessor -> PublishQueued
+      on EInvalidOp do ; // expected from StartSuccessor -> PublishQueued
     end;
     {$IFNDEF FPC}
     ApplicationHandleException := lPrevHandleException;
@@ -6673,7 +6673,7 @@ begin
       procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
       begin
         if (aPoint = cCronBeforeExecutionForTests) and (TInterlocked.Increment(lAdmissions) = 2) then
-          raise EOutOfMemory.Create('simulated partial dispatch OOM on +2s');
+          raise EInvalidOp.Create('simulated partial dispatch failure on +2s');
       end);
     lPublisher := TThread.CreateAnonymousThread(
       procedure
@@ -6682,7 +6682,7 @@ begin
           try
             fCron.TickAtUtcUs(fNow);
           except
-            on EOutOfMemory do ; // expected from +2s dispatch failure
+            on EInvalidOp do ; // expected from +2s dispatch failure
           end;
         finally
           lEntered1.SetEvent;
