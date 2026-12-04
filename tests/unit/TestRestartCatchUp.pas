@@ -6844,6 +6844,30 @@ begin
       Assert.IsFalse(lBinderCalled, 'invalid detached journal case ' + IntToStr(lCase) + ' must fail before binder');
       Assert.AreEqual<NativeInt>(1, Length(fCron.Snapshot), 'incumbent count preserved');
       Assert.IsTrue(fCron.Snapshot[0] = lIncumbent, 'incumbent event preserved');
+
+      // Merge restore (aReplaceExisting = False) must also validate before registering
+      // the event via Add so a corrected retry with the same name succeeds.
+      lBinderCalled := False;
+      lRaised := False;
+      try
+        fCron.RestoreScheduleState(False,
+          procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+          begin
+            lBinderCalled := True;
+          end);
+      except
+        on E: Exception do
+          lRaised := True;
+      end;
+      Assert.IsTrue(lRaised, 'merge invalid detached journal case ' + IntToStr(lCase) + ' must raise');
+      Assert.IsFalse(lBinderCalled, 'merge invalid detached journal case ' + IntToStr(lCase) + ' must fail before binder');
+      Assert.AreEqual<NativeInt>(1, Length(fCron.Snapshot), 'merge invalid row must not leave empty event registered');
+      lRow.DetachedIntervalJournalVersion := 0;
+      lRow.DetachedIntervalDueUtcMs := nil;
+      fStore.Save([lRow]);
+      Assert.AreEqual(1, fCron.RestoreScheduleState(False),
+        'corrected merge retry should succeed for case ' + IntToStr(lCase));
+      Assert.AreEqual<NativeInt>(2, Length(fCron.Snapshot), 'corrected merge retry should register row');
     finally
       lIncumbent := nil;
       Finish;

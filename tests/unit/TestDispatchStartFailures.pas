@@ -2170,9 +2170,9 @@ var
   lSavedCount: Integer;
   lOverlapMode: TmaxCronOverlapMode;
   lWorker: TThread;
-  lProbeDone: TEvent;
-  lProbeOk, lGateHit, lSlotHit: Boolean;
-  lProbePlan: string;
+  lProbeDone, lHeadHold, lHeadEntered: TEvent;
+  lSlotLockFree, lGateLockFree, lPendingLockFree, lGateHit, lSlotHit, lPendingHit, lManualOk: Boolean;
+  lHeadMode: Boolean;
 begin
   lBaseUtcUs := CronDateTimeToInstantUs(EncodeDate(2036, 6, 1)) + Int64(12) * 3600 * cCronUsPerSecond;
   SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
@@ -2399,14 +2399,23 @@ begin
       lEvent := nil;
     end;
 
-    // Scenario J: serialized detached admission hooks (cCronSlotAcquiredForTests and
-    // cCronCheckGateForTests) must run outside fLock and revalidate before committing.
+    // Scenario J: serialized admission hooks (cCronSlotAcquiredForTests,
+    // cCronCheckGateForTests, cCronBeforePendingPublishForTests) must run outside
+    // fLock (verified with a non-blocking cross-thread TryEnter witness), and a
+    // concurrent RunNow during a provisional head must never be discarded.
     lUtcUs := lBaseUtcUs;
     lMonoUs := 10000000;
     lCalls := 0;
     lGateHit := False;
     lSlotHit := False;
-    lProbeOk := False;
+    lPendingHit := False;
+    lSlotLockFree := False;
+    lGateLockFree := False;
+    lPendingLockFree := False;
+    lManualOk := False;
+    lHeadMode := False;
+    lHeadHold := TEvent.Create(nil, True, False, '');
+    lHeadEntered := TEvent.Create(nil, True, False, '');
     lCron := TmaxCron.Create(ctPortable);
     lStoreObj := TDispatchMemoryStore.Create;
     lStore := lStoreObj;
@@ -2430,32 +2439,42 @@ begin
             procedure(aSender: IMaxCronEvent)
             begin
               TInterlocked.Increment(lCalls);
+              if lHeadMode then
+              begin
+                lHeadEntered.SetEvent;
+                lHeadHold.WaitFor(5000);
+              end;
             end;
         end) = 1, 'Scenario J restore failed');
       SetMaxCronAdmissionHook(
         procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
         var
           lThread: TThread;
+          lFreeNow: Boolean;
         begin
-          if aPoint = cCronSlotAcquiredForTests then
-            lSlotHit := True;
-          if (aPoint <> cCronSlotAcquiredForTests) and (aPoint <> cCronCheckGateForTests) then
+          if (aPoint <> cCronSlotAcquiredForTests) and (aPoint <> cCronCheckGateForTests) and
+            (aPoint <> cCronBeforePendingPublishForTests) then
             Exit;
-          if (aPoint = cCronCheckGateForTests) and lGateHit then
-            Exit;
-          if aPoint = cCronCheckGateForTests then
-            lGateHit := True;
+          if (aPoint = cCronSlotAcquiredForTests) and lSlotHit then Exit;
+          if (aPoint = cCronCheckGateForTests) and lGateHit then Exit;
+          if (aPoint = cCronBeforePendingPublishForTests) and lPendingHit then Exit;
+          if aPoint = cCronSlotAcquiredForTests then lSlotHit := True
+          else if aPoint = cCronCheckGateForTests then lGateHit := True
+          else lPendingHit := True;
+          lFreeNow := False;
           lProbeDone := TEvent.Create(nil, True, False, '');
           try
-            lProbePlan := '';
             lThread := TThread.CreateAnonymousThread(
               procedure
               begin
                 try
-                  // Acquires fLock on a separate thread; deadlocks if hook ran under fLock.
-                  lProbePlan := aTarget.EventPlan;
-                  if aPoint = cCronCheckGateForTests then
+                  // Non-blocking cross-thread TryEnter: never hangs even on a lock regression.
+                  lFreeNow := MaxCronEventLockAvailableForTests(aTarget);
+                  if lFreeNow and (aPoint = cCronCheckGateForTests) then
+                  begin
+                    lManualOk := aTarget.RunNow;
                     aTarget.Pause;
+                  end;
                 finally
                   lProbeDone.SetEvent;
                 end;
@@ -2463,7 +2482,8 @@ begin
             lThread.FreeOnTerminate := False;
             try
               lThread.Start;
-              lProbeOk := (lProbeDone.WaitFor(3000) = wrSignaled) and (lProbePlan = '@every 1s');
+              Assert.AreEqual(TWaitResult.wrSignaled, lProbeDone.WaitFor(3000),
+                'Scenario J non-blocking lock witness timed out');
               lThread.WaitFor;
             finally
               lThread.Free;
@@ -2471,27 +2491,55 @@ begin
           finally
             lProbeDone.Free;
           end;
+          if aPoint = cCronSlotAcquiredForTests then lSlotLockFree := lFreeNow
+          else if aPoint = cCronCheckGateForTests then lGateLockFree := lFreeNow
+          else lPendingLockFree := lFreeNow;
         end);
       lCron.TickAtUtcUs(lUtcUs);
-      SetMaxCronAdmissionHook(nil);
       Assert.IsTrue(lSlotHit, 'Scenario J should observe cCronSlotAcquiredForTests');
       Assert.IsTrue(lGateHit, 'Scenario J should observe cCronCheckGateForTests');
-      Assert.IsTrue(lProbeOk, 'Scenario J cross-thread fLock probe deadlocked inside admission hook');
+      Assert.IsTrue(lSlotLockFree, 'Scenario J cCronSlotAcquiredForTests ran while fLock was held');
+      Assert.IsTrue(lGateLockFree, 'Scenario J cCronCheckGateForTests ran while fLock was held');
+      Assert.IsTrue(lManualOk, 'Scenario J concurrent RunNow during gate hook should succeed');
       Assert.IsTrue(lEvent.Paused, 'Scenario J worker pause during gate hook should take effect');
-      Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
-        'Scenario J admission must revalidate pause before committing execution');
+      while CheckSynchronize(0) do
+      begin
+        // Drain the accepted RunNow callback queued from the worker thread.
+      end;
+      Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+        'Scenario J accepted RunNow must execute instead of being discarded when detached head pauses');
       Assert.IsTrue(lEvent.Resume, 'Scenario J Resume after gate-hook pause');
       lCron.TickAtUtcUs(lUtcUs);
-      Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+      Assert.AreEqual(2, TInterlocked.CompareExchange(lCalls, 0, 0),
         'Scenario J detached occurrence should replay after Resume');
+
+      // Also verify cCronBeforePendingPublishForTests runs outside fLock on follower enqueue.
+      lHeadMode := True;
+      lEvent.InvokeMode := imThread;
+      Inc(lUtcUs, cCronUsPerSecond);
+      Inc(lMonoUs, cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+        'Scenario J background head did not enter callback');
+      Inc(lUtcUs, cCronUsPerSecond);
+      Inc(lMonoUs, cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+      SetMaxCronAdmissionHook(nil);
+      lHeadHold.SetEvent;
+      Assert.IsTrue(lPendingHit, 'Scenario J should observe cCronBeforePendingPublishForTests');
+      Assert.IsTrue(lPendingLockFree,
+        'Scenario J cCronBeforePendingPublishForTests ran while fLock was held');
       Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario J shutdown');
     finally
       SetMaxCronAdmissionHook(nil);
+      lHeadHold.SetEvent;
       lCron.ScheduleStore := nil;
       lCron.Shutdown(5000, spWait);
       lCron.Free;
       lEvent := nil;
       lStore := nil;
+      lHeadHold.Free;
+      lHeadEntered.Free;
     end;
   finally
     SetMaxCronUtcClockHook(nil);

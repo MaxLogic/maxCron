@@ -810,6 +810,7 @@ function GetMaxCronExecutionCountsForTests: TMaxCronExecutionCountsForTests;
 function GetMaxCronLiveExecutionsForTests(const aCron: TmaxCron): Integer;
 function GetMaxCronPendingFreeCountForTests(const aCron: TmaxCron): Integer;
 function MaxCronLocksAvailableForTests(const aCron: TmaxCron): Boolean;
+function MaxCronEventLockAvailableForTests(const aEvent: IMaxCronEvent): Boolean;
 function GetMaxCronExecutionChargesForTests(const aEvent: IMaxCronEvent): UInt64;
 function GetMaxCronCompletedThroughForTests(const aEvent: IMaxCronEvent): Int64;
 procedure KeepMaxCronAsyncAliveForTests(const aCron: TmaxCron; const aReference: IInterface);
@@ -1490,11 +1491,8 @@ type
     procedure RevokeTicketLocked(const aSeq: UInt64; const aSettle: Boolean);
     procedure RevokeIneligibleIntervalTicketsLocked(const aNewRun: Boolean = False);
     procedure ReleaseReservation(const aTicket: TCronDispatchTicket);
-    procedure PublishPendingLocked(const aExecution: ICronExecution);
     function TakePendingChainLocked: ICronExecution;
     function TakeOrphansChainLocked: ICronExecution;
-    function AdmitReservedHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
-      const aHoldsSlot: Boolean): TCronAdmission;
     function AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
       const aHoldsSlot: Boolean): TCronAdmission;
     function DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
@@ -2062,6 +2060,15 @@ begin
   Result := IsAvailable(aCron.fDefaultsLock) and IsAvailable(aCron.fItemsLock) and
     IsAvailable(aCron.fAsyncLock) and IsAvailable(aCron.fAutoLock) and
     IsAvailable(aCron.fWatchdogLock) and IsAvailable(aCron.fGlobalDispatchLock);
+end;
+
+function MaxCronEventLockAvailableForTests(const aEvent: IMaxCronEvent): Boolean;
+var
+  lEvent: TmaxCronEvent;
+begin
+  if not TryGetCronEvent(aEvent, lEvent) then Exit(False);
+  Result := lEvent.fLock.TryEnter;
+  if Result then lEvent.fLock.Release;
 end;
 
 function GetMaxCronPendingFreeCountForTests(const aCron: TmaxCron): Integer;
@@ -7885,37 +7892,33 @@ begin
     if Assigned(gMaxCronBeforeSaveEventHook) then gMaxCronBeforeSaveEventHook(lEvent, lIndex);
     {$ENDIF}
     lState := Default(TMaxCronPersistedEvent);
-    lState.Name := lEvent.Name;
-    if lState.Name = '' then
-      Continue;
-    lState.Enabled := lEvent.Enabled;
-    lState.InvokeMode := lEvent.InvokeMode;
-    lState.OverlapMode := lEvent.OverlapMode;
-    lState.DayMatchMode := lEvent.DayMatchMode;
-    lState.MisfirePolicy := lEvent.MisfirePolicy;
-    lState.TimeZoneId := lEvent.TimeZoneId;
-    lState.DstSpringPolicy := lEvent.DstSpringPolicy;
-    lState.DstFallPolicy := lEvent.DstFallPolicy;
-    lState.WeekdaysOnly := lEvent.WeekdaysOnly;
-    lState.ExcludedDatesCsv := lEvent.ExcludedDatesCsv;
-    lState.BlackoutStartTime := lEvent.BlackoutStartTime;
-    lState.BlackoutEndTime := lEvent.BlackoutEndTime;
-    lState.ValidFrom := lEvent.ValidFrom;
-    lState.ValidTo := lEvent.ValidTo;
-    lState.Tag := lEvent.Tag;
-    lState.NumOfExecutionsPerformed := lEvent.NumOfExecutionsPerformed;
-    lState.RetryMaxAttempts := lEvent.RetryMaxAttempts;
-    lState.RetryInitialDelayMs := lEvent.RetryInitialDelayMs;
-    lState.RetryBackoffMultiplier := lEvent.RetryBackoffMultiplier;
-    lState.RetryMaxDelayMs := lEvent.RetryMaxDelayMs;
     if TryGetCronEvent(lEvent, lCronEvent) then
     begin
       lCronEvent.fLock.Acquire;
       try
-        // Serialize time fields under this lock; never call a live interval
-        // getter here, including the legacy C=0 and rejected-capture paths.
-        // LastExecution is cached scheduled history, not a new wall projection.
-        // Preserve it exactly unless the existing absent-C fallback clears it.
+        // Capture all configuration, validity bounds, time fields, and detached
+        // journal under one event lock so a concurrent edit cannot split them.
+        lState.Name := lCronEvent.FName;
+        if lState.Name = '' then
+          Continue;
+        lState.InvokeMode := lCronEvent.fInvokeMode;
+        lState.OverlapMode := lCronEvent.fOverlapMode;
+        lState.DayMatchMode := lCronEvent.fDayMatchMode;
+        lState.MisfirePolicy := lCronEvent.fMisfirePolicy;
+        lState.TimeZoneId := lCronEvent.fTimeZoneId;
+        lState.DstSpringPolicy := lCronEvent.fDstSpringPolicy;
+        lState.DstFallPolicy := lCronEvent.fDstFallPolicy;
+        lState.WeekdaysOnly := lCronEvent.fWeekdaysOnly;
+        lState.ExcludedDatesCsv := lCronEvent.fExcludedDatesCsv;
+        lState.BlackoutStartTime := lCronEvent.fBlackoutStartTime;
+        lState.BlackoutEndTime := lCronEvent.fBlackoutEndTime;
+        lState.ValidFrom := lCronEvent.FValidFrom;
+        lState.ValidTo := lCronEvent.FValidTo;
+        lState.Tag := lCronEvent.FTag;
+        lState.RetryMaxAttempts := lCronEvent.fRetryMaxAttempts;
+        lState.RetryInitialDelayMs := lCronEvent.fRetryInitialDelayMs;
+        lState.RetryBackoffMultiplier := lCronEvent.fRetryBackoffMultiplier;
+        lState.RetryMaxDelayMs := lCronEvent.fRetryMaxDelayMs;
         lState.LastExecution := lCronEvent.fLastExecutionTime;
         lState.NextSchedule := lCronEvent.fNextSchedule;
         lState.Paused := lCronEvent.fPaused;
@@ -7982,6 +7985,29 @@ begin
       end;
     end else begin
       // Preserve the existing interface fallback for non-library events.
+      lState.Name := lEvent.Name;
+      if lState.Name = '' then
+        Continue;
+      lState.Enabled := lEvent.Enabled;
+      lState.InvokeMode := lEvent.InvokeMode;
+      lState.OverlapMode := lEvent.OverlapMode;
+      lState.DayMatchMode := lEvent.DayMatchMode;
+      lState.MisfirePolicy := lEvent.MisfirePolicy;
+      lState.TimeZoneId := lEvent.TimeZoneId;
+      lState.DstSpringPolicy := lEvent.DstSpringPolicy;
+      lState.DstFallPolicy := lEvent.DstFallPolicy;
+      lState.WeekdaysOnly := lEvent.WeekdaysOnly;
+      lState.ExcludedDatesCsv := lEvent.ExcludedDatesCsv;
+      lState.BlackoutStartTime := lEvent.BlackoutStartTime;
+      lState.BlackoutEndTime := lEvent.BlackoutEndTime;
+      lState.ValidFrom := lEvent.ValidFrom;
+      lState.ValidTo := lEvent.ValidTo;
+      lState.Tag := lEvent.Tag;
+      lState.NumOfExecutionsPerformed := lEvent.NumOfExecutionsPerformed;
+      lState.RetryMaxAttempts := lEvent.RetryMaxAttempts;
+      lState.RetryInitialDelayMs := lEvent.RetryInitialDelayMs;
+      lState.RetryBackoffMultiplier := lEvent.RetryBackoffMultiplier;
+      lState.RetryMaxDelayMs := lEvent.RetryMaxDelayMs;
       lState.EventPlan := lEvent.EventPlan;
       lState.ExceptPlan := lEvent.ExceptPlan;
       lState.Dialect := lEvent.Dialect;
@@ -8225,7 +8251,7 @@ var
   lReplaced: Boolean;
   lName, lKey: string;
 
-  procedure ConfigureEvent(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent);
+  procedure ValidateDetachedJournal(const aState: TMaxCronPersistedEvent);
   var
     lDetachedIndex: Integer;
   begin
@@ -8242,6 +8268,11 @@ var
           (aState.DetachedIntervalDueUtcMs[lDetachedIndex] > High(Int64) div cCronUsPerMs) then
           raise Exception.Create('Invalid detached interval occurrence timestamp');
     end;
+  end;
+
+  procedure ConfigureEvent(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent);
+  begin
+    ValidateDetachedJournal(aState);
     aEvent.InvokeMode := aState.InvokeMode;
     aEvent.OverlapMode := aState.OverlapMode;
     aEvent.DayMatchMode := aState.DayMatchMode;
@@ -8461,6 +8492,7 @@ begin
       if (lState.Scope = esShared) and lState.Enabled then raise Exception.Create(cSharedEventNeedsName);
       Continue;
     end;
+    ValidateDetachedJournal(lState);
     lEvent := Add(lState.Name);
     ConfigureEvent(lEvent, lState);
 
@@ -11250,15 +11282,6 @@ begin
     fSharedState.LeaveLive;
 end;
 
-procedure TmaxCronEvent.PublishPendingLocked(const aExecution: ICronExecution);
-begin
-  {$IFDEF MAXCRON_TESTS}
-  if Assigned(gMaxCronAdmissionHook) then
-    gMaxCronAdmissionHook(Self, cCronBeforePendingPublishForTests);
-  {$ENDIF}
-  fPendingExecutions.Enqueue(aExecution);
-end;
-
 procedure DrainExecutionChain(var aHead: ICronExecution; const aTo: TCronExecutionState);
 var
   lMember: ICronExecution;
@@ -11327,15 +11350,16 @@ begin
   {$ENDIF}
 end;
 
-function TmaxCronEvent.AdmitReservedHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
+function TmaxCronEvent.AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
   const aHoldsSlot: Boolean): TCronAdmission;
 var
   lStillValid: Boolean;
 begin
+  if not TryReserveExecution(aExecution.fTicket, Default(TCronDispatchTicket)) then
+    Exit(TCronAdmission.cadNotAdmitted);
+
   try
     {$IFDEF MAXCRON_TESTS}
-    if aHoldsSlot and Assigned(gMaxCronAdmissionHook) then
-      gMaxCronAdmissionHook(Self, cCronSlotAcquiredForTests);
     if Assigned(gMaxCronAdmissionHook) then
       gMaxCronAdmissionHook(Self, cCronCheckGateForTests);
     {$ENDIF}
@@ -11399,24 +11423,20 @@ begin
   aExecution.Admit(aState);
 end;
 
-function TmaxCronEvent.AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
-  const aHoldsSlot: Boolean): TCronAdmission;
-begin
-  if not TryReserveExecution(aExecution.fTicket, Default(TCronDispatchTicket)) then
-    Exit(TCronAdmission.cadNotAdmitted);
-  Result := AdmitReservedHead(aExecution, aState, aHoldsSlot);
-end;
-
 function TmaxCronEvent.DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
   const aOnEvent: TmaxCronNotifyEvent; const aOnProc: TmaxCronNotifyProc;
   const aOverlapMode: TmaxCronOverlapMode; const aTicket: TCronDispatchTicket): TCronAdmission;
 var
-  lExecution: TCronExecution;
-  lReference, lOrphans, lFailedOrphans, lFollower: ICronExecution;
+  lExecution, lPendingExec: TCronExecution;
+  lReference, lOrphans, lFollower: ICronExecution;
   lHead: TCronExecutionState;
   lReplacement: TCronDispatchTicket;
-  lSlotAdmitted: Boolean;
   lHostZone: ICronZoneRules;
+  lHeadLive, lNeedHostZone, lNeedHeadLive: Boolean;
+  lHeadOwner: Pointer;
+  {$IFDEF MAXCRON_TESTS}
+  lFiredSlotHook, lFiredPendingHook, lNeedSlotHooks, lNeedPendingHook: Boolean;
+  {$ENDIF}
 begin
   try
     if not Assigned(aOnEvent) and not Assigned(aOnProc) then
@@ -11439,136 +11459,177 @@ begin
       Result := AdmitHead(lExecution, lHead, False);
     end else begin
       lHostZone := nil;
+      lHeadLive := False;
+      lHeadOwner := nil;
+      {$IFDEF MAXCRON_TESTS}
+      lFiredSlotHook := False;
+      lFiredPendingHook := False;
+      {$ENDIF}
       try
         repeat
+          lNeedHostZone := False;
+          lNeedHeadLive := False;
+          {$IFDEF MAXCRON_TESTS}
+          lNeedSlotHooks := False;
+          lNeedPendingHook := False;
+          {$ENDIF}
           fLock.Acquire;
-          if (aOverlapMode <> omSerializeCoalesce) or (fPendingExecutions.Count = 0) or
-            not CronTicketNeedsEligibilityCheckLocked(aTicket) or (lHostZone <> nil) then Break;
-          fLock.Release;
-          lHostZone := CronSystemZoneRules;
-        until False;
-        try
-          if fPendingDestroy then Exit(TCronAdmission.cadNotAdmitted);
-          if aTicket.DetachedInterval and HasEarlierDetachedPendingLocked(aTicket.SettleSeq) then
-          begin
-            // An earlier detached ticket already rolled back to retry; keep serialized replay in order.
-            RequeueDetachedTicketLocked(aTicket.SettleSeq, 0);
-            Exit(TCronAdmission.cadAdmitted);
-          end;
-          if TInterlocked.CompareExchange(fRunning, 1, 0) = 0 then
-          begin
-            if not TryReserveExecutionLocked(lExecution.fTicket, Default(TCronDispatchTicket)) then
+          try
+            if fPendingDestroy then Exit(TCronAdmission.cadNotAdmitted);
+            if aTicket.DetachedInterval and HasEarlierDetachedPendingLocked(aTicket.SettleSeq) then
             begin
-              TInterlocked.Exchange(fRunning, 0);
-              Exit(TCronAdmission.cadNotAdmitted);
-            end;
-            fChainBackground := lHead = TCronExecutionState.cesLaunching;
-            if lHead = TCronExecutionState.cesClaimed then
-              fHeadInlineBatchId := aTicket.InlineBatchId
-            else
-              fHeadInlineBatchId := 0;
-            if fPendingExecutions.Count > 0 then
-              lOrphans := TakeOrphansChainLocked;
-          end else begin
-            if aOverlapMode = TmaxCronOverlapMode.omSkipIfRunning then
-              Exit(TCronAdmission.cadNotAdmitted);
-            if (fSharedState <> nil) and fSharedState.IsAdmissionClosed then
-              Exit(TCronAdmission.cadClosed);
-            if (aOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and (fPendingExecutions.Count > 0) and
-              not fPendingExecutions.Peek.AsObject.fTicket.DetachedInterval then
-            begin
-              // An excluded replacement must leave the pending follower and
-              // its reservation intact. The caller settles the selection.
-              if CronTicketNeedsEligibilityCheckLocked(aTicket) and
-                not CronTicketEligibleLocked(aTicket, lHostZone) then Exit(TCronAdmission.cadNotAdmitted);
-              // Only a still-reserved pending ticket supplies credit for its replacement.
-              lFollower := fPendingExecutions.Peek;
-              lExecution := lFollower.AsObject;
-              if (aTicket.ManualSeq <> 0) and TicketReservedLocked(lExecution.fTicket) then
-              begin
-                // Preserve any scheduled follower so it can still be replayed.
-                if fPendingDestroy or not FEnabled then Exit(TCronAdmission.cadNotAdmitted);
-                Exit(TCronAdmission.cadAdmitted);
-              end;
-              lReplacement := aTicket;
-              if not TryReserveExecutionLocked(lReplacement, lExecution.fTicket) then
-                Exit(TCronAdmission.cadNotAdmitted);
-              if fPendingExecutions.Count > 1 then
-              begin
-                try
-                  PublishPendingLocked(lFollower);
-                except
-                  ReleaseReservation(aTicket);
-                  raise;
-                end;
-                fPendingExecutions.Dequeue;
-              end;
-              ReleaseReservation(lExecution.fTicket);
-              SettleTicket(lExecution.fTicket.SettleSeq);
-              lExecution.fTicket := lReplacement;
+              // An earlier detached ticket already rolled back to retry; keep serialized replay in order.
+              RequeueDetachedTicketLocked(aTicket.SettleSeq, 0);
               Exit(TCronAdmission.cadAdmitted);
             end;
-
-            // Reserve queue storage before taking an execution's live pin.
-            if fPendingExecutions.Count = fPendingExecutions.Capacity then
-              fPendingExecutions.Capacity := 2 * fPendingExecutions.Count + 1;
-            if not TryReserveExecutionLocked(lExecution.fTicket, Default(TCronDispatchTicket)) then
-              Exit(TCronAdmission.cadNotAdmitted);
-            if fChainBackground then
+            if TInterlocked.CompareExchange(fRunning, 0, 0) = 0 then
             begin
-              try
-                Result := TryAcquireLive(lExecution.fOwnerPointer);
-              except
-                ReleaseReservation(aTicket);
-                raise;
-              end;
-              if Result <> TCronAdmission.cadAdmitted then
+              // Stage head admission hooks and live pin outside fLock so fRunning is
+              // never published provisionally and no hook runs under fLock.
+              {$IFDEF MAXCRON_TESTS}
+              if not lFiredSlotHook and Assigned(gMaxCronAdmissionHook) then
               begin
-                ReleaseReservation(aTicket);
-                Exit;
+                lFiredSlotHook := True;
+                lNeedSlotHooks := True;
+                lNeedHeadLive := (lHead <> TCronExecutionState.cesQueued) and not lHeadLive;
+              end else
+              {$ENDIF}
+              if (lHead <> TCronExecutionState.cesQueued) and not lHeadLive then
+              begin
+                lNeedHeadLive := True;
+              end else begin
+                if (lHead = TCronExecutionState.cesQueued) and (fSharedState <> nil) and
+                  fSharedState.IsAdmissionClosed then
+                  Exit(TCronAdmission.cadClosed);
+                // Reserve BEFORE publishing fRunning so OOM in fManualReserved.Add cannot wedge fRunning.
+                if not TryReserveExecutionLocked(lExecution.fTicket, Default(TCronDispatchTicket)) then
+                  Exit(TCronAdmission.cadNotAdmitted);
+                fChainBackground := lHead = TCronExecutionState.cesLaunching;
+                if lHead = TCronExecutionState.cesClaimed then
+                  fHeadInlineBatchId := aTicket.InlineBatchId
+                else
+                  fHeadInlineBatchId := 0;
+                if fPendingExecutions.Count > 0 then
+                  lOrphans := TakeOrphansChainLocked;
+                lExecution.fHoldsSlot := True;
+                lExecution.fLive := lHeadLive;
+                lExecution.fOwnerPointer := lHeadOwner;
+                lHeadLive := False;
+                lExecution.Admit(lHead);
+                TInterlocked.Exchange(fRunning, 1);
+                Result := TCronAdmission.cadAdmitted;
+                Break;
               end;
-              lExecution.fLive := True;
+            end else begin
+              if aOverlapMode = TmaxCronOverlapMode.omSkipIfRunning then
+                Exit(TCronAdmission.cadNotAdmitted);
+              if (fSharedState <> nil) and fSharedState.IsAdmissionClosed then
+                Exit(TCronAdmission.cadClosed);
+              if (aOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and (fPendingExecutions.Count > 0) and
+                not fPendingExecutions.Peek.AsObject.fTicket.DetachedInterval then
+              begin
+                if CronTicketNeedsEligibilityCheckLocked(aTicket) and (lHostZone = nil) then
+                begin
+                  lNeedHostZone := True;
+                end else begin
+                  // An excluded replacement must leave the pending follower and
+                  // its reservation intact. The caller settles the selection.
+                  if CronTicketNeedsEligibilityCheckLocked(aTicket) and
+                    not CronTicketEligibleLocked(aTicket, lHostZone) then Exit(TCronAdmission.cadNotAdmitted);
+                  // Only a still-reserved pending ticket supplies credit for its replacement.
+                  lFollower := fPendingExecutions.Peek;
+                  lPendingExec := lFollower.AsObject;
+                  if (aTicket.ManualSeq <> 0) and TicketReservedLocked(lPendingExec.fTicket) then
+                  begin
+                    // Preserve any scheduled follower so it can still be replayed.
+                    if fPendingDestroy or not FEnabled then Exit(TCronAdmission.cadNotAdmitted);
+                    Exit(TCronAdmission.cadAdmitted);
+                  end;
+                  {$IFDEF MAXCRON_TESTS}
+                  if (fPendingExecutions.Count > 1) and not lFiredPendingHook and
+                    Assigned(gMaxCronAdmissionHook) then
+                  begin
+                    lFiredPendingHook := True;
+                    lNeedPendingHook := True;
+                  end else
+                  {$ENDIF}
+                  begin
+                    if (fPendingExecutions.Count > 1) and
+                      (fPendingExecutions.Count = fPendingExecutions.Capacity) then
+                      fPendingExecutions.Capacity := 2 * fPendingExecutions.Count + 1;
+                    lReplacement := aTicket;
+                    if not TryReserveExecutionLocked(lReplacement, lPendingExec.fTicket) then
+                      Exit(TCronAdmission.cadNotAdmitted);
+                    if fPendingExecutions.Count > 1 then
+                    begin
+                      fPendingExecutions.Enqueue(lFollower);
+                      fPendingExecutions.Dequeue;
+                    end;
+                    ReleaseReservation(lPendingExec.fTicket);
+                    SettleTicket(lPendingExec.fTicket.SettleSeq);
+                    lPendingExec.fTicket := lReplacement;
+                    Exit(TCronAdmission.cadAdmitted);
+                  end;
+                end;
+              end else begin
+                {$IFDEF MAXCRON_TESTS}
+                if not lFiredPendingHook and Assigned(gMaxCronAdmissionHook) then
+                begin
+                  lFiredPendingHook := True;
+                  lNeedPendingHook := True;
+                  lNeedHeadLive := fChainBackground and not lHeadLive;
+                end else
+                {$ENDIF}
+                if fChainBackground and not lHeadLive then
+                begin
+                  lNeedHeadLive := True;
+                end else begin
+                  // Reserve queue storage before committing reservation or enqueue.
+                  if fPendingExecutions.Count = fPendingExecutions.Capacity then
+                    fPendingExecutions.Capacity := 2 * fPendingExecutions.Count + 1;
+                  if not TryReserveExecutionLocked(lExecution.fTicket, Default(TCronDispatchTicket)) then
+                    Exit(TCronAdmission.cadNotAdmitted);
+                  if fChainBackground then
+                  begin
+                    lExecution.fOwnerPointer := lHeadOwner;
+                    lExecution.fLive := True;
+                    lHeadLive := False;
+                  end;
+                  fPendingExecutions.Enqueue(lReference);
+                  lExecution.Admit(TCronExecutionState.cesPending);
+                  Exit(TCronAdmission.cadAdmitted);
+                end;
+              end;
             end;
-            try
-              PublishPendingLocked(lReference);
-            except
-              if lExecution.fLive then
-                ReleaseLive;
-              ReleaseReservation(aTicket);
-              raise;
-            end;
-            lExecution.Admit(TCronExecutionState.cesPending);
-            Exit(TCronAdmission.cadAdmitted);
+          finally
+            fLock.Release;
           end;
-        finally
-          fLock.Release;
-        end;
-        // Reached only when this thread acquired fRunning and reserved lExecution.fTicket.
-        lSlotAdmitted := False;
-        try
-          Result := AdmitReservedHead(lExecution, lHead, True);
-          lSlotAdmitted := Result = TCronAdmission.cadAdmitted;
-        finally
-          if not lSlotAdmitted then
+          // Release any peeked follower reference outside fLock before looping.
+          lFollower := nil;
+
+          if lNeedHostZone then
+            lHostZone := CronSystemZoneRules;
+          {$IFDEF MAXCRON_TESTS}
+          if lNeedSlotHooks and Assigned(gMaxCronAdmissionHook) then
           begin
-            fLock.Acquire;
-            try
-              if fPendingExecutions.Count > 0 then
-                lFailedOrphans := TakeOrphansChainLocked;
-              fChainBackground := False;
-              fHeadInlineBatchId := 0;
-              TInterlocked.Exchange(fRunning, 0);
-            finally
-              fLock.Release;
-            end;
+            gMaxCronAdmissionHook(Self, cCronSlotAcquiredForTests);
+            gMaxCronAdmissionHook(Self, cCronCheckGateForTests);
           end;
-        end;
+          if lNeedPendingHook and Assigned(gMaxCronAdmissionHook) then
+            gMaxCronAdmissionHook(Self, cCronBeforePendingPublishForTests);
+          {$ENDIF}
+          if lNeedHeadLive then
+          begin
+            Result := TryAcquireLive(lHeadOwner);
+            if Result <> TCronAdmission.cadAdmitted then
+              Exit;
+            lHeadLive := True;
+          end;
+        until False;
       finally
-        try
-          DrainExecutionChain(lOrphans, TCronExecutionState.cesDiscarded);
-        finally
-          DrainExecutionChain(lFailedOrphans, TCronExecutionState.cesDiscarded);
-        end;
+        if lHeadLive then
+          ReleaseLive;
+        DrainExecutionChain(lOrphans, TCronExecutionState.cesDiscarded);
       end;
     end;
   except
