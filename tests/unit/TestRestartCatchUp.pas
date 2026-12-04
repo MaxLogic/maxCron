@@ -5109,7 +5109,7 @@ procedure TTestRestartCatchUp.DetachedJournalSecondSaveAndPostRestoreRevocation;
   end;
 
 var
-  lBaseMs: Int64;
+  lBaseMs, lLiveUs, lReplayUs: Int64;
   lSeedRow, lSavedRow: TMaxCronPersistedEvent;
   lSlots, lMidSaveSlots, lAfterFirstSlots: TArray<Int64>;
   lRows: TArray<TMaxCronPersistedEvent>;
@@ -6418,6 +6418,101 @@ begin
   finally
     lReleaseWorkers.SetEvent;
     SetMaxCronAdmissionHook(nil);
+    Finish;
+    lSlotsLock.Free;
+    lSlot2Held.Free;
+    lReleaseWorkers.Free;
+  end;
+
+  // Part 5p-subms: A +1,500 us UTC correction BEFORE interval selection must establish a canonical
+  // whole-ms ScheduledUtcUs so live callback and detached journal replay report the exact same microsecond.
+  Start;
+  lSlot2Held := TEvent.Create(nil, True, False, '');
+  lReleaseWorkers := TEvent.Create(nil, True, False, '');
+  lSlotsLock := TCriticalSection.Create;
+  lReplay := nil;
+  try
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 1500000);
+    fEvent.InvokeMode := imThread;
+    fEvent.OverlapMode := omSerialize;
+    lLiveUs := 0;
+    lReplayUs := 0;
+    lHoldSlot2 := 1;
+    lSavedRow := Default(TMaxCronPersistedEvent);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lRun: TMaxCronRunInfo;
+      begin
+        Assert.IsTrue(TryGetCurrentCronRun(lRun), 'Part 5p-subms expected live run info');
+        lSlotsLock.Acquire;
+        try
+          lLiveUs := lRun.ScheduledUtcUs;
+        finally
+          lSlotsLock.Release;
+        end;
+      end;
+    SetMaxCronAdmissionHook(
+      procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
+      begin
+        if aPoint = cCronWorkerClaimForTests then
+        begin
+          if TInterlocked.CompareExchange(lHoldSlot2, 2, 1) = 1 then
+          begin
+            lSlot2Held.SetEvent;
+            lReleaseWorkers.WaitFor(10000);
+          end;
+        end;
+      end);
+    fEvent.Run;
+    // Apply a +1,500 us UTC correction BEFORE interval selection, then advance 2s to expire and select.
+    Inc(fNow, 2000000 + 1500);
+    Inc(fMono, 2000000);
+    fCron.TickAtUtcUs(fNow);
+    Assert.IsTrue(lSlot2Held.WaitFor(10000) = wrSignaled, 'Part 5p-subms admitted worker paused before start');
+    lSavedRow := Saved;
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    WaitLiveDrain(fCron, 'Part 5p-subms live execution drained');
+    Assert.AreEqual<Int64>(fBase + 1000000 + 1000, lLiveUs,
+      'Part 5p-subms live ticket must report canonical whole-ms UTC identity after +1500us UTC correction');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lSavedRow.DetachedIntervalJournalVersion);
+    Assert.AreEqual<NativeInt>(1, Length(lSavedRow.DetachedIntervalDueUtcMs),
+      'Part 5p-subms expected one detached journal entry');
+    lReplay := TmaxCron.Create(ctPortable);
+    lReplay.ScheduleStore := fStore;
+    Assert.AreEqual(1, lReplay.RestoreScheduleState(True,
+      procedure(const aTarget: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+      begin
+        aTarget.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          var
+            lRun: TMaxCronRunInfo;
+          begin
+            Assert.IsTrue(TryGetCurrentCronRun(lRun), 'Part 5p-subms expected replay run info');
+            lSlotsLock.Acquire;
+            try
+              lReplayUs := lRun.ScheduledUtcUs;
+            finally
+              lSlotsLock.Release;
+            end;
+          end;
+      end), 'Part 5p-subms restore failed');
+    lReplay.TickAtUtcUs(fNow);
+    WaitLiveDrain(lReplay, 'Part 5p-subms replay execution drained');
+    Assert.AreEqual<Int64>(lLiveUs, lReplayUs,
+      'Part 5p-subms detached replay ScheduledUtcUs must match live callback to the microsecond');
+  finally
+    lReleaseWorkers.SetEvent;
+    SetMaxCronAdmissionHook(nil);
+    if lReplay <> nil then
+    begin
+      lReplay.Shutdown(5000, spWait);
+      lReplay.Free;
+    end;
     Finish;
     lSlotsLock.Free;
     lSlot2Held.Free;

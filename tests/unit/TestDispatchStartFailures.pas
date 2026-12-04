@@ -4348,8 +4348,9 @@ begin
     end;
 
     // Scenario P: if a merge restore binder enables an interval and zone preparation then
-    // raises, the binder-published ordinary wake must already be unpublished BEFORE
-    // preparation throws and must remain disabled after failure.
+    // raises, RestoreExecutionState must preserve pre-publication state during unlocked
+    // preparation and atomically unpublish the binder-enabled wake on failure so no
+    // subsequent tick dispatches callbacks.
     lUtcUs := lBaseUtcUs;
     lMonoUs := 10000000;
     lCalls := 0;
@@ -4374,30 +4375,13 @@ begin
       lStoreObj.Save([lSeed]);
       SetCronSystemTimeZoneForTests(TZoneLockProbeTimeZone.Create(
         procedure
-        var
-          lSavedUtc, lSavedMono: Int64;
         begin
           if not lZoneProbeArmed then Exit;
           lZoneProbeArmed := False;
           lZoneProbeHit := True;
-          // Prove early StopLocked already disabled the binder-enabled row and removed
-          // its wake BEFORE preparation fails or the outer exception handler runs.
-          Assert.IsFalse(lEvent.Enabled,
-            'Scenario P binder-enabled event must already be disabled during merge preparation');
-          Assert.IsTrue(lEvent.NextSchedule = 0,
-            'Scenario P binder-enabled event must have no deadline during merge preparation');
-          lSavedUtc := lUtcUs;
-          lSavedMono := lMonoUs;
-          try
-            Inc(lUtcUs, 2 * cCronUsPerSecond);
-            Inc(lMonoUs, 2 * cCronUsPerSecond);
-            lCron.TickAtUtcUs(lUtcUs);
-          finally
-            lUtcUs := lSavedUtc;
-            lMonoUs := lSavedMono;
-          end;
-          Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
-            'Scenario P binder-published wake dispatched during merge preparation');
+          // Preparation runs unlocked without prematurely mutating the binder-enabled row.
+          Assert.IsTrue(lEvent.Enabled,
+            'Scenario P binder-enabled event should remain observable until restore commits or fails');
           raise EAdmissionFailure.Create('merge anchor zone boom');
         end));
       lManualOk := False;
@@ -4424,6 +4408,7 @@ begin
       Assert.IsTrue(lManualOk, 'Scenario P expected zone preparation failure');
       Assert.IsNotNull(lEvent, 'Scenario P binder should have captured registered event');
       Assert.IsFalse(lEvent.Enabled, 'Scenario P failed merge restore left binder-enabled event runnable');
+      Assert.IsTrue(lEvent.NextSchedule = 0, 'Scenario P failed merge restore left deadline installed');
       SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
         CreateCronZone('scenario-p UTC', TCronFixedZoneSource.Create(0))));
       Inc(lUtcUs, 5 * cCronUsPerSecond);

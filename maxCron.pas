@@ -3103,9 +3103,12 @@ function IntervalDueAtSample(const aInstalledUtcUs, aMonoDueUs, aUtcUs, aMonoUs:
 begin
   Result := aUtcUs + (aMonoDueUs - aMonoUs);
   // Keep the installed identity when sampling jitter is below one millisecond.
-  // Larger differences retain the clock-correction projection and its conservative cap.
+  // Larger differences retain the clock-correction projection floored to whole UTC
+  // milliseconds so live dispatch, preview, and detached replay share one canonical identity.
   if Abs(Result - aInstalledUtcUs) < cCronUsPerMs then
-    Result := aInstalledUtcUs;
+    Result := aInstalledUtcUs
+  else
+    Result := CronFloorDiv(Result, cCronUsPerMs) * cCronUsPerMs;
 end;
 
 const
@@ -4741,8 +4744,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lStaged.Outcome.EventZone := nil;
-    lStaged.Outcome.DueHostZone := nil;
+    Finalize(lStaged.Outcome.EventZone);
+    Finalize(lStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -4821,8 +4824,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lStaged.Outcome.EventZone := nil;
-    lStaged.Outcome.DueHostZone := nil;
+    Finalize(lStaged.Outcome.EventZone);
+    Finalize(lStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -4905,7 +4908,7 @@ begin
     // Release displaced target outside the inner finally so a throwing _Release always
     // unwinds through the outer ownership cleanup guard (including under LLVM Linux64).
     lDeferredZones.ReleaseAll;
-    lTargetZone := nil;
+    Finalize(lTargetZone);
 
     if lWaitForOwner then
     begin
@@ -4964,7 +4967,7 @@ begin
       fItemsLock.Release;
     end;
     lDeferredZones.ReleaseAll;
-    lNewZone := nil;
+    Finalize(lNewZone);
   finally
     if lOwnsRefresh and not lCommitted then
     begin
@@ -5127,8 +5130,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
   Result := True;
 end;
@@ -5460,7 +5463,8 @@ begin
         ResolveScheduleMisfire(TCronScheduleKind.Cron, lMisfire, lCatchUpLimit);
         lTimeZoneKind := fTimeZoneKind;
         lProxy := TCronSearchProxy.CreateSnapshotLocked(Self, Default(TCronSearchOverrides));
-        lPreviewZone := fEventZone;
+        if fTimeZoneKind <> TCronTimeZoneKind.ctzLocal then
+          lPreviewZone := fEventZone;
       end else if not CaptureIntervalPreviewLocked(lQuery.NowUs, lSample.Clock.MonoUs,
         lInterval, lValidFrom, lValidTo) then
         Exit;
@@ -5482,7 +5486,7 @@ begin
     Result := lQuery.Runs;
   finally
     lProxy.Free;
-    lPreviewZone := nil;
+    Finalize(lPreviewZone);
   end;
 end;
 
@@ -5641,8 +5645,8 @@ begin
     fLock.Release;
     if lCommitted and lShared then RequestSharedRecoveryCheck;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -5751,8 +5755,8 @@ begin
     if not Value then AwaitRecoveryCommits;
     if lCommitted and Value and lShared then RequestSharedRecoveryCheck;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -5943,8 +5947,8 @@ begin
     fLock.Release;
     lPrepared.Free;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -6269,8 +6273,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -6343,8 +6347,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -9498,24 +9502,15 @@ begin
   if aItemsLock <> nil then aItemsLock.Acquire;
   fLock.Acquire;
   try
+    try
     if fPendingDestroy then Exit(False);
-    // Unpublish any binder-enabled wake immediately before releasing locks for
-    // clock or zone preparation so a preparation failure cannot leave the row runnable.
-    StopLocked(@lDeferredZones);
     repeat
       if fPendingDestroy then Exit(False);
       if (aState.HolidayCalendarId <> '') and (aState.HolidayCalendarId <> fHolidayCalendarId) then
         raise EMaxCronHolidayError.CreateFmt(rsHolidayCalendarNotBound, [aState.HolidayCalendarId, FName]);
 
       if aState.Enabled and (fScope = esShared) then
-      begin
-        try
-          ValidateSharedEventLocked((fSharedState <> nil) and fSharedState.HasRunCoordinator);
-        except
-          StopLocked(@lDeferredZones);
-          raise;
-        end;
-      end;
+        ValidateSharedEventLocked((fSharedState <> nil) and fSharedState.HasRunCoordinator);
       lClockKind := sckNone;
       if aState.Enabled and not aState.Paused then
       begin
@@ -9779,14 +9774,20 @@ begin
     end;
     MarkSchedulerHeapDirty;
     Result := True;
+    except
+      // If preparation or staging fails, unpublish any binder-enabled wake atomically
+      // under the held locks before releasing them.
+      StopLocked(@lDeferredZones);
+      raise;
+    end;
   finally
     fLock.Release;
     if aItemsLock <> nil then aItemsLock.Release;
     lDeferredZones.ReleaseAll;
-    lSavedCronDue.HostZone := nil;
-    lSavedCronDue.SearchZone := nil;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lSavedCronDue.HostZone);
+    Finalize(lSavedCronDue.SearchZone);
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -11183,8 +11184,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -11515,10 +11516,10 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
-    lOverrides.EventZone := nil;
-    lZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
+    Finalize(lOverrides.EventZone);
+    Finalize(lZone);
   end;
 end;
 
@@ -11570,8 +11571,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -11624,8 +11625,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -11682,8 +11683,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -11746,8 +11747,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -11854,8 +11855,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
     Finalize(lOverrides.HolidayDays);
   end;
   Finalize(lOldDays);
@@ -11917,8 +11918,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -11977,8 +11978,8 @@ begin
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -13064,8 +13065,8 @@ begin
     fLock.Release;
     lPrepared.Free;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -13163,8 +13164,8 @@ begin
     fLock.Release;
     lPrepared.Free;
     lDeferredZones.ReleaseAll;
-    lCronStaged.Outcome.EventZone := nil;
-    lCronStaged.Outcome.DueHostZone := nil;
+    Finalize(lCronStaged.Outcome.EventZone);
+    Finalize(lCronStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -13743,7 +13744,7 @@ begin
     try
       lZoneEligible := CronIntervalSlotEligible(lWindow, lSnapAnchorMs, lSnapSlotMs, lSnapIntervalMs);
     finally
-      lWindow.Zone := nil;
+      Finalize(lWindow.Zone);
     end;
     lHasZone := True;
   until False;
@@ -14419,7 +14420,7 @@ begin
               lIntervalZoneEligible := CronIntervalSlotEligible(
                 lIntervalWindow, lSnapAnchorMs, lSnapSlotMs, lSnapIntervalMs);
             finally
-              lIntervalWindow.Zone := nil;
+              Finalize(lIntervalWindow.Zone);
             end;
             lHasIntervalZone := True;
           end;
@@ -15606,8 +15607,8 @@ begin
       // Release displaced zone references outside the inner finally so a throwing _Release
       // unwinds through the outer ticket/fCronSelectedSeq cleanup guard on all compilers.
       lDeferredZones.ReleaseAll;
-      lCronStaged.Outcome.EventZone := nil;
-      lCronStaged.Outcome.DueHostZone := nil;
+      Finalize(lCronStaged.Outcome.EventZone);
+      Finalize(lCronStaged.Outcome.DueHostZone);
 
       if lHasContinuation then
       begin
@@ -15660,8 +15661,8 @@ begin
         end;
       end;
       lDeferredZones.ReleaseAll;
-      lCronStaged.Outcome.EventZone := nil;
-      lCronStaged.Outcome.DueHostZone := nil;
+      Finalize(lCronStaged.Outcome.EventZone);
+      Finalize(lCronStaged.Outcome.DueHostZone);
     end;
 
     Inc(lCatchUpCount);

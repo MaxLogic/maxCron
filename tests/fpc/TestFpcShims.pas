@@ -29,8 +29,9 @@ type
   private
     fInner: ICronZoneRules;
     fArmed: PInteger;
+    fReleaseCount: PInteger;
   public
-    constructor Create(const aInner: ICronZoneRules; const aArmed: PInteger);
+    constructor Create(const aInner: ICronZoneRules; const aArmed, aReleaseCount: PInteger);
     function _Release: Integer; {$IF Defined(FPC) and not Defined(MSWINDOWS)}cdecl;{$ELSE}stdcall;{$ENDIF}
     function GetName: string;
     function GetPeriod(const aUtcMs: Int64): TCronZonePeriod;
@@ -48,17 +49,20 @@ type
 var
   gOrder: string;
 
-constructor TProxyThrowZoneRules.Create(const aInner: ICronZoneRules; const aArmed: PInteger);
+constructor TProxyThrowZoneRules.Create(const aInner: ICronZoneRules; const aArmed, aReleaseCount: PInteger);
 begin
   inherited Create;
   fInner := aInner;
   fArmed := aArmed;
+  fReleaseCount := aReleaseCount;
 end;
 
 function TProxyThrowZoneRules._Release: Integer;
 var
   lThrow: Boolean;
 begin
+  if fReleaseCount <> nil then
+    TInterlocked.Increment(fReleaseCount^);
   lThrow := (fArmed <> nil) and (TInterlocked.CompareExchange(fArmed^, 0, 1) = 1);
   Result := inherited _Release;
   if lThrow then
@@ -285,25 +289,28 @@ procedure TTestFpcShims.SearchProxyThrowingZoneReleaseDoesNotLeak;
 var
   lCron: TmaxCron;
   lEvent: IMaxCronEvent;
-  lArmed: Integer;
+  lArmed, lReleaseCount: Integer;
   lCaught: Boolean;
 begin
   lArmed := 0;
+  lReleaseCount := 0;
   lCaught := False;
   lCron := nil;
   lEvent := nil;
   SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
     TProxyThrowZoneRules.Create(
-      CreateCronZone('fpc-proxy-throw', TCronFixedZoneSource.Create(0)), @lArmed)));
+      CreateCronZone('fpc-proxy-throw', TCronFixedZoneSource.Create(0)), @lArmed, @lReleaseCount)));
   try
     lCron := TmaxCron.Create(ctPortable);
     lEvent := lCron.Add('proxy-release-leak');
     lEvent.EventPlan := '* * * * * * * 0';
     lEvent.Run;
     // Switch the global system zone to a normal zone so the ONLY _Release on TProxyThrowZoneRules
-    // during StageCronSearchLocked happens when TCronSearchProxy frees its snapshotted fEventZone.
+    // during StageCronSearchLocked or PreviewRuns happens when TCronSearchProxy frees fEventZone.
     SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
       CreateCronZone('fpc-proxy-normal', TCronFixedZoneSource.Create(0))));
+    // Part 1: StageCronSearchLocked proxy release failure must not leak TCronSearchProxy.
+    TInterlocked.Exchange(lReleaseCount, 0);
     TInterlocked.Exchange(lArmed, 1);
     try
       lEvent.EventPlan := '*/2 * * * * * * 0';
@@ -313,7 +320,24 @@ begin
     end;
     TInterlocked.Exchange(lArmed, 0);
     Assert.IsTrue(lCaught, 'Expected throwing zone _Release during TCronSearchProxy.FreeInstance');
+    Assert.AreEqual(1, TInterlocked.CompareExchange(lReleaseCount, 0, 0),
+      'StageCronSearchLocked proxy zone must be released exactly once');
     Assert.AreEqual('* * * * * * * 0', lEvent.EventPlan, 'Failed staging must leave old plan intact');
+    // Part 2: PreviewRuns on a LOCAL event must not assign old fEventZone to lPreviewZone or
+    // double-release it / leak lHostZone when TCronSearchProxy.FreeInstance raises.
+    lCaught := False;
+    TInterlocked.Exchange(lReleaseCount, 0);
+    TInterlocked.Exchange(lArmed, 1);
+    try
+      lEvent.GetUpcomingRuns(1);
+    except
+      on E: Exception do
+        lCaught := Pos('proxy zone release boom', E.Message) > 0;
+    end;
+    TInterlocked.Exchange(lArmed, 0);
+    Assert.IsTrue(lCaught, 'Expected throwing zone _Release during PreviewRuns proxy cleanup');
+    Assert.AreEqual(1, TInterlocked.CompareExchange(lReleaseCount, 0, 0),
+      'PreviewRuns LOCAL old zone must be released exactly once (never double-released)');
     Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Shutdown after throwing proxy release');
   finally
     TInterlocked.Exchange(lArmed, 0);
