@@ -802,6 +802,7 @@ const
   cCronRecoveryGateForTests = 10;
   cCronRecoveryDrainWaitForTests = 11;
   cCronAfterSlotReleaseForTests = 12;
+  cCronAfterIntervalSelectForTests = 13;
 
 procedure SetMaxCronAdmissionHook(const aHook: TmaxCronAdmissionHook);
 procedure ResetMaxCronExecutionCountsForTests;
@@ -1341,6 +1342,7 @@ type
     procedure EnqueueRestoredDetachedLocked(const aDueUtcMs: TArray<Int64>;
       const aAdvanceCheckpoint: Boolean);
     function RequeueDetachedTicketLocked(const aSeq: UInt64; const aWakeMonoUs: Int64): Boolean;
+    function RequeuePausedDetachedTicket(const aTicket: TCronDispatchTicket; const aWakeMonoUs: Int64): Boolean;
     procedure RevokeDetachedIntervalTicketsLocked;
     procedure CollectDetachedIntervalDueUtcMsLocked(const aKinds: TArray<Byte>;
       out aDueUtcMs: TArray<Int64>);
@@ -1479,6 +1481,8 @@ type
     function TicketReservedLocked(const aTicket: TCronDispatchTicket): Boolean;
     function CanReplaceManualFollowerLocked: Boolean;
     function CronHasExecutionCapacityLocked: Boolean;
+    function TryReserveExecutionLocked(var aTicket: TCronDispatchTicket;
+      const aReplace: TCronDispatchTicket): Boolean;
     function TryReserveExecution(var aTicket: TCronDispatchTicket;
       const aReplace: TCronDispatchTicket): Boolean;
     function TryAcquireLive(out aOwnerPointer: Pointer): TCronAdmission;
@@ -1489,6 +1493,8 @@ type
     procedure PublishPendingLocked(const aExecution: ICronExecution);
     function TakePendingChainLocked: ICronExecution;
     function TakeOrphansChainLocked: ICronExecution;
+    function AdmitReservedHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
+      const aHoldsSlot: Boolean): TCronAdmission;
     function AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
       const aHoldsSlot: Boolean): TCronAdmission;
     function DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
@@ -2877,6 +2883,20 @@ begin
   Result := True;
 end;
 
+function TmaxCronEvent.RequeuePausedDetachedTicket(const aTicket: TCronDispatchTicket;
+  const aWakeMonoUs: Int64): Boolean;
+begin
+  Result := False;
+  if not aTicket.DetachedInterval then Exit;
+  fLock.Acquire;
+  try
+    if (fPaused or (aTicket.PauseGeneration <> fPauseGeneration)) and not fPendingDestroy then
+      Result := RequeueDetachedTicketLocked(aTicket.SettleSeq, aWakeMonoUs);
+  finally
+    fLock.Release;
+  end;
+end;
+
 procedure TmaxCronEvent.RevokeDetachedIntervalTicketsLocked;
 var
   i: Integer;
@@ -2900,7 +2920,7 @@ var
   lCount, lQueueCount, i, j, lReplacedIndex: Integer;
   lEntry: TCronSettleEntry;
   lLimit, lUnreservedBudget: LongWord;
-  lSeq, lReplacedSeq, lHeadInlineId: UInt64;
+  lSeq, lReplacedSeq, lHeadInlineId, lEffectiveDue: UInt64;
   lUseLimit, lTransfer, lRunningHead, lSlotBusy: Boolean;
   lKeep: TArray<Boolean>;
   lQueue: TArray<TCronPendingSlot>;
@@ -2910,8 +2930,9 @@ begin
   aDueUtcMs := nil;
   lLimit := GetExecutionLimitLocked;
   lUseLimit := (fScheduleKind = TCronScheduleKind.Interval) and (lLimit <> 0);
-  if lUseLimit and (fNumOfDue < lLimit) then
-    lUnreservedBudget := lLimit - fNumOfDue
+  lEffectiveDue := EffectiveDueCountLocked;
+  if lUseLimit and (lEffectiveDue < lLimit) then
+    lUnreservedBudget := lLimit - lEffectiveDue
   else
     lUnreservedBudget := 0;
 
@@ -3338,7 +3359,9 @@ begin
   begin
     try
       case DispatchScheduledCallbacks(lInvokeMode, lOnEvent, lOnProc, lDispatchOverlap, lTickets[i]) of
-        TCronAdmission.cadNotAdmitted: FinishDispatch(lTickets[i], False);
+        TCronAdmission.cadNotAdmitted:
+          if not RequeuePausedDetachedTicket(lTickets[i], aClock.MonoUs) then
+            FinishDispatch(lTickets[i], False);
         TCronAdmission.cadClosed: FinishDispatch(lTickets[i], True);
       end;
     except
@@ -3548,6 +3571,10 @@ begin
   finally
     fLock.Release;
   end;
+  {$IFDEF MAXCRON_TESTS}
+  if Assigned(gMaxCronAdmissionHook) then
+    gMaxCronAdmissionHook(Self, cCronAfterIntervalSelectForTests);
+  {$ENDIF}
   for i := 1 to lFires do
   begin
     try
@@ -3968,14 +3995,25 @@ end;
 
 function TmaxCronEvent.Resume: Boolean;
 var
-  lBaseUtcMs, lDueUtcMs, lCandidateUs: Int64;
-  lRearm: Boolean;
-  lHostZone: ICronZoneRules;
+  lBaseUtcMs, lDueUtcMs, lCandidateUs, lAnchorUs: Int64;
+  lOldNextDueUtcMs, lOldResolveFromUtcMs, lOldDueBaseUtcMs: Int64;
+  lOldNextSchedule: TDateTime;
+  lRearm, lPublishWake, lHasCronWork: Boolean;
+  lHostZone, lOldEventZone, lOldDueHostZone: ICronZoneRules;
   lFindResult: TFindNextScheduleResult;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
 begin
   lSample := Default(TCronScheduleClock);
+  lBaseUtcMs := 0;
+  lCandidateUs := 0;
+  lAnchorUs := 0;
+  lRearm := False;
+  lPublishWake := False;
+  lFindResult := TFindNextScheduleResult.fnsNotFound;
+  lHostZone := nil;
+  lOldEventZone := nil;
+  lOldDueHostZone := nil;
   fLock.Acquire;
   try
     repeat
@@ -3992,45 +4030,94 @@ begin
         else if lClockKind = sckUtc then lClockKind := sckMonoUtc;
       end;
     until ScheduleClockReadyLocked(lClockKind, lSample);
-    fPaused := False;
-    Inc(fScheduleGeneration);
-    if HasCronScheduleWorkLocked then
+
+    // Stage ledger growth and cron/interval calculations before clearing fPaused
+    // so an allocation failure leaves the event paused and retryable.
+    lHasCronWork := HasCronScheduleWorkLocked;
+    if lHasCronWork then
     begin
+      if (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
+        fSettleEntries.Capacity := fSettleEntries.Count + 1;
       if fScheduleKind = TCronScheduleKind.Cron then
       begin
         lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
         lRearm := fContinuationKind = TCronContinuationKind.cckRearm;
         lHostZone := CronSystemZoneRules;
-        if lRearm then
-        begin
-          // Host changes invalidate the cursor. Otherwise resume its proven search range.
-          if fDueHostZone = lHostZone then
-            lFindResult := FindNextDueUtc(Max(lBaseUtcMs, fResolveFromUtcMs), lHostZone, lDueUtcMs, lBaseUtcMs)
-          else
+        lOldNextDueUtcMs := fNextDueUtcMs;
+        lOldResolveFromUtcMs := fResolveFromUtcMs;
+        lOldDueBaseUtcMs := fDueBaseUtcMs;
+        lOldNextSchedule := fNextSchedule;
+        lOldEventZone := fEventZone;
+        lOldDueHostZone := fDueHostZone;
+        try
+          if lRearm then
+          begin
+            // Host changes invalidate the cursor. Otherwise resume its proven search range.
+            if fDueHostZone = lHostZone then
+              lFindResult := FindNextDueUtc(Max(lBaseUtcMs, fResolveFromUtcMs), lHostZone, lDueUtcMs, lBaseUtcMs)
+            else
+              lFindResult := FindNextDueUtc(lBaseUtcMs, lHostZone, lDueUtcMs);
+          end else
             lFindResult := FindNextDueUtc(lBaseUtcMs, lHostZone, lDueUtcMs);
-        end else begin
+        except
+          fNextDueUtcMs := lOldNextDueUtcMs;
+          fResolveFromUtcMs := lOldResolveFromUtcMs;
+          fDueBaseUtcMs := lOldDueBaseUtcMs;
+          fNextSchedule := lOldNextSchedule;
+          fEventZone := lOldEventZone;
+          fDueHostZone := lOldDueHostZone;
+          raise;
+        end;
+      end else if fPausedRemainingUs >= 0 then
+      begin
+        lCandidateUs := lSample.Clock.UtcUs + fPausedRemainingUs;
+        lAnchorUs := CronIntervalAnchorUs(CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo), lCandidateUs);
+      end;
+    end;
+
+    // Commit point: state updates below do not allocate.
+    fPaused := False;
+    Inc(fScheduleGeneration);
+    if lHasCronWork then
+    begin
+      if fScheduleKind = TCronScheduleKind.Cron then
+      begin
+        if not lRearm then
+        begin
           // A later configuration reset must also search after the skipped dues.
           fLastDueUtcMs := lBaseUtcMs;
           MarkSettledThroughLocked(lBaseUtcMs * cCronUsPerMs);
-          lFindResult := FindNextDueUtc(lBaseUtcMs, lHostZone, lDueUtcMs);
         end;
         ApplyCronSearchResultLocked(lFindResult, lRearm, lBaseUtcMs * cCronUsPerMs);
       end else if fPausedRemainingUs >= 0 then
       begin
-        lCandidateUs := lSample.Clock.UtcUs + fPausedRemainingUs;
-        InstallIntervalAnchorLocked(lCandidateUs, lSample.Clock.MonoUs, lSample.Clock.UtcUs);
+        SetIntervalDeadlineLocked(lAnchorUs, lSample.Clock.MonoUs, lSample.Clock.UtcUs);
         MarkSettledThroughLocked(lCandidateUs - Int64(fIntervalMs) * cCronUsPerMs);
-        SetIntervalWakeLocked(fIntervalDueUs);
+        fIntervalWakeUs := fIntervalDueUs;
+        fIntervalHasDeadline := True;
+        fIntervalWakeParked := False;
+        lPublishWake := True;
       end;
     end;
     fPausedRemainingUs := 0;
     if HasDetachedPendingLocked then
     begin
       fDetachedWakeUs := lSample.Clock.MonoUs;
+      lPublishWake := True;
+    end;
+    if lPublishWake then
+    try
       PublishIntervalWakeLocked;
+    except
+      // Resume state is already committed; defer wake queue repair.
+      if fSharedState <> nil then
+        fSharedState.MarkIntervalWakesDirty;
     end;
   finally
     fLock.Release;
+    lHostZone := nil;
+    lOldEventZone := nil;
+    lOldDueHostZone := nil;
   end;
   MarkSchedulerHeapDirty;
   Result := True;
@@ -4581,6 +4668,7 @@ var
   lBaseUtcMs, lDueUtcMs, lOldNextDueUtcMs, lOldResolveFromUtcMs, lOldDueBaseUtcMs: Int64;
   lOldNextSchedule: TDateTime;
   lOldEventZone, lOldDueHostZone: ICronZoneRules;
+  lOldContinuationKind: TCronContinuationKind;
   lFindResult: TFindNextScheduleResult;
 begin
   lSample := Default(TCronScheduleClock);
@@ -4645,6 +4733,7 @@ begin
         lBaseUtcMs := CronInstantFloorSecond(lSample.Clock.UtcUs) * cCronMsPerSecond;
       if (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
         fSettleEntries.Capacity := fSettleEntries.Count + 1;
+      lOldContinuationKind := fContinuationKind;
       lOldNextDueUtcMs := fNextDueUtcMs;
       lOldResolveFromUtcMs := fResolveFromUtcMs;
       lOldDueBaseUtcMs := fDueBaseUtcMs;
@@ -4653,9 +4742,12 @@ begin
       lOldDueHostZone := fDueHostZone;
       SwapCronSchedulerLocked(lPrepared);
       try
+        if fContinuationKind = TCronContinuationKind.cckRearm then
+          ClearCronContinuationLocked;
         lFindResult := FindNextDueUtc(lBaseUtcMs, CronSystemZoneRules, lDueUtcMs);
       except
         SwapCronSchedulerLocked(lPrepared);
+        fContinuationKind := lOldContinuationKind;
         fNextDueUtcMs := lOldNextDueUtcMs;
         fResolveFromUtcMs := lOldResolveFromUtcMs;
         fDueBaseUtcMs := lOldDueBaseUtcMs;
@@ -4680,7 +4772,8 @@ begin
       fExpiredInSharedScope := False;
       RevokeIneligibleIntervalTicketsLocked;
       Inc(fScheduleGeneration);
-      CancelPendingRearmLocked;
+      if lOldContinuationKind = TCronContinuationKind.cckRearm then
+        Inc(fScheduleGeneration);
       if FEnabled then MarkSettledThroughLocked(lBaseUtcMs * cCronUsPerMs);
       ApplyCronSearchResultLocked(lFindResult, False, lBaseUtcMs * cCronUsPerMs);
       MarkSchedulerHeapDirty;
@@ -10852,7 +10945,7 @@ begin
   if not Result and (fNumOfExecutions >= lLimit) then DisableAutomaticallyLocked;
 end;
 
-function TmaxCronEvent.TryReserveExecution(var aTicket: TCronDispatchTicket;
+function TmaxCronEvent.TryReserveExecutionLocked(var aTicket: TCronDispatchTicket;
   const aReplace: TCronDispatchTicket): Boolean;
 var
   lEntry: TCronSettleEntry;
@@ -10861,55 +10954,61 @@ var
   lEffectiveDue: UInt64;
   lTransfer: Boolean;
 begin
-  fLock.Acquire;
-  try
-    if aTicket.Recovery then Exit(RecoveryTicketCurrentLocked(aTicket));
-    lLimit := GetExecutionLimitLocked;
-    if aTicket.ManualSeq <> 0 then
+  if aTicket.Recovery then Exit(RecoveryTicketCurrentLocked(aTicket));
+  lLimit := GetExecutionLimitLocked;
+  if aTicket.ManualSeq <> 0 then
+  begin
+    if fPendingDestroy or not FEnabled then Exit(False);
+    if lLimit <> 0 then
     begin
-      if fPendingDestroy or not FEnabled then Exit(False);
-      if lLimit <> 0 then
-      begin
-        lEffectiveDue := EffectiveDueCountLocked;
-        if lEffectiveDue >= lLimit then Exit(False);
-        // A cron pass has already selected this due. An extra request cannot
-        // take its last available slot between selection and dispatch admission.
-        if (fCronSelectedSeq <> 0) and (fScheduleKind = TCronScheduleKind.Cron) and
-          (lEffectiveDue = lLimit - 1) then Exit(False);
-      end;
-      fManualReserved.Add(aTicket.ManualSeq);
-      aTicket.ExecutionGeneration := fExecutionGeneration;
-      Inc(fNumOfDue);
-      Exit(True);
+      lEffectiveDue := EffectiveDueCountLocked;
+      if lEffectiveDue >= lLimit then Exit(False);
+      // A cron pass has already selected this due. An extra request cannot
+      // take its last available slot between selection and dispatch admission.
+      if (fCronSelectedSeq <> 0) and (fScheduleKind = TCronScheduleKind.Cron) and
+        (lEffectiveDue = lLimit - 1) then Exit(False);
     end;
-    if aTicket.SettleSeq = fCronSelectedSeq then fCronSelectedSeq := 0;
-    // Admitted tickets continue; selection alone does not survive a pause.
-    if fPaused or (aTicket.PauseGeneration <> fPauseGeneration) then Exit(False);
-    if aTicket.DetachedInterval then
-    begin
-      if not DetachedTicketEligibleLocked(aTicket.SettleSeq) then Exit(False);
-    end else if aTicket.RunGeneration <> 0 then
-    begin
-      if not IntervalTicketEligibleLocked(aTicket.SettleSeq) then Exit(False);
-    end else if fPendingDestroy or (not FEnabled and
-      (TInterlocked.CompareExchange(fAllowDisabledDispatch, 0, 0) = 0)) then Exit(False);
-    if (aTicket.SettleSeq < fSettleHeadSeq) or (aTicket.SettleSeq >= fSettleNextSeq) then Exit(False);
-    lIndex := Integer(aTicket.SettleSeq - fSettleHeadSeq);
-    lEntry := fSettleEntries[lIndex];
-    if lEntry.Settled then Exit(False);
-    lTransfer := TicketReservedLocked(aReplace);
-    if not aTicket.DetachedInterval and not lTransfer and (lLimit <> 0) and
-      (EffectiveDueCountLocked >= lLimit) then
-    begin
-      if fNumOfExecutions >= lLimit then DisableAutomaticallyLocked;
-      Exit(False);
-    end;
-
-    lEntry.ExecutionReserved := True;
-    fSettleEntries[lIndex] := lEntry;
+    fManualReserved.Add(aTicket.ManualSeq);
     aTicket.ExecutionGeneration := fExecutionGeneration;
     Inc(fNumOfDue);
-    Result := True;
+    Exit(True);
+  end;
+  if aTicket.SettleSeq = fCronSelectedSeq then fCronSelectedSeq := 0;
+  // Admitted tickets continue; selection alone does not survive a pause.
+  if fPaused or (aTicket.PauseGeneration <> fPauseGeneration) then Exit(False);
+  if aTicket.DetachedInterval then
+  begin
+    if not DetachedTicketEligibleLocked(aTicket.SettleSeq) then Exit(False);
+  end else if aTicket.RunGeneration <> 0 then
+  begin
+    if not IntervalTicketEligibleLocked(aTicket.SettleSeq) then Exit(False);
+  end else if fPendingDestroy or (not FEnabled and
+    (TInterlocked.CompareExchange(fAllowDisabledDispatch, 0, 0) = 0)) then Exit(False);
+  if (aTicket.SettleSeq < fSettleHeadSeq) or (aTicket.SettleSeq >= fSettleNextSeq) then Exit(False);
+  lIndex := Integer(aTicket.SettleSeq - fSettleHeadSeq);
+  lEntry := fSettleEntries[lIndex];
+  if lEntry.Settled then Exit(False);
+  lTransfer := TicketReservedLocked(aReplace);
+  if not aTicket.DetachedInterval and not lTransfer and (lLimit <> 0) and
+    (EffectiveDueCountLocked >= lLimit) then
+  begin
+    if fNumOfExecutions >= lLimit then DisableAutomaticallyLocked;
+    Exit(False);
+  end;
+
+  lEntry.ExecutionReserved := True;
+  fSettleEntries[lIndex] := lEntry;
+  aTicket.ExecutionGeneration := fExecutionGeneration;
+  Inc(fNumOfDue);
+  Result := True;
+end;
+
+function TmaxCronEvent.TryReserveExecution(var aTicket: TCronDispatchTicket;
+  const aReplace: TCronDispatchTicket): Boolean;
+begin
+  fLock.Acquire;
+  try
+    Result := TryReserveExecutionLocked(aTicket, aReplace);
   finally
     fLock.Release;
   end;
@@ -11177,7 +11276,14 @@ begin
       lError.Capture;
     end;
     try
-      // Finalize clears lMember before _Release so a throwing callback destructor
+      // Release the follower's callback before destroying TCronExecution so a
+      // throwing callback destructor never leaks the execution wrapper.
+      Finalize(lMember.AsObject.fOnProc);
+    except
+      lError.Capture;
+    end;
+    try
+      // Finalize clears lMember before _Release so a throwing destructor
       // never double-releases on FPC or strands the rest of the follower chain.
       Finalize(lMember);
     except
@@ -11221,14 +11327,15 @@ begin
   {$ENDIF}
 end;
 
-function TmaxCronEvent.AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
+function TmaxCronEvent.AdmitReservedHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
   const aHoldsSlot: Boolean): TCronAdmission;
+var
+  lStillValid: Boolean;
 begin
-  if not TryReserveExecution(aExecution.fTicket, Default(TCronDispatchTicket)) then
-    Exit(TCronAdmission.cadNotAdmitted);
-
   try
     {$IFDEF MAXCRON_TESTS}
+    if aHoldsSlot and Assigned(gMaxCronAdmissionHook) then
+      gMaxCronAdmissionHook(Self, cCronSlotAcquiredForTests);
     if Assigned(gMaxCronAdmissionHook) then
       gMaxCronAdmissionHook(Self, cCronCheckGateForTests);
     {$ENDIF}
@@ -11236,9 +11343,47 @@ begin
     begin
       Result := TCronAdmission.cadAdmitted;
       if (fSharedState <> nil) and fSharedState.IsAdmissionClosed then
-        Result := TCronAdmission.cadClosed;
+        Result := TCronAdmission.cadClosed
+      else begin
+        fLock.Acquire;
+        try
+          if aExecution.fTicket.Recovery then
+            lStillValid := not fPendingDestroy and RecoveryTicketCurrentLocked(aExecution.fTicket)
+          else if aExecution.fTicket.ManualSeq <> 0 then
+            lStillValid := not fPendingDestroy and TicketReservedLocked(aExecution.fTicket)
+          else
+            lStillValid := not fPendingDestroy and not fPaused and
+              (aExecution.fTicket.PauseGeneration = fPauseGeneration) and
+              TicketReservedLocked(aExecution.fTicket);
+        finally
+          fLock.Release;
+        end;
+        if not lStillValid then
+          Result := TCronAdmission.cadNotAdmitted;
+      end;
     end else begin
       Result := TryAcquireLive(aExecution.fOwnerPointer);
+      if Result = TCronAdmission.cadAdmitted then
+      begin
+        fLock.Acquire;
+        try
+          if aExecution.fTicket.Recovery then
+            lStillValid := not fPendingDestroy and RecoveryTicketCurrentLocked(aExecution.fTicket)
+          else if aExecution.fTicket.ManualSeq <> 0 then
+            lStillValid := not fPendingDestroy and TicketReservedLocked(aExecution.fTicket)
+          else
+            lStillValid := not fPendingDestroy and not fPaused and
+              (aExecution.fTicket.PauseGeneration = fPauseGeneration) and
+              TicketReservedLocked(aExecution.fTicket);
+        finally
+          fLock.Release;
+        end;
+        if not lStillValid then
+        begin
+          ReleaseLive;
+          Result := TCronAdmission.cadNotAdmitted;
+        end;
+      end;
     end;
   except
     ReleaseReservation(aExecution.fTicket);
@@ -11249,17 +11394,17 @@ begin
     ReleaseReservation(aExecution.fTicket);
     Exit;
   end;
-  if aHoldsSlot then
-  begin
-    fChainBackground := aState = TCronExecutionState.cesLaunching;
-    if aState = TCronExecutionState.cesClaimed then
-      fHeadInlineBatchId := aExecution.fTicket.InlineBatchId
-    else
-      fHeadInlineBatchId := 0;
-  end;
   aExecution.fHoldsSlot := aHoldsSlot;
   aExecution.fLive := aState <> TCronExecutionState.cesQueued;
   aExecution.Admit(aState);
+end;
+
+function TmaxCronEvent.AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
+  const aHoldsSlot: Boolean): TCronAdmission;
+begin
+  if not TryReserveExecution(aExecution.fTicket, Default(TCronDispatchTicket)) then
+    Exit(TCronAdmission.cadNotAdmitted);
+  Result := AdmitReservedHead(aExecution, aState, aHoldsSlot);
 end;
 
 function TmaxCronEvent.DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
@@ -11294,117 +11439,136 @@ begin
       Result := AdmitHead(lExecution, lHead, False);
     end else begin
       lHostZone := nil;
-      repeat
-        fLock.Acquire;
-        if (aOverlapMode <> omSerializeCoalesce) or (fPendingExecutions.Count = 0) or
-          not CronTicketNeedsEligibilityCheckLocked(aTicket) or (lHostZone <> nil) then Break;
-        fLock.Release;
-        lHostZone := CronSystemZoneRules;
-      until False;
       try
-        if fPendingDestroy then Exit(TCronAdmission.cadNotAdmitted);
-        if aTicket.DetachedInterval and HasEarlierDetachedPendingLocked(aTicket.SettleSeq) then
-        begin
-          // An earlier detached ticket already rolled back to retry; keep serialized replay in order.
-          RequeueDetachedTicketLocked(aTicket.SettleSeq, 0);
-          Exit(TCronAdmission.cadAdmitted);
-        end;
-        if TInterlocked.CompareExchange(fRunning, 1, 0) = 0 then
-        begin
-          lSlotAdmitted := False;
-          try
-            {$IFDEF MAXCRON_TESTS}
-            if not aTicket.DetachedInterval and Assigned(gMaxCronAdmissionHook) then
-              gMaxCronAdmissionHook(Self, cCronSlotAcquiredForTests);
-            {$ENDIF}
+        repeat
+          fLock.Acquire;
+          if (aOverlapMode <> omSerializeCoalesce) or (fPendingExecutions.Count = 0) or
+            not CronTicketNeedsEligibilityCheckLocked(aTicket) or (lHostZone <> nil) then Break;
+          fLock.Release;
+          lHostZone := CronSystemZoneRules;
+        until False;
+        try
+          if fPendingDestroy then Exit(TCronAdmission.cadNotAdmitted);
+          if aTicket.DetachedInterval and HasEarlierDetachedPendingLocked(aTicket.SettleSeq) then
+          begin
+            // An earlier detached ticket already rolled back to retry; keep serialized replay in order.
+            RequeueDetachedTicketLocked(aTicket.SettleSeq, 0);
+            Exit(TCronAdmission.cadAdmitted);
+          end;
+          if TInterlocked.CompareExchange(fRunning, 1, 0) = 0 then
+          begin
+            if not TryReserveExecutionLocked(lExecution.fTicket, Default(TCronDispatchTicket)) then
+            begin
+              TInterlocked.Exchange(fRunning, 0);
+              Exit(TCronAdmission.cadNotAdmitted);
+            end;
+            fChainBackground := lHead = TCronExecutionState.cesLaunching;
+            if lHead = TCronExecutionState.cesClaimed then
+              fHeadInlineBatchId := aTicket.InlineBatchId
+            else
+              fHeadInlineBatchId := 0;
             if fPendingExecutions.Count > 0 then
               lOrphans := TakeOrphansChainLocked;
-            Result := AdmitHead(lExecution, lHead, True);
-            lSlotAdmitted := Result = TCronAdmission.cadAdmitted;
-          finally
-            if not lSlotAdmitted then
+          end else begin
+            if aOverlapMode = TmaxCronOverlapMode.omSkipIfRunning then
+              Exit(TCronAdmission.cadNotAdmitted);
+            if (fSharedState <> nil) and fSharedState.IsAdmissionClosed then
+              Exit(TCronAdmission.cadClosed);
+            if (aOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and (fPendingExecutions.Count > 0) and
+              not fPendingExecutions.Peek.AsObject.fTicket.DetachedInterval then
             begin
-              if fPendingExecutions.Count > 0 then
-                lFailedOrphans := TakeOrphansChainLocked;
-              fHeadInlineBatchId := 0;
-              TInterlocked.Exchange(fRunning, 0);
-            end;
-          end;
-        end else begin
-          if aOverlapMode = TmaxCronOverlapMode.omSkipIfRunning then
-            Exit(TCronAdmission.cadNotAdmitted);
-          if (fSharedState <> nil) and fSharedState.IsAdmissionClosed then
-            Exit(TCronAdmission.cadClosed);
-          if (aOverlapMode = TmaxCronOverlapMode.omSerializeCoalesce) and (fPendingExecutions.Count > 0) and
-            not fPendingExecutions.Peek.AsObject.fTicket.DetachedInterval then
-          begin
-            // An excluded replacement must leave the pending follower and
-            // its reservation intact. The caller settles the selection.
-            if CronTicketNeedsEligibilityCheckLocked(aTicket) and
-              not CronTicketEligibleLocked(aTicket, lHostZone) then Exit(TCronAdmission.cadNotAdmitted);
-            // Only a still-reserved pending ticket supplies credit for its replacement.
-            lFollower := fPendingExecutions.Peek;
-            lExecution := lFollower.AsObject;
-            if (aTicket.ManualSeq <> 0) and TicketReservedLocked(lExecution.fTicket) then
-            begin
-              // Preserve any scheduled follower so it can still be replayed.
-              if fPendingDestroy or not FEnabled then Exit(TCronAdmission.cadNotAdmitted);
+              // An excluded replacement must leave the pending follower and
+              // its reservation intact. The caller settles the selection.
+              if CronTicketNeedsEligibilityCheckLocked(aTicket) and
+                not CronTicketEligibleLocked(aTicket, lHostZone) then Exit(TCronAdmission.cadNotAdmitted);
+              // Only a still-reserved pending ticket supplies credit for its replacement.
+              lFollower := fPendingExecutions.Peek;
+              lExecution := lFollower.AsObject;
+              if (aTicket.ManualSeq <> 0) and TicketReservedLocked(lExecution.fTicket) then
+              begin
+                // Preserve any scheduled follower so it can still be replayed.
+                if fPendingDestroy or not FEnabled then Exit(TCronAdmission.cadNotAdmitted);
+                Exit(TCronAdmission.cadAdmitted);
+              end;
+              lReplacement := aTicket;
+              if not TryReserveExecutionLocked(lReplacement, lExecution.fTicket) then
+                Exit(TCronAdmission.cadNotAdmitted);
+              if fPendingExecutions.Count > 1 then
+              begin
+                try
+                  PublishPendingLocked(lFollower);
+                except
+                  ReleaseReservation(aTicket);
+                  raise;
+                end;
+                fPendingExecutions.Dequeue;
+              end;
+              ReleaseReservation(lExecution.fTicket);
+              SettleTicket(lExecution.fTicket.SettleSeq);
+              lExecution.fTicket := lReplacement;
               Exit(TCronAdmission.cadAdmitted);
             end;
-            lReplacement := aTicket;
-            if not TryReserveExecution(lReplacement, lExecution.fTicket) then
+
+            // Reserve queue storage before taking an execution's live pin.
+            if fPendingExecutions.Count = fPendingExecutions.Capacity then
+              fPendingExecutions.Capacity := 2 * fPendingExecutions.Count + 1;
+            if not TryReserveExecutionLocked(lExecution.fTicket, Default(TCronDispatchTicket)) then
               Exit(TCronAdmission.cadNotAdmitted);
-            if fPendingExecutions.Count > 1 then
+            if fChainBackground then
             begin
               try
-                PublishPendingLocked(lFollower);
+                Result := TryAcquireLive(lExecution.fOwnerPointer);
               except
                 ReleaseReservation(aTicket);
                 raise;
               end;
-              fPendingExecutions.Dequeue;
+              if Result <> TCronAdmission.cadAdmitted then
+              begin
+                ReleaseReservation(aTicket);
+                Exit;
+              end;
+              lExecution.fLive := True;
             end;
-            ReleaseReservation(lExecution.fTicket);
-            SettleTicket(lExecution.fTicket.SettleSeq);
-            lExecution.fTicket := lReplacement;
-            Exit(TCronAdmission.cadAdmitted);
-          end;
-
-          // Reserve queue storage before taking an execution's live pin.
-          if fPendingExecutions.Count = fPendingExecutions.Capacity then
-            fPendingExecutions.Capacity := 2 * fPendingExecutions.Count + 1;
-          if not TryReserveExecution(lExecution.fTicket, Default(TCronDispatchTicket)) then
-            Exit(TCronAdmission.cadNotAdmitted);
-          if fChainBackground then
-          begin
             try
-              Result := TryAcquireLive(lExecution.fOwnerPointer);
+              PublishPendingLocked(lReference);
             except
+              if lExecution.fLive then
+                ReleaseLive;
               ReleaseReservation(aTicket);
               raise;
             end;
-            if Result <> TCronAdmission.cadAdmitted then
-            begin
-              ReleaseReservation(aTicket);
-              Exit;
+            lExecution.Admit(TCronExecutionState.cesPending);
+            Exit(TCronAdmission.cadAdmitted);
+          end;
+        finally
+          fLock.Release;
+        end;
+        // Reached only when this thread acquired fRunning and reserved lExecution.fTicket.
+        lSlotAdmitted := False;
+        try
+          Result := AdmitReservedHead(lExecution, lHead, True);
+          lSlotAdmitted := Result = TCronAdmission.cadAdmitted;
+        finally
+          if not lSlotAdmitted then
+          begin
+            fLock.Acquire;
+            try
+              if fPendingExecutions.Count > 0 then
+                lFailedOrphans := TakeOrphansChainLocked;
+              fChainBackground := False;
+              fHeadInlineBatchId := 0;
+              TInterlocked.Exchange(fRunning, 0);
+            finally
+              fLock.Release;
             end;
-            lExecution.fLive := True;
           end;
-          try
-            PublishPendingLocked(lReference);
-          except
-            if lExecution.fLive then
-              ReleaseLive;
-            ReleaseReservation(aTicket);
-            raise;
-          end;
-          lExecution.Admit(TCronExecutionState.cesPending);
-          Exit(TCronAdmission.cadAdmitted);
         end;
       finally
-        fLock.Release;
-        DrainExecutionChain(lOrphans, TCronExecutionState.cesDiscarded);
-        DrainExecutionChain(lFailedOrphans, TCronExecutionState.cesDiscarded);
+        try
+          DrainExecutionChain(lOrphans, TCronExecutionState.cesDiscarded);
+        finally
+          DrainExecutionChain(lFailedOrphans, TCronExecutionState.cesDiscarded);
+        end;
       end;
     end;
   except

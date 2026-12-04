@@ -89,12 +89,13 @@ type
 
 implementation
 
-{$IFDEF LINUX}
-  {$IFNDEF FPC}
 uses
-  Posix.Unistd;
+  {$IFDEF LINUX}
+  {$IFNDEF FPC}
+  Posix.Unistd,
   {$ENDIF}
-{$ENDIF}
+  {$ENDIF}
+  maxCron.Internal.TimeZone, TestZoneFakes;
 
 procedure TTestDispatchStartFailures.RunDispatchStartFailureRecovery(const aInvokeMode: TmaxCronInvokeMode);
 var
@@ -1184,23 +1185,36 @@ begin
 end;
 
 type
-  TThrowingFollowerMarker = class(TInterfacedObject)
+  IThrowingFollowerClosure = interface
+    ['{D74C52E1-A6F4-4B19-9431-2B79E5C1D204}']
+    procedure Invoke(aSender: IMaxCronEvent);
+  end;
+
+  TThrowingFollowerClosure = class(TInterfacedObject, IThrowingFollowerClosure)
   private
     fArmed: PInteger;
     fRaised: PInteger;
+    fCalls: PInteger;
   public
-    constructor Create(const aArmed, aRaised: PInteger);
+    constructor Create(const aArmed, aRaised, aCalls: PInteger);
+    procedure Invoke(aSender: IMaxCronEvent);
     procedure FreeInstance; override;
   end;
 
-constructor TThrowingFollowerMarker.Create(const aArmed, aRaised: PInteger);
+constructor TThrowingFollowerClosure.Create(const aArmed, aRaised, aCalls: PInteger);
 begin
   inherited Create;
   fArmed := aArmed;
   fRaised := aRaised;
+  fCalls := aCalls;
 end;
 
-procedure TThrowingFollowerMarker.FreeInstance;
+procedure TThrowingFollowerClosure.Invoke(aSender: IMaxCronEvent);
+begin
+  TInterlocked.Increment(fCalls^);
+end;
+
+procedure TThrowingFollowerClosure.FreeInstance;
 var
   lArmed, lRaised: PInteger;
 begin
@@ -1217,16 +1231,15 @@ end;
 procedure AssignFollowerMarkerCallback(const aEvent: IMaxCronEvent;
   const aArmed, aRaised, aCalls: PInteger);
 var
-  lMarker: IInterface;
+  lOwner: IThrowingFollowerClosure;
+  lProc: TmaxCronNotifyProc;
 begin
-  lMarker := TThrowingFollowerMarker.Create(aArmed, aRaised);
-  aEvent.OnScheduleProc :=
-    procedure(aSender: IMaxCronEvent)
-    begin
-      if lMarker = nil then
-        raise Exception.Create('lost follower marker');
-      TInterlocked.Increment(aCalls^);
-    end;
+  lOwner := TThrowingFollowerClosure.Create(aArmed, aRaised, aCalls);
+  // Represent the method reference with an explicit owner so a throwing final
+  // release cannot leak a compiler-generated capture object.
+  lOwner._AddRef;
+  Move(lOwner, lProc, SizeOf(Pointer));
+  aEvent.OnScheduleProc := lProc;
 end;
 
 procedure VerifyThrowingFollowerReleaseDrainsChain;
@@ -1857,6 +1870,8 @@ var
   lSeen: TArray<Int64>;
   lHits, lCalls: Integer;
   lFailHandoff: Integer;
+  lSavedAtBoundary: Boolean;
+  lBoundaryDetached: Integer;
   {$IFNDEF FPC}
   lPreviousAppException: TNotifyEvent;
   {$ENDIF}
@@ -2057,10 +2072,14 @@ begin
   end;
 
   // Scenario F: fixed-rate interval expiring with no callback must never journal
-  // unreserved slots that a later restore binder would execute.
+  // unreserved slots at the selection-to-dispatch boundary or after return.
   lUtcUs := lBaseUtcUs;
   lMonoUs := 10000000;
   lCalls := 0;
+  lSavedAtBoundary := False;
+  lBoundaryDetached := -1;
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+    CreateCronZone('scenario-f UTC', TCronFixedZoneSource.Create(0))));
   SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
   SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
   lCron := TmaxCron.Create(ctPortable);
@@ -2076,10 +2095,28 @@ begin
     lEvent.InvokeMode := imMainThread;
     lEvent.OverlapMode := omSerialize;
     lEvent.Run;
+    Assert.IsTrue(lEvent.Enabled, 'Scenario F event should stay enabled before expiry tick');
+    SetMaxCronAdmissionHook(
+      procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+      begin
+        if (aPoint = cCronAfterIntervalSelectForTests) and not lSavedAtBoundary then
+        begin
+          lSavedAtBoundary := True;
+          lCron.SaveScheduleState;
+          if Length(lStoreObj.Saved) = 1 then
+            lBoundaryDetached := Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs);
+        end;
+      end);
     Inc(lUtcUs, 5 * cCronUsPerSecond);
     Inc(lMonoUs, 5 * cCronUsPerSecond);
     lCron.TickAtUtcUs(lUtcUs);
+    SetMaxCronAdmissionHook(nil);
+    Assert.IsTrue(lSavedAtBoundary, 'Scenario F must save at selection-to-dispatch boundary');
+    Assert.AreEqual(0, lBoundaryDetached,
+      'No-callback expired fixed-rate interval journaled detached slots at selection boundary');
     Assert.IsFalse(lEvent.Enabled, 'Scenario F event should have expired');
+    Assert.IsTrue(GetMaxCronCompletedThroughForTests(lEvent) = lBaseUtcUs + 3 * cCronUsPerSecond,
+      'Scenario F checkpoint should advance through final expired slot');
     lCron.SaveScheduleState;
     Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario F saved row count');
     Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
@@ -2105,6 +2142,7 @@ begin
     Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario F source shutdown');
     Assert.IsTrue(lRestoredCron.Shutdown(5000, spWait), 'Scenario F restored shutdown');
   finally
+    SetMaxCronAdmissionHook(nil);
     lCron.ScheduleStore := nil;
     lRestoredCron.ScheduleStore := nil;
     lCron.Shutdown(5000, spWait);
@@ -2115,6 +2153,350 @@ begin
     lStore := nil;
     SetMaxCronUtcClockHook(nil);
     SetMaxCronMonotonicClockHook(nil);
+    SetCronSystemTimeZoneForTests(nil);
+  end;
+end;
+
+procedure VerifyDetachedLimitPauseRearmAndGateHook;
+var
+  lCron, lRestoredCron: TmaxCron;
+  lStoreObj: TDispatchMemoryStore;
+  lStore: IMaxCronScheduleStore;
+  lSeed: TMaxCronPersistedEvent;
+  lEvent: IMaxCronEvent;
+  lBaseUtcUs, lUtcUs, lMonoUs: Int64;
+  lSeen: TArray<Int64>;
+  lCalls, lHookHits, lModeIndex: Integer;
+  lSavedCount: Integer;
+  lOverlapMode: TmaxCronOverlapMode;
+  lWorker: TThread;
+  lProbeDone: TEvent;
+  lProbeOk, lGateHit, lSlotHit: Boolean;
+  lProbePlan: string;
+begin
+  lBaseUtcUs := CronDateTimeToInstantUs(EncodeDate(2036, 6, 1)) + Int64(12) * 3600 * cCronUsPerSecond;
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+    CreateCronZone('r16 UTC', TCronFixedZoneSource.Create(0))));
+  try
+    // Scenario G: saving during a detached retry with limit 3 + 3 selected expiry slots
+    // must budget against EffectiveDueCountLocked (max 3 journal entries, never 4).
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 10000000;
+    lCalls := 0;
+    lHookHits := 0;
+    lSavedCount := -1;
+    SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+    SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+    lCron := TmaxCron.Create(ctPortable);
+    lRestoredCron := TmaxCron.Create(ctPortable);
+    lStoreObj := TDispatchMemoryStore.Create;
+    lStore := lStoreObj;
+    try
+      lCron.ScheduleStore := lStore;
+      lCron.DefaultMisfirePolicy := mpCatchUpAll;
+      lCron.DefaultMisfireCatchUpLimit := 10;
+      lSeed := Default(TMaxCronPersistedEvent);
+      lSeed.Name := 'limit-save-budget';
+      lSeed.EventPlan := '@every 1s limit 3';
+      lSeed.Dialect := cdMaxCron;
+      lSeed.Enabled := True;
+      lSeed.ValidTo := CronInstantUsToDateTime(lBaseUtcUs + 3 * cCronUsPerSecond);
+      lSeed.InvokeMode := imMainThread;
+      lSeed.OverlapMode := omAllowOverlap;
+      lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+      lSeed.DetachedIntervalDueUtcMs := [(lBaseUtcUs + 500 * cCronUsPerMs) div cCronUsPerMs];
+      lStoreObj.Save([lSeed]);
+      Assert.IsTrue(lCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          lEvent := aTarget;
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              TInterlocked.Increment(lCalls);
+            end;
+        end) = 1, 'Scenario G restore failed');
+      SetMaxCronAdmissionHook(
+        procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+        begin
+          if (aPoint = cCronBeforePublishForTests) and (TInterlocked.Increment(lHookHits) = 1) then
+            raise EAdmissionFailure.Create('force detached rollback before expiry batch');
+          if (aPoint = cCronBeforeExecutionForTests) and (TInterlocked.CompareExchange(lHookHits, 0, 0) = 1) and
+            (lSavedCount < 0) then
+          begin
+            lCron.SaveScheduleState;
+            if Length(lStoreObj.Saved) = 1 then
+              lSavedCount := Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs);
+          end;
+        end);
+      Inc(lUtcUs, 5 * cCronUsPerSecond);
+      Inc(lMonoUs, 5 * cCronUsPerSecond);
+      lWorker := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            lCron.TickAtUtcUs(lUtcUs);
+          except
+            on EAdmissionFailure do
+              ; // Expected rollback of detached retry before expiry batch selection.
+          end;
+        end);
+      lWorker.FreeOnTerminate := False;
+      try
+        lWorker.Start;
+        lWorker.WaitFor;
+      finally
+        lWorker.Free;
+      end;
+      SetMaxCronAdmissionHook(nil);
+      Assert.AreEqual(3, lSavedCount,
+        'Save during detached retry exceeded execution limit 3 by budgeting against fNumOfDue');
+
+      lCalls := 0;
+      lRestoredCron.ScheduleStore := lStore;
+      Assert.IsTrue(lRestoredCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              TInterlocked.Increment(lCalls);
+            end;
+        end) = 1, 'Scenario G second restore failed');
+      lRestoredCron.TickAtUtcUs(lUtcUs);
+      while CheckSynchronize(0) do
+      begin
+        // Drain restored occurrences.
+      end;
+      Assert.AreEqual(3, TInterlocked.CompareExchange(lCalls, 0, 0),
+        'Restored limit-3 event executed more than 3 occurrences');
+      while CheckSynchronize(0) do
+      begin
+        // Drain source queue before shutdown.
+      end;
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario G source shutdown');
+      Assert.IsTrue(lRestoredCron.Shutdown(5000, spWait), 'Scenario G restored shutdown');
+    finally
+      SetMaxCronAdmissionHook(nil);
+      lCron.ScheduleStore := nil;
+      lRestoredCron.ScheduleStore := nil;
+      lCron.Shutdown(5000, spWait);
+      lRestoredCron.Shutdown(5000, spWait);
+      lCron.Free;
+      lRestoredCron.Free;
+      lEvent := nil;
+      lStore := nil;
+    end;
+
+    // Scenario H: calling Pause inside a detached replay callback must preserve the
+    // remaining claimed batch for SaveScheduleState and Resume across overlap modes.
+    for lModeIndex := 0 to 1 do
+    begin
+      if lModeIndex = 0 then
+        lOverlapMode := omSerialize
+      else
+        lOverlapMode := omAllowOverlap;
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lSeen := nil;
+      lCron := TmaxCron.Create(ctPortable);
+      lStoreObj := TDispatchMemoryStore.Create;
+      lStore := lStoreObj;
+      try
+        lCron.ScheduleStore := lStore;
+        lSeed := Default(TMaxCronPersistedEvent);
+        lSeed.Name := 'pause-in-detached';
+        lSeed.EventPlan := '@every 1s';
+        lSeed.Dialect := cdMaxCron;
+        lSeed.Enabled := True;
+        lSeed.InvokeMode := imMainThread;
+        lSeed.OverlapMode := lOverlapMode;
+        lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+        lSeed.DetachedIntervalDueUtcMs := [
+          (lBaseUtcUs + 1 * cCronUsPerSecond) div cCronUsPerMs,
+          (lBaseUtcUs + 2 * cCronUsPerSecond) div cCronUsPerMs,
+          (lBaseUtcUs + 3 * cCronUsPerSecond) div cCronUsPerMs];
+        lStoreObj.Save([lSeed]);
+        Assert.IsTrue(lCron.RestoreScheduleState(True,
+          procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+          begin
+            lEvent := aTarget;
+            aTarget.OnScheduleProc :=
+              procedure(aSender: IMaxCronEvent)
+              var
+                lDueUs, lMonoDueUs: Int64;
+              begin
+                if CurrentMaxCronOccurrenceForTests(lDueUs, lMonoDueUs) then
+                begin
+                  SetLength(lSeen, Length(lSeen) + 1);
+                  lSeen[High(lSeen)] := lDueUs;
+                end;
+                if Length(lSeen) = 1 then
+                  aSender.Pause;
+              end;
+          end) = 1, 'Scenario H restore failed');
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.IsTrue(lEvent.Paused, 'Scenario H event should be paused after first callback');
+        Assert.AreEqual(1, Integer(Length(lSeen)),
+          'Scenario H should stop dispatching remaining detached occurrences after Pause');
+        Assert.AreEqual(lBaseUtcUs + 1 * cCronUsPerSecond, lSeen[0], 'Scenario H first occurrence');
+
+        lCron.SaveScheduleState;
+        Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario H paused save row count');
+        Assert.AreEqual(2, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+          'Scenario H Pause dropped remaining claimed detached occurrences from journal');
+        Assert.AreEqual((lBaseUtcUs + 2 * cCronUsPerSecond) div cCronUsPerMs,
+          lStoreObj.Saved[0].DetachedIntervalDueUtcMs[0], 'Scenario H paused journal slot 0');
+        Assert.AreEqual((lBaseUtcUs + 3 * cCronUsPerSecond) div cCronUsPerMs,
+          lStoreObj.Saved[0].DetachedIntervalDueUtcMs[1], 'Scenario H paused journal slot 1');
+
+        Assert.IsTrue(lEvent.Resume, 'Scenario H Resume should return True');
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.AreEqual(3, Integer(Length(lSeen)),
+          'Scenario H Resume did not replay preserved detached occurrences');
+        Assert.AreEqual(lBaseUtcUs + 2 * cCronUsPerSecond, lSeen[1], 'Scenario H resumed slot 1');
+        Assert.AreEqual(lBaseUtcUs + 3 * cCronUsPerSecond, lSeen[2], 'Scenario H resumed slot 2');
+        lCron.SaveScheduleState;
+        Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+          'Scenario H journal should be empty after resumed replay');
+        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario H shutdown');
+      finally
+        lCron.ScheduleStore := nil;
+        lCron.Shutdown(5000, spWait);
+        lCron.Free;
+        lEvent := nil;
+        lStore := nil;
+      end;
+    end;
+
+    // Scenario I: replacing a cron plan that has a pending cckRearm continuation must
+    // preserve the replacement plan's computed NextSchedule instead of erasing it.
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 10000000;
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lEvent := lCron.Add('rearm-plan-replace');
+      lEvent.EventPlan := '0 0 1 1 * * * 0';
+      lEvent.ValidTo := EncodeDate(2036, 5, 1);
+      lEvent.Run;
+      Assert.IsFalse(lEvent.Enabled, 'Scenario I event should auto-disable when ValidTo is past');
+      lEvent.ExceptPlan := '0 0 1 1 * * * 0';
+      lEvent.ValidTo := 0;
+      Assert.IsFalse(lEvent.Enabled, 'Scenario I excluded rearm should remain disabled in cckRearm');
+      Assert.IsTrue(lEvent.NextSchedule = 0, 'Scenario I cckRearm should report NextSchedule = 0');
+
+      lEvent.EventPlan := '* * * * * * * 0';
+      Assert.AreEqual('* * * * * * * 0', lEvent.EventPlan, 'Scenario I replacement plan');
+      Assert.IsTrue(lEvent.NextSchedule > 0,
+        'Scenario I replacing cron plan under cckRearm erased replacement NextSchedule');
+      Assert.AreEqual(CronDateTimeToMs(CronInstantUsToDateTime(lBaseUtcUs + cCronUsPerSecond)),
+        CronDateTimeToMs(lEvent.NextSchedule),
+        'Scenario I replacement NextSchedule should match next second');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario I shutdown');
+    finally
+      lCron.Shutdown(5000, spWait);
+      lCron.Free;
+      lEvent := nil;
+    end;
+
+    // Scenario J: serialized detached admission hooks (cCronSlotAcquiredForTests and
+    // cCronCheckGateForTests) must run outside fLock and revalidate before committing.
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 10000000;
+    lCalls := 0;
+    lGateHit := False;
+    lSlotHit := False;
+    lProbeOk := False;
+    lCron := TmaxCron.Create(ctPortable);
+    lStoreObj := TDispatchMemoryStore.Create;
+    lStore := lStoreObj;
+    try
+      lCron.ScheduleStore := lStore;
+      lSeed := Default(TMaxCronPersistedEvent);
+      lSeed.Name := 'gate-hook-lock';
+      lSeed.EventPlan := '@every 1s';
+      lSeed.Dialect := cdMaxCron;
+      lSeed.Enabled := True;
+      lSeed.InvokeMode := imMainThread;
+      lSeed.OverlapMode := omSerialize;
+      lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+      lSeed.DetachedIntervalDueUtcMs := [(lBaseUtcUs + 1 * cCronUsPerSecond) div cCronUsPerMs];
+      lStoreObj.Save([lSeed]);
+      Assert.IsTrue(lCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          lEvent := aTarget;
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              TInterlocked.Increment(lCalls);
+            end;
+        end) = 1, 'Scenario J restore failed');
+      SetMaxCronAdmissionHook(
+        procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+        var
+          lThread: TThread;
+        begin
+          if aPoint = cCronSlotAcquiredForTests then
+            lSlotHit := True;
+          if (aPoint <> cCronSlotAcquiredForTests) and (aPoint <> cCronCheckGateForTests) then
+            Exit;
+          if (aPoint = cCronCheckGateForTests) and lGateHit then
+            Exit;
+          if aPoint = cCronCheckGateForTests then
+            lGateHit := True;
+          lProbeDone := TEvent.Create(nil, True, False, '');
+          try
+            lProbePlan := '';
+            lThread := TThread.CreateAnonymousThread(
+              procedure
+              begin
+                try
+                  // Acquires fLock on a separate thread; deadlocks if hook ran under fLock.
+                  lProbePlan := aTarget.EventPlan;
+                  if aPoint = cCronCheckGateForTests then
+                    aTarget.Pause;
+                finally
+                  lProbeDone.SetEvent;
+                end;
+              end);
+            lThread.FreeOnTerminate := False;
+            try
+              lThread.Start;
+              lProbeOk := (lProbeDone.WaitFor(3000) = wrSignaled) and (lProbePlan = '@every 1s');
+              lThread.WaitFor;
+            finally
+              lThread.Free;
+            end;
+          finally
+            lProbeDone.Free;
+          end;
+        end);
+      lCron.TickAtUtcUs(lUtcUs);
+      SetMaxCronAdmissionHook(nil);
+      Assert.IsTrue(lSlotHit, 'Scenario J should observe cCronSlotAcquiredForTests');
+      Assert.IsTrue(lGateHit, 'Scenario J should observe cCronCheckGateForTests');
+      Assert.IsTrue(lProbeOk, 'Scenario J cross-thread fLock probe deadlocked inside admission hook');
+      Assert.IsTrue(lEvent.Paused, 'Scenario J worker pause during gate hook should take effect');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
+        'Scenario J admission must revalidate pause before committing execution');
+      Assert.IsTrue(lEvent.Resume, 'Scenario J Resume after gate-hook pause');
+      lCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+        'Scenario J detached occurrence should replay after Resume');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario J shutdown');
+    finally
+      SetMaxCronAdmissionHook(nil);
+      lCron.ScheduleStore := nil;
+      lCron.Shutdown(5000, spWait);
+      lCron.Free;
+      lEvent := nil;
+      lStore := nil;
+    end;
+  finally
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+    SetCronSystemTimeZoneForTests(nil);
   end;
 end;
 
@@ -2123,6 +2505,7 @@ begin
   VerifyThrowingFollowerReleaseDrainsChain;
   VerifyDetachedRollbackDoesNotSettleLiveRetry;
   VerifyClaimedRetryAndNoCallbackExpiry;
+  VerifyDetachedLimitPauseRearmAndGateHook;
   RunIsolatedAllocChild('interval-tick:0');
   RunIsolatedAllocChild('interval-batch:0');
   RunIsolatedAllocChild('detached-tick:0');
@@ -2135,6 +2518,7 @@ begin
   RunIsolatedAllocChild('restore-merge-enabled:0');
   RunIsolatedAllocChild('restore-merge-binder-enable:0');
   RunIsolatedAllocChild('plan-edit-cron:0');
+  RunIsolatedAllocChild('resume-detached:0');
 end;
 
 
