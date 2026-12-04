@@ -1207,12 +1207,12 @@ procedure TTestGracefulShutdown.SerializedHeadRefusalLeavesNoFollower;
 var
   lCron: TmaxCron;
   lJob: IMaxCronEvent;
-  lHead, lRelease, lFollowerStarted, lFollowerDone: TEvent;
+  lHead, lRelease, lFollowerDone: TEvent;
   lHeadThread, lFollowerThread: TThread;
   lEngine: TTestEnvSnapshot;
   lAt, lCheckpoint: Int64;
   lCalls, lHeadHooks: Integer;
-  lFollowerReturned, lClosed: Boolean;
+  lClosed: Boolean;
   lCounts: TMaxCronExecutionCountsForTests;
 begin
   lEngine := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
@@ -1221,7 +1221,6 @@ begin
   lFollowerThread := nil;
   lHead := NewHandshake;
   lRelease := NewHandshake;
-  lFollowerStarted := NewHandshake;
   lFollowerDone := NewHandshake;
   lCalls := 0;
   lHeadHooks := 0;
@@ -1243,36 +1242,41 @@ begin
     SetMaxCronAdmissionHook(
       procedure(const aEvent: IMaxCronEvent; const aPoint: Integer)
       begin
-        if (aPoint <> 2) or (TInterlocked.Increment(lHeadHooks) <> 1) then
+        if (aPoint <> cCronSlotAcquiredForTests) or (TInterlocked.Increment(lHeadHooks) <> 1) then
           Exit;
         lHead.SetEvent;
-        AwaitHandshake(lRelease, 'head released to check the gate');
+        Assert.IsTrue(lRelease.WaitFor(5 * cHandshakeMs) = TWaitResult.wrSignaled,
+          'head released to check the gate');
       end);
     lHeadThread := StartShutdownWorker(
       procedure
       begin
         lCron.TickAtUtcUs(lAt);
       end);
-    AwaitHandshake(lHead, 'head acquired its slot');
+    AwaitHandshake(lHead, 'first occurrence reached the admission gate');
+    Assert.AreEqual(lAt + cCronUsPerSecond,
+      lCron.WallUsToUtcUsForTests(CronDateTimeToInstantUs(lJob.NextSchedule)),
+      'the next occurrence is due at the later tick');
     lFollowerThread := StartShutdownWorker(
       procedure
       begin
-        lFollowerStarted.SetEvent;
         try
           lCron.TickAtUtcUs(lAt + cCronUsPerSecond);
         finally
           lFollowerDone.SetEvent;
         end;
       end);
-    AwaitHandshake(lFollowerStarted, 'follower entered its tick');
-    lFollowerReturned := lFollowerDone.WaitFor(200) = TWaitResult.wrSignaled;
+    // While the first cron selection is undecided, a later tick leaves the
+    // occurrence for a future pass and does not publish a serialized follower.
+    AwaitHandshake(lFollowerDone, 'later tick returned while the first admission was held');
+    Assert.AreEqual(0, GetMaxCronExecutionCountsForTests.Admitted,
+      'the later tick cannot admit a follower behind an undecided head');
     lClosed := lCron.Shutdown(0, spWait);
     lRelease.SetEvent;
     lHeadThread.WaitFor;
     lFollowerThread.WaitFor;
     Assert.IsTrue(lHeadThread.FatalException = nil, 'head tick raised');
     Assert.IsTrue(lFollowerThread.FatalException = nil, 'follower tick raised');
-    Assert.IsFalse(lFollowerReturned, 'follower must wait behind the undecided head');
     Assert.IsTrue(lClosed, 'no execution is live before the head gate');
     Assert.IsTrue(lCron.Shutdown(0, spWait), 'refused head cannot strand a live follower');
     lCounts := GetMaxCronExecutionCountsForTests;
@@ -1289,7 +1293,6 @@ begin
     lCron.Free;
     SetMaxCronUtcClockHook(nil);
     lFollowerDone.Free;
-    lFollowerStarted.Free;
     lRelease.Free;
     lHead.Free;
     RestoreTestEnvironmentVariable(lEngine);

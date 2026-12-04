@@ -244,6 +244,7 @@ var
   lAfterPrimary: IMaxCronEvent;
   lAfterSecondary: IMaxCronEvent;
   lPrevious: IMaxCronEvent;
+  lBeforeNextSchedule: TDateTime;
   lSavedCount: Integer;
   lRestoredCount: Integer;
 begin
@@ -287,6 +288,9 @@ begin
     Assert.IsNotNull(lBeforePrimary, 'Expected primary event in pre-save snapshot');
     Assert.IsNotNull(lBeforeSecondary, 'Expected secondary event in pre-save snapshot');
 
+    // Read the live deadline before retiring the source scheduler and its events.
+    lBeforeNextSchedule := lBeforePrimary.NextSchedule;
+    Assert.IsTrue(lBeforeNextSchedule > 0, 'Expected a live primary deadline before saving');
     lSavedCount := lCron.SaveScheduleState;
     Assert.AreEqual(2, lSavedCount, 'Expected two events to be saved');
   finally
@@ -322,7 +326,7 @@ begin
     Assert.AreEqual(lBeforePrimary.Tag, lAfterPrimary.Tag, 'Primary tag should be restored');
     Assert.AreEqual(lBeforePrimary.NumOfExecutionsPerformed, lAfterPrimary.NumOfExecutionsPerformed,
       'Primary execution counter should be restored');
-    Assert.IsTrue(Abs(lAfterPrimary.NextSchedule - lBeforePrimary.NextSchedule) < (1 / (24 * 60 * 60)),
+    Assert.IsTrue(Abs(lAfterPrimary.NextSchedule - lBeforeNextSchedule) < (1 / (24 * 60 * 60)),
       'Primary next schedule should restore without drift');
 
     Assert.AreEqual(lBeforeSecondary.EventPlan, lAfterSecondary.EventPlan, 'Secondary plan should be restored');
