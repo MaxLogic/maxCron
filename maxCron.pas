@@ -510,6 +510,10 @@ type
     fIntervalQueue: TCronDeadlineQueue;
     fLastCronPassKey: Int64;
     fCronHostZone: ICronZoneRules;
+    fCronHostZoneRefreshTarget: ICronZoneRules;
+    fCronHostZoneRefreshOwnerRev: Int64;
+    fCronHostZoneRefreshOwnerThread: TThreadID;
+    fCronHostZoneRefreshDone: TEvent;
     fCronHostZoneRefreshPending: Boolean;
     {$IFDEF MAXCRON_TESTS}
     fWallMapHighUs: Int64;
@@ -3931,13 +3935,40 @@ function TmaxCronEvent.HasActivePendingFollowerLocked: Boolean;
 var
   lPending: ICronExecution;
   lExec: TCronExecution;
+  lNeedZone: Boolean;
+  lValidFrom, lValidTo: TDateTime;
+  lIntervalMs: Cardinal;
+  lBatchAnchorMs, lSlotMs: Int64;
 begin
   Result := False;
   for lPending in fPendingExecutions do
   begin
     lExec := lPending.AsObject;
-    if not lExec.fTicket.DetachedInterval or
-      (DetachedTicketEligibleLocked(lExec.fTicket.SettleSeq) and TicketReservedLocked(lExec.fTicket)) then
+    if lExec.fTicket.DetachedInterval then
+    begin
+      if DetachedTicketEligibleLocked(lExec.fTicket.SettleSeq) and TicketReservedLocked(lExec.fTicket) then
+      begin
+        Result := True;
+        Break;
+      end;
+    end else if (lExec.fTicket.RunGeneration <> 0) and not lExec.fTicket.Recovery and
+      (lExec.fTicket.ManualSeq = 0) then
+    begin
+      if IntervalTicketBaseEligibleLocked(lExec.fTicket.SettleSeq, lNeedZone,
+        lValidFrom, lValidTo, lIntervalMs, lBatchAnchorMs, lSlotMs) and
+        TicketReservedLocked(lExec.fTicket) then
+      begin
+        Result := True;
+        Break;
+      end;
+    end else if lExec.fTicket.Recovery then
+    begin
+      if RecoveryTicketCurrentLocked(lExec.fTicket) then
+      begin
+        Result := True;
+        Break;
+      end;
+    end else if TicketReservedLocked(lExec.fTicket) then
     begin
       Result := True;
       Break;
@@ -4676,11 +4707,12 @@ function TmaxCron.RefreshCronHostZone(const aHostZone: ICronZoneRules;
 var
   lItems: TArray<IMaxCronEvent>;
   lEvent: TmaxCronEvent;
-  lNewZone: ICronZoneRules;
+  lNewZone, lTargetZone, lNilZone: ICronZoneRules;
   lSharedState: ICronSharedState;
   lCurrentRev, lObservedRev: Int64;
   lDeferredZones: TCronDeferredZones;
-  lCommitted: Boolean;
+  lCommitted, lWaitForOwner: Boolean;
+  lCurrentThreadId: TThreadID;
   i: Integer;
 begin
   Result := False;
@@ -4689,32 +4721,62 @@ begin
   lSharedState := nil;
   Supports(fSharedState, ICronSharedState, lSharedState);
   lObservedRev := 0;
+  lWaitForOwner := False;
+  lCurrentThreadId := TThread.CurrentThread.ThreadID;
+  lTargetZone := aHostZone;
+  lDeferredZones := Default(TCronDeferredZones);
   fItemsLock.Acquire;
   try
     if lSharedState <> nil then
       lCurrentRev := lSharedState.GetCronHostZoneRevision
     else
       lCurrentRev := 0;
-    // Reject any zone snapshot resolved before a concurrent host-zone revision bump so an
-    // older CronSystemZoneRules reading can never receive a newer revision and overwrite fresh state.
-    if (lSharedState <> nil) and (lCurrentRev <> aExpectedPreReadRev) then
-      Exit(False);
-    if (fCronHostZone = aHostZone) and not fCronHostZoneRefreshPending then
+    // Give each host-zone snapshot a single active refresh owner so concurrent ticks
+    // observing the same rules wait for the owner instead of invalidating each other.
+    if (fCronHostZoneRefreshTarget = aHostZone) and (fCronHostZoneRefreshOwnerRev = lCurrentRev) and
+      (fCronHostZoneRefreshOwnerRev <> 0) and (fCronHostZoneRefreshOwnerThread <> lCurrentThreadId) then
     begin
-      aHostZoneRev := lCurrentRev;
-      Exit(True);
+      lWaitForOwner := True;
+    end else begin
+      // Reject any zone snapshot resolved before a concurrent host-zone revision bump so an
+      // older CronSystemZoneRules reading can never receive a newer revision and overwrite fresh state.
+      if (lSharedState <> nil) and (lCurrentRev <> aExpectedPreReadRev) then
+        Exit(False);
+      if (fCronHostZone = aHostZone) and not fCronHostZoneRefreshPending then
+      begin
+        aHostZoneRev := lCurrentRev;
+        Exit(True);
+      end;
+      // Allocate the event snapshot before mutating ownership state so an OOM cannot
+      // leave an orphaned refresh owner or pending revision.
+      SetLength(lItems, fItems.Count);
+      for i := 0 to fItems.Count - 1 do
+        lItems[i] := fItems[i];
+      // Claim single ownership for this zone snapshot and bump the host-zone revision before
+      // releasing fItemsLock so concurrent staged searches (e.g. Run on a disabled LOCAL event)
+      // invalidate and re-stage with the new zone, while genuinely newer snapshots can supersede.
+      fCronHostZoneRefreshPending := True;
+      if lSharedState <> nil then
+        lObservedRev := lSharedState.IncrementCronHostZoneRevision
+      else
+        lObservedRev := 1;
+      lDeferredZones.MoveIntoLocked(fCronHostZoneRefreshTarget, lTargetZone);
+      fCronHostZoneRefreshOwnerRev := lObservedRev;
+      fCronHostZoneRefreshOwnerThread := lCurrentThreadId;
+      if fCronHostZoneRefreshDone <> nil then
+        fCronHostZoneRefreshDone.ResetEvent;
     end;
-    // Mark refresh pending and bump the host-zone revision before releasing fItemsLock
-    // so concurrent staged searches (e.g. Run on a disabled LOCAL event) invalidate and
-    // re-stage with the new zone, and interrupted or superseded passes remain retryable.
-    fCronHostZoneRefreshPending := True;
-    if lSharedState <> nil then
-      lObservedRev := lSharedState.IncrementCronHostZoneRevision;
-    SetLength(lItems, fItems.Count);
-    for i := 0 to fItems.Count - 1 do
-      lItems[i] := fItems[i];
   finally
     fItemsLock.Release;
+    lDeferredZones.ReleaseAll;
+    lTargetZone := nil;
+  end;
+
+  if lWaitForOwner then
+  begin
+    if (fCronHostZoneRefreshDone <> nil) and not IsShutdownRequested then
+      fCronHostZoneRefreshDone.WaitFor(50);
+    Exit(False);
   end;
 
   lCommitted := False;
@@ -4727,6 +4789,7 @@ begin
         lEvent.RefreshHostZone(aHostZone, lObservedRev);
     end;
     lNewZone := aHostZone;
+    lNilZone := nil;
     lDeferredZones := Default(TCronDeferredZones);
     fItemsLock.Acquire;
     try
@@ -4734,6 +4797,14 @@ begin
       begin
         lDeferredZones.MoveIntoLocked(fCronHostZone, lNewZone);
         fCronHostZoneRefreshPending := False;
+        if fCronHostZoneRefreshOwnerRev = lObservedRev then
+        begin
+          lDeferredZones.MoveIntoLocked(fCronHostZoneRefreshTarget, lNilZone);
+          fCronHostZoneRefreshOwnerRev := 0;
+          fCronHostZoneRefreshOwnerThread := Default(TThreadID);
+          if fCronHostZoneRefreshDone <> nil then
+            fCronHostZoneRefreshDone.SetEvent;
+        end;
         aHostZoneRev := lObservedRev;
         Result := True;
       end;
@@ -4746,7 +4817,25 @@ begin
     end;
   finally
     if not lCommitted then
-      TInterlocked.Exchange(fHeapDirty, 1);
+    begin
+      lNilZone := nil;
+      lDeferredZones := Default(TCronDeferredZones);
+      fItemsLock.Acquire;
+      try
+        if fCronHostZoneRefreshOwnerRev = lObservedRev then
+        begin
+          lDeferredZones.MoveIntoLocked(fCronHostZoneRefreshTarget, lNilZone);
+          fCronHostZoneRefreshOwnerRev := 0;
+          fCronHostZoneRefreshOwnerThread := Default(TThreadID);
+          if fCronHostZoneRefreshDone <> nil then
+            fCronHostZoneRefreshDone.SetEvent;
+        end;
+        TInterlocked.Exchange(fHeapDirty, 1);
+      finally
+        fItemsLock.Release;
+        lDeferredZones.ReleaseAll;
+      end;
+    end;
   end;
 end;
 
@@ -5186,14 +5275,14 @@ begin
         if not FEnabled or fPendingDestroy then Exit;
         lExecutionLimit := GetExecutionLimitLocked;
         lQuery.LimitedExecutions := lExecutionLimit <> 0;
-        if lQuery.LimitedExecutions and (fNumOfDue >= lExecutionLimit) then Exit;
+        if lQuery.LimitedExecutions and (EffectiveDueCountLocked >= lExecutionLimit) then Exit;
         lCron := fScheduleKind = TCronScheduleKind.Cron;
         lKind := sckUtc;
         if not lCron and not fPaused and not fIntervalAwaitingCompletion and fIntervalHasDeadline then
           lKind := sckUtcMono;
       until ScheduleClockReadyLocked(lKind, lSample);
       lQuery.ScheduleGeneration := fScheduleGeneration;
-      if lQuery.LimitedExecutions then lQuery.Remaining := lExecutionLimit - Int64(fNumOfDue);
+      if lQuery.LimitedExecutions then lQuery.Remaining := lExecutionLimit - Int64(EffectiveDueCountLocked);
       lQuery.NowUs := lSample.Clock.UtcUs;
       if lCron then
       begin
@@ -6918,6 +7007,7 @@ begin
   fGlobalDispatchLock := TCriticalSection.Create;
   fItemsLock := TCriticalSection.Create;
   fDefaultsLock := TCriticalSection.Create;
+  fCronHostZoneRefreshDone := TEvent.Create(nil, True, True, '');
   {$IFDEF MAXCRON_TESTS}
   fWallMapHighUs := Low(Int64);
   {$ENDIF}
@@ -8714,6 +8804,8 @@ begin
 
   TInterlocked.Exchange(fDestroying, 1);
   TInterlocked.Exchange(fShutdownRequested, 1);
+  if fCronHostZoneRefreshDone <> nil then
+    fCronHostZoneRefreshDone.SetEvent;
 
   if lSharedState <> nil then
   begin
@@ -8839,6 +8931,8 @@ begin
   fPendingFree.Free;
   fItemsLock.Free;
   fDefaultsLock.Free;
+  fCronHostZoneRefreshTarget := nil;
+  fCronHostZoneRefreshDone.Free;
   fAsyncKeepAlive.Free;
   fAsyncLock.Free;
   fDestroyError := lError.Error;
@@ -9783,6 +9877,8 @@ var
   lWait: TStopwatch;
 begin
   TInterlocked.Exchange(fShutdownRequested, 1);
+  if fCronHostZoneRefreshDone <> nil then
+    fCronHostZoneRefreshDone.SetEvent;
   Supports(fSharedState, ICronSharedState, lSharedState);
   if lSharedState <> nil then
     lSharedState.CloseAdmission;
