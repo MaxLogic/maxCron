@@ -2463,7 +2463,7 @@ var
   lOwnerThreadId, lTickBThreadId: TThreadID;
   lWaiterEntered: TEvent;
   lSavedEngine: TTestEnvSnapshot;
-  lVisited, lRebuilds, lVisitedBefore, lRebuildsBefore: UInt64;
+  lVisited, lRebuilds: UInt64;
   lPreview: TMaxCronPreviewRuns;
   lSavedCount: Integer;
   lOverlapMode: TmaxCronOverlapMode;
@@ -7042,11 +7042,10 @@ begin
         lEvent := nil;
       end;
 
-      // Scenario S5g:
-      // Part 1: SetEventPlan, SetDialect, and SetExceptPlan must free the displaced TCronSchedulePlan
-      // even when releasing a displaced zone reference throws, preserving the original release exception.
-      // Part 2: Concurrent heap rebuild interleaved with continuation rescheduling must keep heap
-      // reinsertion idempotent so a subsequent overdue tick respects the per-tick catch-up limit.
+      // Scenario S5g Part 1: SetEventPlan, SetDialect, and SetExceptPlan must free the displaced
+      // TCronSchedulePlan even when releasing a displaced zone reference throws, preserving the
+      // original release exception. (Parts 2 & 3 run in bounded isolated child processes below and
+      // via TestRestartCatchUp.HeapContinuationRebuildInterleaving across Delphi and FPC.)
       lUtcUs := lBaseUtcUs;
       lMonoUs := 10000000;
       lReleaseThrowArmed := 0;
@@ -7124,256 +7123,6 @@ begin
         end;
         lEvent := nil;
       end;
-
-      // Scenario S5g Part 2: interleave a concurrent heap rebuild with continuation rescheduling.
-      // Capture wait result and rebuild counts inside the interleaving callback and assert them
-      // outside Tick A so InvokeAttempts cannot swallow any assertion failure.
-      lUtcUs := lBaseUtcUs;
-      lMonoUs := 10000000;
-      lCalls := 0;
-      lFollowerCalls := 0;
-      lWorkerError := '';
-      lWorkerWaitRes := TWaitResult.wrError;
-      lVisitedBefore := 0;
-      lRebuildsBefore := 0;
-      lVisited := 0;
-      lRebuilds := 0;
-      lEvent := nil;
-      lEvent2 := nil;
-      lStoreObj := TDispatchMemoryStore.Create;
-      lStore := lStoreObj;
-      lCron := nil;
-      try
-        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
-          CreateCronZone('s5g-p2-utc0', TCronFixedZoneSource.Create(0))));
-        lCron := TmaxCron.Create(ctPortable);
-        lCron.ScheduleStore := lStore;
-        lCron.DefaultMisfirePolicy := mpCatchUpAll;
-        lCron.DefaultMisfireCatchUpLimit := 1;
-        lSeed := Default(TMaxCronPersistedEvent);
-        lSeed.Name := 'cont-heap-dedup';
-        lSeed.EventPlan := '* * * * * * * 0';
-        lSeed.Dialect := cdMaxCron;
-        lSeed.Enabled := True;
-        lSeed.MisfirePolicy := mpCatchUpAll;
-        lSeed.InvokeMode := imMainThread;
-        lSeed.NextSchedule := CronInstantUsToDateTime(lBaseUtcUs + cCronUsPerSecond);
-        lSeed.NextScheduleNeedsResolve := True;
-        lStoreObj.Save([lSeed]);
-        Assert.AreEqual(1, lCron.RestoreScheduleState(True,
-          procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
-          begin
-            lEvent := aTarget;
-            aTarget.OnScheduleProc :=
-              procedure(aSender: IMaxCronEvent)
-              begin
-                TInterlocked.Increment(lCalls);
-              end;
-          end), 'Scenario S5g Part 2 restore failed');
-        // Event 2 has higher ID and is due at the same T+1s instant; its callback runs inside
-        // Tick A's DoTickAtHeap batch AFTER Event 1 resolves its continuation (marking heap dirty
-        // with future due T+2s) and BEFORE Tick A reinserts Event 1 into the heap.
-        lEvent2 := lCron.Add('cont-rebuild-interleaver', '* * * * * * * 0',
-          procedure(aSender: IMaxCronEvent)
-          var
-            lTickB: TThread;
-            lTickBDone: TEvent;
-          begin
-            if TInterlocked.Increment(lFollowerCalls) <> 1 then Exit;
-            lCron.GetTickMetricsForTests(lVisitedBefore, lRebuildsBefore);
-            lTickBDone := TEvent.Create(nil, True, False, '');
-            lTickB := nil;
-            try
-              lTickB := TThread.CreateAnonymousThread(
-                procedure
-                begin
-                  try
-                    try
-                      // Tick B observes fHeapDirty=1 set by Event 1's ResolvePendingCronContinuation
-                      // and runs RebuildHeapLocked, already inserting (T+2s, Event 1) into the heap.
-                      lCron.TickAtUtcUs(lBaseUtcUs + cCronUsPerSecond);
-                    except
-                      on E: Exception do
-                        lWorkerError := E.ClassName + ': ' + E.Message;
-                    end;
-                  finally
-                    lTickBDone.SetEvent;
-                  end;
-                end);
-              lTickB.FreeOnTerminate := False;
-              lTickB.Start;
-              lWorkerWaitRes := lTickBDone.WaitFor(5000);
-              lTickB.WaitFor;
-              lCron.GetTickMetricsForTests(lVisited, lRebuilds);
-            finally
-              lTickB.Free;
-              lTickBDone.Free;
-            end;
-          end);
-        lEvent2.InvokeMode := imMainThread;
-        lEvent2.MisfirePolicy := mpSkip;
-        lEvent2.Run;
-        // Prime heap at T+0s with both Event 1 (T+1s continuation) and Event 2 (T+1s due).
-        lCron.TickAtUtcUs(lUtcUs);
-        Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0), 'Scenario S5g Part 2 prime calls');
-        // Tick A at T+1s: pops both events, resolves Event 1's continuation to T+2s, interleaves
-        // Tick B's RebuildHeapLocked inside Event 2's callback, then reinserts Event 1 idempotently.
-        Inc(lUtcUs, cCronUsPerSecond);
-        Inc(lMonoUs, cCronUsPerSecond);
-        lCron.TickAtUtcUs(lUtcUs);
-        Assert.AreEqual(TWaitResult.wrSignaled, lWorkerWaitRes,
-          'Scenario S5g Part 2 concurrent Tick B timed out');
-        Assert.AreEqual('', lWorkerError, 'Scenario S5g Part 2 Tick B error: ' + lWorkerError);
-        Assert.AreEqual(lRebuildsBefore + 1, lRebuilds,
-          'Scenario S5g Part 2 expected Tick B to execute RebuildHeapLocked during Tick A');
-        Assert.IsTrue(lVisited >= lVisitedBefore, 'Scenario S5g Part 2 visited monotonic');
-        Assert.AreEqual(1, TInterlocked.CompareExchange(lFollowerCalls, 0, 0),
-          'Scenario S5g Part 2 expected Event 2 interleaver to run once');
-        Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
-          'Scenario S5g Part 2 continuation resolve at T+1s should not dispatch yet');
-        // Advance to overdue T+5s (3 seconds past T+2s); with catch-up limit 1, Event 1 must fire
-        // exactly ONCE (a duplicate heap entry would invoke checkTimer twice and fire 2 callbacks).
-        lUtcUs := lBaseUtcUs + 5 * cCronUsPerSecond;
-        Inc(lMonoUs, 4 * cCronUsPerSecond);
-        lCron.TickAtUtcUs(lUtcUs);
-        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
-          'Scenario S5g Part 2 duplicate heap entry caused overdue tick to exceed catch-up limit 1');
-        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S5g Part 2 shutdown');
-      finally
-        if lCron <> nil then
-        begin
-          lCron.Shutdown(5000, spWait);
-          lCron.Free;
-          lCron := nil;
-        end;
-        lEvent := nil;
-        lEvent2 := nil;
-        lStore := nil;
-      end;
-
-      // Scenario S5g Part 3: inject a mid-rebuild failure during Tick B's RebuildHeapLocked;
-      // Tick A must finish its reschedule phase without an out-of-range index error, and the
-      // following overdue tick must recover cleanly and respect catch-up limit 1.
-      lUtcUs := lBaseUtcUs;
-      lMonoUs := 10000000;
-      lCalls := 0;
-      lFollowerCalls := 0;
-      lWorkerError := '';
-      lWorkerWaitRes := TWaitResult.wrError;
-      lVisitedBefore := 0;
-      lRebuildsBefore := 0;
-      lVisited := 0;
-      lRebuilds := 0;
-      lEvent := nil;
-      lEvent2 := nil;
-      lStoreObj := TDispatchMemoryStore.Create;
-      lStore := lStoreObj;
-      lCron := nil;
-      try
-        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
-          CreateCronZone('s5g-p3-utc0', TCronFixedZoneSource.Create(0))));
-        lCron := TmaxCron.Create(ctPortable);
-        lCron.ScheduleStore := lStore;
-        lCron.DefaultMisfirePolicy := mpCatchUpAll;
-        lCron.DefaultMisfireCatchUpLimit := 1;
-        lSeed := Default(TMaxCronPersistedEvent);
-        lSeed.Name := 'cont-heap-rebuild-fail';
-        lSeed.EventPlan := '* * * * * * * 0';
-        lSeed.Dialect := cdMaxCron;
-        lSeed.Enabled := True;
-        lSeed.MisfirePolicy := mpCatchUpAll;
-        lSeed.InvokeMode := imMainThread;
-        lSeed.NextSchedule := CronInstantUsToDateTime(lBaseUtcUs + cCronUsPerSecond);
-        lSeed.NextScheduleNeedsResolve := True;
-        lStoreObj.Save([lSeed]);
-        Assert.AreEqual(1, lCron.RestoreScheduleState(True,
-          procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
-          begin
-            lEvent := aTarget;
-            aTarget.OnScheduleProc :=
-              procedure(aSender: IMaxCronEvent)
-              begin
-                TInterlocked.Increment(lCalls);
-              end;
-          end), 'Scenario S5g Part 3 restore failed');
-        lEvent2 := lCron.Add('cont-rebuild-fail-interleaver', '* * * * * * * 0',
-          procedure(aSender: IMaxCronEvent)
-          var
-            lTickB: TThread;
-            lTickBDone: TEvent;
-          begin
-            if TInterlocked.Increment(lFollowerCalls) <> 1 then Exit;
-            lCron.GetTickMetricsForTests(lVisitedBefore, lRebuildsBefore);
-            lTickBDone := TEvent.Create(nil, True, False, '');
-            lTickB := nil;
-            try
-              SetMaxCronFailHeapRebuildForTests(True);
-              lTickB := TThread.CreateAnonymousThread(
-                procedure
-                begin
-                  try
-                    try
-                      lCron.TickAtUtcUs(lBaseUtcUs + cCronUsPerSecond);
-                    except
-                      on E: Exception do
-                        lWorkerError := E.ClassName + ': ' + E.Message;
-                    end;
-                  finally
-                    SetMaxCronFailHeapRebuildForTests(False);
-                    lTickBDone.SetEvent;
-                  end;
-                end);
-              lTickB.FreeOnTerminate := False;
-              lTickB.Start;
-              lWorkerWaitRes := lTickBDone.WaitFor(5000);
-              lTickB.WaitFor;
-              lCron.GetTickMetricsForTests(lVisited, lRebuilds);
-            finally
-              SetMaxCronFailHeapRebuildForTests(False);
-              lTickB.Free;
-              lTickBDone.Free;
-            end;
-          end);
-        lEvent2.InvokeMode := imMainThread;
-        lEvent2.MisfirePolicy := mpSkip;
-        lEvent2.Run;
-        // Prime heap at T+0s.
-        lCron.TickAtUtcUs(lUtcUs);
-        Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0), 'Scenario S5g Part 3 prime calls');
-        // Tick A at T+1s: Tick B fails mid-RebuildHeapLocked; Tick A's reinsertion must complete cleanly.
-        Inc(lUtcUs, cCronUsPerSecond);
-        Inc(lMonoUs, cCronUsPerSecond);
-        lCron.TickAtUtcUs(lUtcUs);
-        Assert.AreEqual(TWaitResult.wrSignaled, lWorkerWaitRes,
-          'Scenario S5g Part 3 concurrent Tick B timed out');
-        Assert.IsTrue(Pos('Injected heap rebuild allocation failure', lWorkerError) > 0,
-          'Scenario S5g Part 3 expected Tick B rebuild failure, got: ' + lWorkerError);
-        Assert.AreEqual(lRebuildsBefore + 1, lRebuilds,
-          'Scenario S5g Part 3 expected Tick B to enter RebuildHeapLocked during Tick A');
-        Assert.IsTrue(lVisited >= lVisitedBefore, 'Scenario S5g Part 3 visited monotonic');
-        Assert.AreEqual(1, TInterlocked.CompareExchange(lFollowerCalls, 0, 0),
-          'Scenario S5g Part 3 expected Event 2 interleaver to run once');
-        Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
-          'Scenario S5g Part 3 continuation resolve at T+1s should not dispatch yet');
-        // Next overdue tick at T+5s must recover cleanly via RebuildHeapLocked and deliver 1 callback.
-        lUtcUs := lBaseUtcUs + 5 * cCronUsPerSecond;
-        Inc(lMonoUs, 4 * cCronUsPerSecond);
-        lCron.TickAtUtcUs(lUtcUs);
-        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
-          'Scenario S5g Part 3 expected overdue tick to recover with exact catch-up limit 1');
-        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S5g Part 3 shutdown');
-      finally
-        SetMaxCronFailHeapRebuildForTests(False);
-        if lCron <> nil then
-        begin
-          lCron.Shutdown(5000, spWait);
-          lCron.Free;
-          lCron := nil;
-        end;
-        lEvent := nil;
-        lEvent2 := nil;
-        lStore := nil;
-      end;
     finally
       lZoneProbeArmed := False;
       if lCron <> nil then
@@ -7402,6 +7151,8 @@ begin
   VerifyDetachedRollbackDoesNotSettleLiveRetry;
   VerifyClaimedRetryAndNoCallbackExpiry;
   VerifyDetachedLimitPauseRearmAndGateHook;
+  RunIsolatedAllocChild('heap-cont-dedup:0');
+  RunIsolatedAllocChild('heap-cont-rebuild-fail:0');
   RunIsolatedAllocChild('interval-tick:0');
   RunIsolatedAllocChild('interval-batch:0');
   RunIsolatedAllocChild('detached-tick:0');

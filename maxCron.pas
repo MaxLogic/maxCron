@@ -836,6 +836,7 @@ procedure SetMaxCronAfterResolveHostZoneHook(const aHook: TmaxCronAfterResolveHo
 procedure SetMaxCronRefreshWaitHook(const aHook: TmaxCronRefreshWaitHook);
 procedure SetMaxCronFailRefreshEventCreateForTests(const aFail: Boolean);
 procedure SetMaxCronFailHeapRebuildForTests(const aFail: Boolean);
+procedure GetMaxCronHeapCountsForTests(const aCron: TmaxCron; out aHeapCount, aIndexCount: Integer);
 {$IFNDEF FPC}
 function ExchangeMaxCronThreadDispatchPoolForTests(const aPool: TThreadPool): TThreadPool;
 {$ENDIF}
@@ -1017,6 +1018,21 @@ end;
 procedure SetMaxCronFailHeapRebuildForTests(const aFail: Boolean);
 begin
   TInterlocked.Exchange(gMaxCronFailHeapRebuildForTests, Ord(aFail));
+end;
+
+procedure GetMaxCronHeapCountsForTests(const aCron: TmaxCron; out aHeapCount, aIndexCount: Integer);
+begin
+  aHeapCount := 0;
+  aIndexCount := 0;
+  if aCron = nil then
+    Exit;
+  aCron.fItemsLock.Acquire;
+  try
+    aHeapCount := aCron.fHeapItems.Count;
+    aIndexCount := aCron.fHeapIndexById.Count;
+  finally
+    aCron.fItemsLock.Release;
+  end;
 end;
 {$ENDIF}
 

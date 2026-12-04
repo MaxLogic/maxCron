@@ -1649,6 +1649,228 @@ begin
   Result := 0;
 end;
 
+function RunHeapContinuationRebuildProbe(const aDirectory: string;
+  const aInjectRebuildFailure: Boolean): Integer;
+var
+  lSavedEngine: TTestEnvSnapshot;
+  lCron: TmaxCron;
+  lStoreObj: TAllocMemoryStore;
+  lStore: IMaxCronScheduleStore;
+  lSeed: TMaxCronPersistedEvent;
+  lEvent2: IMaxCronEvent;
+  lBaseUtcUs, lUtcUs, lMonoUs: Int64;
+  lCalls, lFollowerCalls: Integer;
+  lWorkerError: string;
+  lWorkerWaitRes: TWaitResult;
+  lVisitedBefore, lRebuildsBefore, lVisitedAfter, lRebuildsAfter: UInt64;
+  lHeapCountAfterB, lIndexCountAfterB, lHeapCountAfterA, lIndexCountAfterA: Integer;
+  lBinder: TmaxCronRestoreBinder;
+  lCallback1, lInterleaver: TmaxCronNotifyProc;
+begin
+  lBaseUtcUs := CronDateTimeToInstantUs(EncodeDate(2036, 6, 1)) + Int64(12) * 3600 * cCronUsPerSecond;
+  lUtcUs := lBaseUtcUs;
+  lMonoUs := 10000000;
+  lCalls := 0;
+  lFollowerCalls := 0;
+  lWorkerError := '';
+  lWorkerWaitRes := TWaitResult.wrError;
+  lVisitedBefore := 0;
+  lRebuildsBefore := 0;
+  lVisitedAfter := 0;
+  lRebuildsAfter := 0;
+  lHeapCountAfterB := -1;
+  lIndexCountAfterB := -1;
+  lHeapCountAfterA := -1;
+  lIndexCountAfterA := -1;
+  lEvent2 := nil;
+  lCron := nil;
+  lSavedEngine := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+  SetTestEnvironmentVariable('MAXCRON_ENGINE', 'heap');
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+    CreateCronZone('child-heap-cont-utc0', TCronFixedZoneSource.Create(0))));
+  try
+    lStoreObj := TAllocMemoryStore.Create;
+    lStore := lStoreObj;
+    lCron := TmaxCron.Create(ctPortable);
+    lCron.ScheduleStore := lStore;
+    lCron.DefaultMisfirePolicy := mpCatchUpAll;
+    lCron.DefaultMisfireCatchUpLimit := 1;
+    lSeed := Default(TMaxCronPersistedEvent);
+    lSeed.Name := 'cont-heap-interleave';
+    lSeed.EventPlan := '* * * * * * * 0';
+    lSeed.Dialect := cdMaxCron;
+    lSeed.Enabled := True;
+    lSeed.MisfirePolicy := mpCatchUpAll;
+    lSeed.InvokeMode := imMainThread;
+    lSeed.NextSchedule := CronInstantUsToDateTime(lBaseUtcUs + cCronUsPerSecond);
+    lSeed.NextScheduleNeedsResolve := True;
+    lStoreObj.Save([lSeed]);
+    lCallback1 :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        TInterlocked.Increment(lCalls);
+      end;
+    lBinder :=
+      procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        aTarget.OnScheduleProc := lCallback1;
+      end;
+    if lCron.RestoreScheduleState(True, lBinder) <> 1 then
+    begin
+      WriteChildLog(aDirectory, 'restore failed');
+      Exit(1);
+    end;
+    lInterleaver :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lTickB: TThread;
+        lTickBDone: TEvent;
+      begin
+        if TInterlocked.Increment(lFollowerCalls) <> 1 then Exit;
+        lCron.GetTickMetricsForTests(lVisitedBefore, lRebuildsBefore);
+        lTickBDone := TEvent.Create(nil, True, False, '');
+        lTickB := nil;
+        try
+          if aInjectRebuildFailure then
+            SetMaxCronFailHeapRebuildForTests(True);
+          lTickB := TThread.CreateAnonymousThread(
+            procedure
+            begin
+              try
+                try
+                  lCron.TickAtUtcUs(lBaseUtcUs + cCronUsPerSecond);
+                except
+                  on E: Exception do
+                    lWorkerError := E.ClassName + ': ' + E.Message;
+                end;
+              finally
+                if aInjectRebuildFailure then
+                  SetMaxCronFailHeapRebuildForTests(False);
+                lTickBDone.SetEvent;
+              end;
+            end);
+          lTickB.FreeOnTerminate := False;
+          lTickB.Start;
+          lWorkerWaitRes := lTickBDone.WaitFor(5000);
+          if lWorkerWaitRes <> TWaitResult.wrSignaled then
+          begin
+            WriteChildLog(aDirectory, 'Tick B wait timed out (deadlock)');
+            Halt(1);
+          end;
+          lTickB.WaitFor;
+          lCron.GetTickMetricsForTests(lVisitedAfter, lRebuildsAfter);
+          GetMaxCronHeapCountsForTests(lCron, lHeapCountAfterB, lIndexCountAfterB);
+        finally
+          if aInjectRebuildFailure then
+            SetMaxCronFailHeapRebuildForTests(False);
+          lTickB.Free;
+          lTickBDone.Free;
+        end;
+      end;
+    lEvent2 := lCron.Add('cont-rebuild-interleaver', '* * * * * * * 0', lInterleaver);
+    lEvent2.InvokeMode := imMainThread;
+    lEvent2.MisfirePolicy := mpSkip;
+    lEvent2.Run;
+    // Prime heap at T+0s with both Event 1 (T+1s continuation) and Event 2 (T+1s due).
+    lCron.TickAtUtcUs(lUtcUs);
+    if TInterlocked.CompareExchange(lCalls, 0, 0) <> 0 then
+    begin
+      WriteChildLog(aDirectory, Format('unexpected prime calls=%d', [lCalls]));
+      Exit(1);
+    end;
+    // Tick A at T+1s: resolves Event 1's continuation, interleaves Tick B's RebuildHeapLocked
+    // inside Event 2's callback, then completes Tick A's reschedule phase.
+    Inc(lUtcUs, cCronUsPerSecond);
+    Inc(lMonoUs, cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+    GetMaxCronHeapCountsForTests(lCron, lHeapCountAfterA, lIndexCountAfterA);
+    if lWorkerWaitRes <> TWaitResult.wrSignaled then
+    begin
+      WriteChildLog(aDirectory, Format('Tick B wait result=%d', [Ord(lWorkerWaitRes)]));
+      Exit(1);
+    end;
+    if aInjectRebuildFailure then
+    begin
+      if Pos('Injected heap rebuild allocation failure', lWorkerError) <= 0 then
+      begin
+        WriteChildLog(aDirectory, 'expected Tick B rebuild failure, got: ' + lWorkerError);
+        Exit(1);
+      end;
+      if (lHeapCountAfterB <> 0) or (lIndexCountAfterB <> 0) then
+      begin
+        WriteChildLog(aDirectory, Format(
+          'expected empty heap/index after failed Tick B rebuild, got heap=%d index=%d',
+          [lHeapCountAfterB, lIndexCountAfterB]));
+        Exit(1);
+      end;
+      if (lHeapCountAfterA <> 0) or (lIndexCountAfterA <> 0) then
+      begin
+        WriteChildLog(aDirectory, Format(
+          'expected empty heap/index after Tick A dirty reinsertion skip, got heap=%d index=%d',
+          [lHeapCountAfterA, lIndexCountAfterA]));
+        Exit(1);
+      end;
+    end else if lWorkerError <> '' then
+    begin
+      WriteChildLog(aDirectory, 'unexpected Tick B error: ' + lWorkerError);
+      Exit(1);
+    end;
+    if lRebuildsAfter <> lRebuildsBefore + 1 then
+    begin
+      WriteChildLog(aDirectory, Format('expected rebuilds=%d, got %d', [lRebuildsBefore + 1, lRebuildsAfter]));
+      Exit(1);
+    end;
+    if lVisitedAfter < lVisitedBefore then
+    begin
+      WriteChildLog(aDirectory, Format('visited regressed: %d -> %d', [lVisitedBefore, lVisitedAfter]));
+      Exit(1);
+    end;
+    if TInterlocked.CompareExchange(lFollowerCalls, 0, 0) <> 1 then
+    begin
+      WriteChildLog(aDirectory, Format('expected follower calls=1, got %d', [lFollowerCalls]));
+      Exit(1);
+    end;
+    if TInterlocked.CompareExchange(lCalls, 0, 0) <> 0 then
+    begin
+      WriteChildLog(aDirectory, Format('expected 0 calls at continuation resolve, got %d', [lCalls]));
+      Exit(1);
+    end;
+    // Advance to overdue T+5s (3s past T+2s); with catch-up limit 1, Event 1 must fire once.
+    lUtcUs := lBaseUtcUs + 5 * cCronUsPerSecond;
+    Inc(lMonoUs, 4 * cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+    if TInterlocked.CompareExchange(lCalls, 0, 0) <> 1 then
+    begin
+      WriteChildLog(aDirectory, Format('expected 1 callback at overdue T+5s, got %d', [lCalls]));
+      Exit(1);
+    end;
+    if not lCron.Shutdown(5000, spWait) then
+    begin
+      WriteChildLog(aDirectory, 'shutdown failed');
+      Exit(1);
+    end;
+    Result := 0;
+  finally
+    SetMaxCronFailHeapRebuildForTests(False);
+    if lCron <> nil then
+    begin
+      lCron.Shutdown(5000, spWait);
+      lCron.Free;
+    end;
+    lEvent2 := nil;
+    lStore := nil;
+    lBinder := nil;
+    lCallback1 := nil;
+    lInterleaver := nil;
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+    SetCronSystemTimeZoneForTests(nil);
+    RestoreTestEnvironmentVariable(lSavedEngine);
+  end;
+end;
+
 function RunAllocChild(const aDirectory, aSpec: string): Integer;
 var
   lColon, lOrdinal, i: Integer;
@@ -1661,6 +1883,10 @@ begin
   lModeText := Copy(aSpec, 1, lColon - 1);
   if not TryStrToInt(Copy(aSpec, lColon + 1, MaxInt), lOrdinal) or (lOrdinal < 0) then
     raise Exception.Create('Invalid alloc probe ordinal: ' + aSpec);
+  if lModeText = 'heap-cont-dedup' then
+    Exit(RunHeapContinuationRebuildProbe(aDirectory, False))
+  else if lModeText = 'heap-cont-rebuild-fail' then
+    Exit(RunHeapContinuationRebuildProbe(aDirectory, True));
   if lModeText = 'queue' then
     lMode := apmQueue
   else if lModeText = 'pool' then

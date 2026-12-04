@@ -220,6 +220,7 @@ type
     [Test] procedure DetachedJournalJsonRoundTrip;
     [Test] procedure DetachedJournalSecondSaveAndPostRestoreRevocation;
     [Test] procedure DetachedJournalValidationAndLegacyFallback;
+    [Test] procedure HeapContinuationRebuildInterleaving;
   end;
 
 implementation
@@ -231,7 +232,7 @@ uses
   {$IFDEF LINUX}
     {$IFNDEF FPC}Posix.Unistd,{$ENDIF}
   {$ENDIF}
-  maxCron.Store.Json;
+  maxCron.Store.Json, TestChildMain, TestChildProcess;
 
 procedure RecordOccurrence(const aList: TList<Int64>; const aCron: Boolean);
 var
@@ -6908,6 +6909,54 @@ begin
   finally
     Finish;
   end;
+end;
+
+procedure TTestRestartCatchUp.HeapContinuationRebuildInterleaving;
+  procedure RunBoundedChild(const aSpec: string);
+  var
+    lBaseTemp, lDir, lLogPath, lDiagnostic: string;
+    lId: TGUID;
+    lChild: TTestChildProcess;
+    lExitCode: Integer;
+    lLog: TStringList;
+  begin
+    if CreateGUID(lId) <> 0 then
+      raise Exception.Create('Could not create unique temp directory GUID');
+    {$IFDEF FPC}
+    lBaseTemp := GetTempDir(False);
+    {$ELSE}
+    lBaseTemp := TPath.GetTempPath;
+    {$ENDIF}
+    lDir := TestChildPath(ExcludeTrailingPathDelimiter(lBaseTemp),
+      'maxcron-heap-' + StringReplace(StringReplace(GUIDToString(lId), '{', '', [rfReplaceAll]), '}', '', [rfReplaceAll]));
+    if not ForceDirectories(lDir) then
+      raise Exception.Create('Could not create temp directory: ' + lDir);
+    lChild := TTestChildProcess.Create(lDir);
+    try
+      lChild.Start(cAllocChildMode, aSpec);
+      lExitCode := lChild.WaitForExit;
+      lDiagnostic := '';
+      lLogPath := TestChildPath(lDir, 'out.log');
+      if FileExists(lLogPath) then
+      begin
+        lLog := TStringList.Create;
+        try
+          lLog.LoadFromFile(lLogPath);
+          lDiagnostic := lLog.Text;
+        finally
+          lLog.Free;
+        end;
+      end;
+      Assert.AreEqual(0, lExitCode, Format('Heap rebuild child %s failed (exit=%d): %s',
+        [aSpec, lExitCode, lDiagnostic]));
+    finally
+      lChild.Free;
+      RemoveTestChildDirectory(lDir);
+    end;
+  end;
+begin
+  RunBoundedChild('heap-cont-dedup:0');
+  RunBoundedChild('heap-cont-rebuild-fail:0');
 end;
 
 end.
