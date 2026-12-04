@@ -835,6 +835,7 @@ procedure SetMaxCronBeforeSaveEventHook(const aHook: TmaxCronBeforeSaveEventHook
 procedure SetMaxCronAfterResolveHostZoneHook(const aHook: TmaxCronAfterResolveHostZoneHook);
 procedure SetMaxCronRefreshWaitHook(const aHook: TmaxCronRefreshWaitHook);
 procedure SetMaxCronFailRefreshEventCreateForTests(const aFail: Boolean);
+procedure SetMaxCronFailHeapRebuildForTests(const aFail: Boolean);
 {$IFNDEF FPC}
 function ExchangeMaxCronThreadDispatchPoolForTests(const aPool: TThreadPool): TThreadPool;
 {$ENDIF}
@@ -938,6 +939,7 @@ var
   gMaxCronAfterResolveHostZoneHook: TmaxCronAfterResolveHostZoneHook = nil;
   gMaxCronRefreshWaitHook: TmaxCronRefreshWaitHook = nil;
   gMaxCronFailRefreshEventCreateForTests: Boolean = False;
+  gMaxCronFailHeapRebuildForTests: Integer = 0;
   {$IFNDEF FPC}
   gMaxCronThreadDispatchPoolForTests: TThreadPool = nil;
   {$ENDIF}
@@ -1010,6 +1012,11 @@ end;
 procedure SetMaxCronFailRefreshEventCreateForTests(const aFail: Boolean);
 begin
   gMaxCronFailRefreshEventCreateForTests := aFail;
+end;
+
+procedure SetMaxCronFailHeapRebuildForTests(const aFail: Boolean);
+begin
+  TInterlocked.Exchange(gMaxCronFailHeapRebuildForTests, Ord(aFail));
 end;
 {$ENDIF}
 
@@ -8559,25 +8566,36 @@ begin
   fHeapIndexById.Clear;
   Inc(fHeapRebuildCount);
   Inc(fTickEventsVisited, fItems.Count);
-
-  for lIndex := 0 to fItems.Count - 1 do
-  begin
-    if not TryGetCronEvent(fItems[lIndex], lEvent) then
-      Continue;
-    if lEvent.TryGetHeapScheduleSnapshot(lEntry.EventId, lEntry.DueAtUs) then
+  try
+    for lIndex := 0 to fItems.Count - 1 do
     begin
-      fHeapIndexById.AddOrSetValue(lEntry.EventId, fHeapItems.Count);
-      fHeapItems.Add(lEntry);
+      if not TryGetCronEvent(fItems[lIndex], lEvent) then
+        Continue;
+      if lEvent.TryGetHeapScheduleSnapshot(lEntry.EventId, lEntry.DueAtUs) then
+      begin
+        fHeapItems.Add(lEntry);
+        {$IFDEF MAXCRON_TESTS}
+        if TInterlocked.CompareExchange(gMaxCronFailHeapRebuildForTests, 0, 1) = 1 then
+          raise Exception.Create('Injected heap rebuild allocation failure');
+        {$ENDIF}
+        fHeapIndexById.AddOrSetValue(lEntry.EventId, fHeapItems.Count - 1);
+      end;
     end;
-  end;
 
-  lCount := fHeapItems.Count;
-  if lCount <= 1 then
-    Exit;
+    lCount := fHeapItems.Count;
+    if lCount <= 1 then
+      Exit;
 
-  for lIndex := (lCount shr 1) - 1 downto 0 do
-  begin
-    HeapSiftDownLocked(lIndex);
+    for lIndex := (lCount shr 1) - 1 downto 0 do
+    begin
+      HeapSiftDownLocked(lIndex);
+    end;
+  except
+    // Keep heap and index map consistent on mid-rebuild failure and force retry.
+    fHeapItems.Clear;
+    fHeapIndexById.Clear;
+    MarkHeapDirty;
+    raise;
   end;
 end;
 
@@ -10751,14 +10769,17 @@ begin
     begin
       fItemsLock.Acquire;
       try
-        for lIndex := 0 to lRescheduleCount - 1 do
+        if TInterlocked.CompareExchange(fHeapDirty, 0, 0) = 0 then
         begin
-          lRescheduleEntry := lReschedules[lIndex];
-          lEvent := lRescheduleEntry.Event;
-          if lEvent = nil then
-            Continue;
-          if lEvent.IsHeapScheduleCurrent(lRescheduleEntry.DueAtUs) then
-            HeapPushLocked(lRescheduleEntry.DueAtUs, lRescheduleEntry.EventId);
+          for lIndex := 0 to lRescheduleCount - 1 do
+          begin
+            lRescheduleEntry := lReschedules[lIndex];
+            lEvent := lRescheduleEntry.Event;
+            if lEvent = nil then
+              Continue;
+            if lEvent.IsHeapScheduleCurrent(lRescheduleEntry.DueAtUs) then
+              HeapPushLocked(lRescheduleEntry.DueAtUs, lRescheduleEntry.EventId);
+          end;
         end;
       finally
         fItemsLock.Release;
