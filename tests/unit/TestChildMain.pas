@@ -497,7 +497,7 @@ type
   TAllocProbeMode = (apmQueue, apmPool, apmThread, apmWinner, apmRollbackWins, apmIntervalTick,
     apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped,
     apmDetachedHandoffRace, apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-    apmRestoreMergeEnabled);
+    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable);
   TAllocProbeManager = {$IFDEF FPC}TMemoryManager{$ELSE}TMemoryManagerEx{$ENDIF};
   TAllocProbeSize = {$IFDEF FPC}PtrUInt{$ELSE}NativeInt{$ENDIF};
 
@@ -670,7 +670,8 @@ begin
           raise Exception.Create('callback lost owning marker');
         if (gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff,
           apmDetachedCapped, apmDetachedHandoffRace, apmFixedDelayComplete,
-          apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled]) and
+          apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled,
+          apmRestoreMergeBinderEnable]) and
           CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs) then
         begin
           SetLength(gAllocSeenUtcUs, Length(gAllocSeenUtcUs) + 1);
@@ -730,15 +731,18 @@ begin
 end;
 
 function RestoreMergeAllocRow(const aCron: TmaxCron;
-  const aCallback: TmaxCronNotifyProc): Integer;
+  const aCallback: TmaxCronNotifyProc; const aBinderEnable: Boolean): Integer;
 begin
   Result := aCron.RestoreScheduleState(False,
     procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
     begin
       aTarget.OnScheduleProc := aCallback;
       aTarget.UserDataInterface := TAllocReleaseMarker.Create;
+      if aBinderEnable then
+        // Publish an ordinary wake from the merge binder before RestoreExecutionState runs.
+        aTarget.Enabled := True;
       // Arm allocation faults right before RestoreExecutionState installs the
-      // detached journal and publishes its wake into the full deadline queue.
+      // detached journal and publishes its wake into the deadline queue.
       gAllocObserve := True;
     end);
 end;
@@ -804,7 +808,7 @@ begin
   lWake := nil;
   if gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped,
     apmDetachedHandoffRace, apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-    apmRestoreMergeEnabled] then
+    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable] then
     SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
       CreateCronZone('alloc child UTC', TCronFixedZoneSource.Create(0))));
   lPreviousWake := WakeMainThread;
@@ -898,7 +902,7 @@ begin
       lEvent.Run;
       lEvent := nil;
       lCron.TickAtUtcUs(gAllocUtc);
-    end else if gAllocMode in [apmRestoreMerge, apmRestoreMergeEnabled] then
+    end else if gAllocMode in [apmRestoreMerge, apmRestoreMergeEnabled, apmRestoreMergeBinderEnable] then
     begin
       lStoreObj := TAllocMemoryStore.Create;
       lStore := lStoreObj;
@@ -906,7 +910,7 @@ begin
       lSeedRow := Default(TMaxCronPersistedEvent);
       lSeedRow.Name := 'merge-a';
       lSeedRow.EventPlan := '@every 1s';
-      lSeedRow.Enabled := gAllocMode = apmRestoreMergeEnabled;
+      lSeedRow.Enabled := gAllocMode in [apmRestoreMergeEnabled, apmRestoreMergeBinderEnable];
       lSeedRow.InvokeMode := imMainThread;
       lSeedRow.OverlapMode := omSerialize;
       lSeedRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
@@ -938,7 +942,7 @@ begin
         apmQueue, apmWinner, apmRollbackWins, apmIntervalTick, apmIntervalBatch,
           apmDetachedTick, apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
           apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-          apmRestoreMergeEnabled: lEvent.InvokeMode := imMainThread;
+          apmRestoreMergeEnabled, apmRestoreMergeBinderEnable: lEvent.InvokeMode := imMainThread;
         apmPool: lEvent.InvokeMode := imTTask;
         apmThread: lEvent.InvokeMode := imThread;
       end;
@@ -1057,7 +1061,8 @@ begin
     lManager.ReallocMem := AllocFaultRealloc;
     SetMemoryManager(lManager);
     try
-      if gAllocMode in [apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled] then
+      if gAllocMode in [apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled,
+        apmRestoreMergeBinderEnable] then
       begin
         if gAllocMode = apmRestoreReplace then
           gAllocObserve := True;
@@ -1066,7 +1071,8 @@ begin
             if gAllocMode = apmRestoreReplace then
               lRestoredCount := RestoreReplaceAllocRows(lCron, lCallback)
             else
-              lRestoredCount := RestoreMergeAllocRow(lCron, lCallback);
+              lRestoredCount := RestoreMergeAllocRow(lCron, lCallback,
+                gAllocMode = apmRestoreMergeBinderEnable);
           except
             on E: EOutOfMemory do
               gAllocCaught := True;
@@ -1141,7 +1147,8 @@ begin
       SetMaxCronAdmissionHook(nil);
     end else if gAllocMode in [apmDetachedHandoff, apmDetachedCapped, apmFixedDelayComplete] then
       lWorker.WaitFor;
-    if gAllocMode in [apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled] then
+    if gAllocMode in [apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled,
+      apmRestoreMergeBinderEnable] then
       lCallback := nil;
 
     while CheckSynchronize(0) do
@@ -1151,12 +1158,12 @@ begin
     if not (gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
       apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
       apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-      apmRestoreMergeEnabled]) and not gAllocCaught then
+      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable]) and not gAllocCaught then
       gAllocFired.WaitFor(3000);
     if gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
       apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
       apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-      apmRestoreMergeEnabled] then
+      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable] then
     begin
       if gAllocMode = apmIntervalBatch then
         SetMaxCronAdmissionHook(nil);
@@ -1235,7 +1242,7 @@ begin
             gAllocIssue := 'committed replace missing expected replacement events';
         end;
         lSnap := nil;
-      end else if gAllocMode in [apmRestoreMerge, apmRestoreMergeEnabled] then
+      end else if gAllocMode in [apmRestoreMerge, apmRestoreMergeEnabled, apmRestoreMergeBinderEnable] then
       begin
         lCron.SaveScheduleState;
         if gAllocCaught then
@@ -1267,7 +1274,8 @@ begin
       begin
         // Drain any callback queued by the recovery tick.
       end;
-      if not (gAllocMode in [apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled]) and
+      if not (gAllocMode in [apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled,
+        apmRestoreMergeBinderEnable]) and
         (gAllocCalls = 0) and (gAllocIssue = '') then
         gAllocIssue := 'interval wake stranded';
       if gAllocMode = apmIntervalBatch then
@@ -1377,7 +1385,7 @@ begin
         end;
         lCron.ScheduleStore := nil;
         lStore := nil;
-      end else if gAllocMode in [apmRestoreMerge, apmRestoreMergeEnabled] then
+      end else if gAllocMode in [apmRestoreMerge, apmRestoreMergeEnabled, apmRestoreMergeBinderEnable] then
       begin
         if gAllocCaught then
         begin
@@ -1385,7 +1393,8 @@ begin
             gAllocIssue := 'failed merge dispatched callback count=' + IntToStr(gAllocCalls);
         end else begin
           if ((gAllocMode = apmRestoreMerge) and (Length(gAllocSeenUtcUs) <> 1)) or
-             ((gAllocMode = apmRestoreMergeEnabled) and (Length(gAllocSeenUtcUs) <> 2)) or
+             ((gAllocMode in [apmRestoreMergeEnabled, apmRestoreMergeBinderEnable]) and
+              (Length(gAllocSeenUtcUs) <> 2)) or
              ((Length(gAllocSeenUtcUs) > 0) and (gAllocSeenUtcUs[0] <> lBaseUtcUs + 1 * cCronUsPerSecond)) then
           begin
             if gAllocIssue = '' then
@@ -1404,7 +1413,8 @@ begin
         lCron.ScheduleStore := nil;
         lStore := nil;
       end;
-      if gAllocMode in [apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled] then
+      if gAllocMode in [apmRestoreReplace, apmRestoreMerge, apmRestoreMergeEnabled,
+        apmRestoreMergeBinderEnable] then
         lCron.Clear
       else begin
         lCron.Delete(lEvent);
@@ -1435,7 +1445,7 @@ begin
     if not (gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
       apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
       apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-      apmRestoreMergeEnabled]) or (lPendingFree = 0) then
+      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable]) or (lPendingFree = 0) then
       lCron.Free;
     lEvent := nil;
     lCallback := nil;
@@ -1450,7 +1460,7 @@ begin
     gAllocSeenUtcUs := nil;
     if gAllocMode in [apmIntervalBatch, apmDetachedTick, apmDetachedHandoff, apmDetachedCapped,
       apmDetachedHandoffRace, apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-      apmRestoreMergeEnabled] then
+      apmRestoreMergeEnabled, apmRestoreMergeBinderEnable] then
       SetCronSystemTimeZoneForTests(nil);
     RestoreTestEnvironmentVariable(lSavedPool);
   end;
@@ -1467,7 +1477,7 @@ begin
   if gAllocMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
     apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
     apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-    apmRestoreMergeEnabled] then
+    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable] then
   begin
     if (gAllocIssue <> '') or not gAllocShutdown or (lPendingFree <> 0) or
       (gAllocReleased <> gAllocCreated) or (lCounts.Leaked <> 0) or
@@ -1531,13 +1541,15 @@ begin
     lMode := apmRestoreMerge
   else if lModeText = 'restore-merge-enabled' then
     lMode := apmRestoreMergeEnabled
+  else if lModeText = 'restore-merge-binder-enable' then
+    lMode := apmRestoreMergeBinderEnable
   else
     raise Exception.Create('Unknown alloc probe mode: ' + lModeText);
 
   if (lMode in [apmIntervalTick, apmIntervalBatch, apmDetachedTick,
     apmDetachedHandoff, apmDetachedCapped, apmDetachedHandoffRace,
     apmFixedDelayComplete, apmRestoreReplace, apmRestoreMerge,
-    apmRestoreMergeEnabled]) and (lOrdinal = 0) then
+    apmRestoreMergeEnabled, apmRestoreMergeBinderEnable]) and (lOrdinal = 0) then
   begin
     for i := 1 to 512 do
     begin

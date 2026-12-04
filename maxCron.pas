@@ -1877,6 +1877,7 @@ procedure TmaxCronEvent.SettleTicket(const aSeq: UInt64; const aCompletionUtcUs:
 var
   lEntry: TCronSettleEntry;
   lIndex: Integer;
+  lReleasedDetached: Boolean;
 begin
   fLock.Acquire;
   try
@@ -1885,6 +1886,7 @@ begin
     RevokeTicketLocked(aSeq, False);
     lEntry := fSettleEntries[lIndex];
     if lEntry.Settled then Exit;
+    lReleasedDetached := lEntry.DetachedReplay and not lEntry.ExecutionStarted;
     if lEntry.DetachedPending then
     begin
       lEntry.DetachedPending := False;
@@ -1898,6 +1900,8 @@ begin
     end;
     fSettleEntries[lIndex] := lEntry;
     DrainSettledPrefixLocked;
+    if lReleasedDetached then
+      ResumeCapacityWakeLocked;
   finally
     fLock.Release;
   end;
@@ -7905,7 +7909,9 @@ begin
         else if lClockKind = sckUtc then lClockKind := sckMonoUtc;
       end;
     until ScheduleClockReadyLocked(lClockKind, lSample, aItemsLock);
-    if not aState.Enabled then StopLocked;
+    // Establish a disabled, unpublished state before staging so any binder-enabled
+    // wake cannot survive if detached journal allocation fails below.
+    StopLocked;
     ResetExecutionCountsLocked(aState.NumOfExecutionsPerformed);
     Inc(fScheduleGeneration);
     fLastExecutionTime := aState.LastExecution;
@@ -10848,13 +10854,14 @@ procedure TmaxCronEvent.RevokeTicketLocked(const aSeq: UInt64; const aSettle: Bo
 var
   lIndex: Integer;
   lEntry: TCronSettleEntry;
-  lRefunded: Boolean;
+  lRefunded, lReleasedCapacity: Boolean;
 begin
   if (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
   lIndex := Integer(aSeq - fSettleHeadSeq);
   lEntry := fSettleEntries[lIndex];
   if lEntry.Settled or lEntry.ExecutionStarted then Exit;
   lRefunded := lEntry.ExecutionReserved;
+  lReleasedCapacity := lRefunded or (aSettle and lEntry.DetachedReplay);
   if lRefunded then
   begin
     Dec(fNumOfDue);
@@ -10870,7 +10877,7 @@ begin
     lEntry.Settled := True;
   end;
   fSettleEntries[lIndex] := lEntry;
-  if lRefunded then
+  if lReleasedCapacity then
     ResumeCapacityWakeLocked;
 end;
 

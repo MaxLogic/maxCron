@@ -1717,6 +1717,131 @@ begin
     SetMaxCronUtcClockHook(nil);
     SetMaxCronMonotonicClockHook(nil);
   end;
+
+  // Scenario D: settling an unstarted detached retry (e.g. callback cleared before
+  // retry) must unpark the ordinary capacity wake so reattaching the callback fires.
+  lUtcUs := lBaseUtcUs;
+  lMonoUs := 10000000;
+  lCalls := 0;
+  lHookHits := 0;
+  ResetMaxCronExecutionCountsForTests;
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  lCron := TmaxCron.Create(ctPortable);
+  lWorkerDone := TEvent.Create(nil, True, False, '');
+  lStoreObj := TDispatchMemoryStore.Create;
+  lStore := lStoreObj;
+  lWorker := nil;
+  try
+    lCron.ScheduleStore := lStore;
+    lSeed := Default(TMaxCronPersistedEvent);
+    lSeed.Name := 'rollback-clear-callback-unpark';
+    lSeed.EventPlan := '@every 1s limit 1';
+    lSeed.Enabled := True;
+    lSeed.InvokeMode := imMainThread;
+    lSeed.OverlapMode := omSerialize;
+    lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lSeed.DetachedIntervalDueUtcMs := [(lBaseUtcUs + cCronUsPerSecond) div cCronUsPerMs];
+    lStoreObj.Save([lSeed]);
+    Assert.IsTrue(lCron.RestoreScheduleState(True,
+      procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        lEvent := aTarget;
+        aTarget.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            TInterlocked.Increment(lCalls);
+          end;
+      end) = 1, 'Scenario D restore failed');
+
+    Inc(lUtcUs, cCronUsPerSecond);
+    Inc(lMonoUs, cCronUsPerSecond);
+
+    SetMaxCronAdmissionHook(
+      procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+      begin
+        if (aPoint = cCronBeforePublishForTests) and (TInterlocked.Increment(lHookHits) = 1) then
+          raise EAdmissionFailure.Create('detached pre-publish failure before callback clear');
+      end);
+
+    lWorker := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          try
+            lCron.TickAtUtcUs(lUtcUs);
+          except
+            on E: EAdmissionFailure do
+              lCaught := True;
+          end;
+        finally
+          lWorkerDone.SetEvent;
+        end;
+      end);
+    lWorker.FreeOnTerminate := False;
+    lCaught := False;
+    lWorker.Start;
+    Assert.AreEqual(TWaitResult.wrSignaled, lWorkerDone.WaitFor(5000), 'Scenario D worker timed out');
+    Assert.IsTrue(lCaught, 'Scenario D expected injected detached pre-publish failure');
+    SetMaxCronAdmissionHook(nil);
+    lWorker.WaitFor;
+
+    // Clear callback before the detached retry: retry settles via cadNotAdmitted
+    // without reserving or starting, and must unpark the ordinary capacity wake.
+    lEvent.OnScheduleProc := nil;
+    lCron.TickAtUtcUs(lUtcUs);
+    while CheckSynchronize(0) do
+    begin
+      // Drain any synchronization items.
+    end;
+    Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0), 'Scenario D cleared callback ran');
+    Assert.IsTrue(lEvent.Enabled, 'Scenario D event should remain enabled with unused limit 1');
+
+    // Reattach callback and advance clock: unparked ordinary wake must fire once, then retire.
+    lEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        TInterlocked.Increment(lCalls);
+      end;
+    Inc(lUtcUs, cCronUsPerSecond);
+    Inc(lMonoUs, cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+    while CheckSynchronize(0) do
+    begin
+      // Drain unparked ordinary callback.
+    end;
+    Inc(lUtcUs, cCronUsPerSecond);
+    Inc(lMonoUs, cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+    while CheckSynchronize(0) do
+    begin
+      // Drain post-limit check.
+    end;
+    Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+      'Ordinary interval remained permanently parked after unstarted detached retry settled');
+    Assert.IsFalse(lEvent.Enabled, 'Scenario D capped event did not retire after ordinary execution');
+    lCron.SaveScheduleState;
+    Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+      'Scenario D detached journal not empty');
+    Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario D shutdown timed out');
+    lCounts := GetMaxCronExecutionCountsForTests;
+    Assert.AreEqual(0, lCounts.Leaked, 'Scenario D leaked executions');
+  finally
+    SetMaxCronAdmissionHook(nil);
+    if lWorker <> nil then
+    begin
+      lWorker.WaitFor;
+      lWorker.Free;
+    end;
+    lCron.ScheduleStore := nil;
+    lCron.Shutdown(5000, spWait);
+    lCron.Free;
+    lEvent := nil;
+    lStore := nil;
+    lWorkerDone.Free;
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+  end;
 end;
 
 procedure TTestDispatchStartFailures.IntervalTickAllocationFailureRestoresTickDepth;
@@ -1733,6 +1858,7 @@ begin
   RunIsolatedAllocChild('restore-replace:0');
   RunIsolatedAllocChild('restore-merge:0');
   RunIsolatedAllocChild('restore-merge-enabled:0');
+  RunIsolatedAllocChild('restore-merge-binder-enable:0');
 end;
 
 
