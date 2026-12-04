@@ -796,6 +796,7 @@ type
   TmaxCronDestroyDrainHook = reference to procedure(const aPhase: Integer);
   TmaxCronAdmissionHook = reference to procedure(const aEvent: IMaxCronEvent; const aPoint: Integer);
   TmaxCronAfterResolveHostZoneHook = reference to procedure(const aCron: TmaxCron);
+  TmaxCronRefreshWaitHook = reference to procedure(const aCron: TmaxCron; const aPhase: Integer);
 
 const
   cCronBeforeExecutionForTests = 1;
@@ -810,6 +811,9 @@ const
   cCronRecoveryDrainWaitForTests = 11;
   cCronAfterSlotReleaseForTests = 12;
   cCronAfterIntervalSelectForTests = 13;
+  cCronRefreshWaitEnterForTests = 0;
+  cCronRefreshWaitSignaledForTests = 1;
+  cCronRefreshWaitTimedOutForTests = 2;
 
 procedure SetMaxCronAdmissionHook(const aHook: TmaxCronAdmissionHook);
 procedure ResetMaxCronExecutionCountsForTests;
@@ -828,6 +832,8 @@ procedure KeepMaxCronAsyncAliveForTests(const aCron: TmaxCron; const aReference:
 procedure SetMaxCronDestroyDrainHook(const aHook: TmaxCronDestroyDrainHook);
 procedure SetMaxCronBeforeSaveEventHook(const aHook: TmaxCronBeforeSaveEventHook);
 procedure SetMaxCronAfterResolveHostZoneHook(const aHook: TmaxCronAfterResolveHostZoneHook);
+procedure SetMaxCronRefreshWaitHook(const aHook: TmaxCronRefreshWaitHook);
+procedure SetMaxCronFailRefreshEventCreateForTests(const aFail: Boolean);
 {$IFNDEF FPC}
 function ExchangeMaxCronThreadDispatchPoolForTests(const aPool: TThreadPool): TThreadPool;
 {$ENDIF}
@@ -929,6 +935,8 @@ var
   gMaxCronBeforeDispatchHook: TmaxCronBeforeDispatchHook = nil;
   gMaxCronBeforeSaveEventHook: TmaxCronBeforeSaveEventHook = nil;
   gMaxCronAfterResolveHostZoneHook: TmaxCronAfterResolveHostZoneHook = nil;
+  gMaxCronRefreshWaitHook: TmaxCronRefreshWaitHook = nil;
+  gMaxCronFailRefreshEventCreateForTests: Boolean = False;
   {$IFNDEF FPC}
   gMaxCronThreadDispatchPoolForTests: TThreadPool = nil;
   {$ENDIF}
@@ -991,6 +999,16 @@ end;
 procedure SetMaxCronAfterResolveHostZoneHook(const aHook: TmaxCronAfterResolveHostZoneHook);
 begin
   gMaxCronAfterResolveHostZoneHook := aHook;
+end;
+
+procedure SetMaxCronRefreshWaitHook(const aHook: TmaxCronRefreshWaitHook);
+begin
+  gMaxCronRefreshWaitHook := aHook;
+end;
+
+procedure SetMaxCronFailRefreshEventCreateForTests(const aFail: Boolean);
+begin
+  gMaxCronFailRefreshEventCreateForTests := aFail;
 end;
 {$ENDIF}
 
@@ -4711,8 +4729,11 @@ var
   lSharedState: ICronSharedState;
   lCurrentRev, lObservedRev: Int64;
   lDeferredZones: TCronDeferredZones;
-  lCommitted, lWaitForOwner: Boolean;
+  lOwnsRefresh, lCommitted, lWaitForOwner: Boolean;
   lCurrentThreadId: TThreadID;
+  {$IFDEF MAXCRON_TESTS}
+  lWaitRes: TWaitResult;
+  {$ENDIF}
   i: Integer;
 begin
   Result := False;
@@ -4722,65 +4743,86 @@ begin
   Supports(fSharedState, ICronSharedState, lSharedState);
   lObservedRev := 0;
   lWaitForOwner := False;
-  lCurrentThreadId := TThread.CurrentThread.ThreadID;
-  lTargetZone := aHostZone;
-  lDeferredZones := Default(TCronDeferredZones);
-  fItemsLock.Acquire;
-  try
-    if lSharedState <> nil then
-      lCurrentRev := lSharedState.GetCronHostZoneRevision
-    else
-      lCurrentRev := 0;
-    // Give each host-zone snapshot a single active refresh owner so concurrent ticks
-    // observing the same rules wait for the owner instead of invalidating each other.
-    if (fCronHostZoneRefreshTarget = aHostZone) and (fCronHostZoneRefreshOwnerRev = lCurrentRev) and
-      (fCronHostZoneRefreshOwnerRev <> 0) and (fCronHostZoneRefreshOwnerThread <> lCurrentThreadId) then
-    begin
-      lWaitForOwner := True;
-    end else begin
-      // Reject any zone snapshot resolved before a concurrent host-zone revision bump so an
-      // older CronSystemZoneRules reading can never receive a newer revision and overwrite fresh state.
-      if (lSharedState <> nil) and (lCurrentRev <> aExpectedPreReadRev) then
-        Exit(False);
-      if (fCronHostZone = aHostZone) and not fCronHostZoneRefreshPending then
-      begin
-        aHostZoneRev := lCurrentRev;
-        Exit(True);
-      end;
-      // Allocate the event snapshot before mutating ownership state so an OOM cannot
-      // leave an orphaned refresh owner or pending revision.
-      SetLength(lItems, fItems.Count);
-      for i := 0 to fItems.Count - 1 do
-        lItems[i] := fItems[i];
-      // Claim single ownership for this zone snapshot and bump the host-zone revision before
-      // releasing fItemsLock so concurrent staged searches (e.g. Run on a disabled LOCAL event)
-      // invalidate and re-stage with the new zone, while genuinely newer snapshots can supersede.
-      fCronHostZoneRefreshPending := True;
-      if lSharedState <> nil then
-        lObservedRev := lSharedState.IncrementCronHostZoneRevision
-      else
-        lObservedRev := 1;
-      lDeferredZones.MoveIntoLocked(fCronHostZoneRefreshTarget, lTargetZone);
-      fCronHostZoneRefreshOwnerRev := lObservedRev;
-      fCronHostZoneRefreshOwnerThread := lCurrentThreadId;
-      if fCronHostZoneRefreshDone <> nil then
-        fCronHostZoneRefreshDone.ResetEvent;
-    end;
-  finally
-    fItemsLock.Release;
-    lDeferredZones.ReleaseAll;
-    lTargetZone := nil;
-  end;
-
-  if lWaitForOwner then
-  begin
-    if (fCronHostZoneRefreshDone <> nil) and not IsShutdownRequested then
-      fCronHostZoneRefreshDone.WaitFor(50);
-    Exit(False);
-  end;
-
+  lOwnsRefresh := False;
   lCommitted := False;
+  lCurrentThreadId := TThread.CurrentThread.ThreadID;
+  // Start the ownership cleanup guard before publishing the claim so any exception
+  // during deferred release of a displaced target still clears ownership and wakes waiters.
   try
+    lTargetZone := aHostZone;
+    lDeferredZones := Default(TCronDeferredZones);
+    fItemsLock.Acquire;
+    try
+      if lSharedState <> nil then
+        lCurrentRev := lSharedState.GetCronHostZoneRevision
+      else
+        lCurrentRev := 0;
+      // Give each host-zone snapshot a single active refresh owner so concurrent ticks
+      // observing the same rules wait for the owner instead of invalidating each other.
+      if (fCronHostZoneRefreshTarget = aHostZone) and (fCronHostZoneRefreshOwnerRev = lCurrentRev) and
+        (fCronHostZoneRefreshOwnerRev <> 0) and (fCronHostZoneRefreshOwnerThread <> lCurrentThreadId) then
+      begin
+        lWaitForOwner := True;
+      end else begin
+        // Reject any zone snapshot resolved before a concurrent host-zone revision bump so an
+        // older CronSystemZoneRules reading can never receive a newer revision and overwrite fresh state.
+        if (lSharedState <> nil) and (lCurrentRev <> aExpectedPreReadRev) then
+          Exit(False);
+        if (fCronHostZone = aHostZone) and not fCronHostZoneRefreshPending then
+        begin
+          aHostZoneRev := lCurrentRev;
+          Exit(True);
+        end;
+        // Allocate the event snapshot before mutating ownership state so an OOM cannot
+        // leave an orphaned refresh owner or pending revision.
+        SetLength(lItems, fItems.Count);
+        for i := 0 to fItems.Count - 1 do
+          lItems[i] := fItems[i];
+        // Claim single ownership for this zone snapshot and bump the host-zone revision before
+        // releasing fItemsLock so concurrent staged searches (e.g. Run on a disabled LOCAL event)
+        // invalidate and re-stage with the new zone, while genuinely newer snapshots can supersede.
+        fCronHostZoneRefreshPending := True;
+        if lSharedState <> nil then
+          lObservedRev := lSharedState.IncrementCronHostZoneRevision
+        else
+          lObservedRev := 1;
+        lDeferredZones.MoveIntoLocked(fCronHostZoneRefreshTarget, lTargetZone);
+        fCronHostZoneRefreshOwnerRev := lObservedRev;
+        fCronHostZoneRefreshOwnerThread := lCurrentThreadId;
+        if fCronHostZoneRefreshDone <> nil then
+          fCronHostZoneRefreshDone.ResetEvent;
+        lOwnsRefresh := True;
+      end;
+    finally
+      fItemsLock.Release;
+      lDeferredZones.ReleaseAll;
+      lTargetZone := nil;
+    end;
+
+    if lWaitForOwner then
+    begin
+      {$IFDEF MAXCRON_TESTS}
+      if Assigned(gMaxCronRefreshWaitHook) then
+        gMaxCronRefreshWaitHook(Self, cCronRefreshWaitEnterForTests);
+      {$ENDIF}
+      if (fCronHostZoneRefreshDone <> nil) and not IsShutdownRequested then
+      begin
+        {$IFDEF MAXCRON_TESTS}
+        lWaitRes := fCronHostZoneRefreshDone.WaitFor(50);
+        if Assigned(gMaxCronRefreshWaitHook) then
+        begin
+          if lWaitRes = TWaitResult.wrSignaled then
+            gMaxCronRefreshWaitHook(Self, cCronRefreshWaitSignaledForTests)
+          else
+            gMaxCronRefreshWaitHook(Self, cCronRefreshWaitTimedOutForTests);
+        end;
+        {$ELSE}
+        fCronHostZoneRefreshDone.WaitFor(50);
+        {$ENDIF}
+      end;
+      Exit(False);
+    end;
+
     for i := 0 to High(lItems) do
     begin
       if (lSharedState <> nil) and (lSharedState.GetCronHostZoneRevision <> lObservedRev) then
@@ -4816,7 +4858,7 @@ begin
       lNewZone := nil;
     end;
   finally
-    if not lCommitted then
+    if lOwnsRefresh and not lCommitted then
     begin
       lNilZone := nil;
       lDeferredZones := Default(TCronDeferredZones);
@@ -7007,7 +7049,6 @@ begin
   fGlobalDispatchLock := TCriticalSection.Create;
   fItemsLock := TCriticalSection.Create;
   fDefaultsLock := TCriticalSection.Create;
-  fCronHostZoneRefreshDone := TEvent.Create(nil, True, True, '');
   {$IFDEF MAXCRON_TESTS}
   fWallMapHighUs := Low(Int64);
   {$ENDIF}
@@ -7029,6 +7070,11 @@ begin
   fShutdownRequested := 0;
   fAsyncLock := TCriticalSection.Create;
   fAsyncKeepAlive := TList<IInterface>.Create;
+  {$IFDEF MAXCRON_TESTS}
+  if gMaxCronFailRefreshEventCreateForTests then
+    raise Exception.Create('Injected refresh event allocation failure');
+  {$ENDIF}
+  fCronHostZoneRefreshDone := TEvent.Create(nil, True, True, '');
   fTickQueued := 0;
   fHeapDirty := 0;
   fAutoEffectiveEngine := TSchedulerEngine.seScan;
@@ -8840,85 +8886,100 @@ begin
   fTimer := nil;
 
   lError := Default(TCronCleanupError);
-  try
-    Clear;
-  except
-    lError.Capture;
+  if (fItemsLock <> nil) and (fItems <> nil) then
+  begin
+    try
+      Clear;
+    except
+      lError.Capture;
+    end;
   end;
   {$IFDEF MAXCRON_TESTS}
   if Assigned(gMaxCronDestroyDrainHook) then
     gMaxCronDestroyDrainHook(2);
   {$ENDIF}
 
-  repeat
-    FlushPendingFree;
-    fItemsLock.Acquire;
-    try
-      lDone := (fPendingFree.Count = 0);
-    finally
-      fItemsLock.Release;
-    end;
+  if (fItemsLock <> nil) and (fPendingFree <> nil) then
+    repeat
+      FlushPendingFree;
+      fItemsLock.Acquire;
+      try
+        lDone := (fPendingFree.Count = 0);
+      finally
+        fItemsLock.Release;
+      end;
 
-    if not lDone then
-    begin
-      if TThread.CurrentThread.ThreadID = MainThreadID then
-        CheckSynchronize(10)
-      else
-        TThread.Sleep(10);
-    end;
-  until lDone;
+      if not lDone then
+      begin
+        if TThread.CurrentThread.ThreadID = MainThreadID then
+          CheckSynchronize(10)
+        else
+          TThread.Sleep(10);
+      end;
+    until lDone;
 
   // Destructors can re-enter. Keep the collections and locks alive until
   // all references have been released, and refuse installs during destruction.
-  repeat
-    fDefaultsLock.Acquire;
-    try
-      lStore := fScheduleStore;
-      fScheduleStore := nil;
-      lErrorProc := fOnCoordinationError;
-      fOnCoordinationError := nil;
-      lCoordinator := fRunCoordinator;
-      fRunCoordinator := nil;
-      TInterlocked.Exchange(fHasRunCoordinator, 0);
-    finally
-      fDefaultsLock.Release;
-    end;
+  if (fDefaultsLock <> nil) or ((fAsyncLock <> nil) and (fAsyncKeepAlive <> nil)) then
+    repeat
+      lStore := nil;
+      lErrorProc := nil;
+      lCoordinator := nil;
+      lAsyncEntries := nil;
+      if fDefaultsLock <> nil then
+      begin
+        fDefaultsLock.Acquire;
+        try
+          lStore := fScheduleStore;
+          fScheduleStore := nil;
+          lErrorProc := fOnCoordinationError;
+          fOnCoordinationError := nil;
+          lCoordinator := fRunCoordinator;
+          fRunCoordinator := nil;
+          TInterlocked.Exchange(fHasRunCoordinator, 0);
+        finally
+          fDefaultsLock.Release;
+        end;
+      end;
 
-    fAsyncLock.Acquire;
-    try
-      lAsyncEntries := fAsyncKeepAlive.ToArray;
-      fAsyncKeepAlive.Clear;
-    finally
-      fAsyncLock.Release;
-    end;
+      if (fAsyncLock <> nil) and (fAsyncKeepAlive <> nil) then
+      begin
+        fAsyncLock.Acquire;
+        try
+          lAsyncEntries := fAsyncKeepAlive.ToArray;
+          fAsyncKeepAlive.Clear;
+        finally
+          fAsyncLock.Release;
+        end;
+      end;
 
-    lHadReferences := (lStore <> nil) or Assigned(lErrorProc) or (lCoordinator <> nil) or
-      (Length(lAsyncEntries) <> 0);
-    try
-      Finalize(lStore);
-    except
-      lError.Capture;
-    end;
-    try
-      Finalize(lErrorProc);
-    except
-      lError.Capture;
-    end;
-    try
-      Finalize(lCoordinator);
-    except
-      lError.Capture;
-    end;
-    for i := 0 to High(lAsyncEntries) do
-    begin
+      lHadReferences := (lStore <> nil) or Assigned(lErrorProc) or (lCoordinator <> nil) or
+        (Length(lAsyncEntries) <> 0);
       try
-        Finalize(lAsyncEntries[i]);
+        Finalize(lStore);
       except
         lError.Capture;
       end;
-    end;
-    lAsyncEntries := nil;
-  until not lHadReferences;
+      try
+        Finalize(lErrorProc);
+      except
+        lError.Capture;
+      end;
+      try
+        Finalize(lCoordinator);
+      except
+        lError.Capture;
+      end;
+      for i := 0 to High(lAsyncEntries) do
+      begin
+        try
+          Finalize(lAsyncEntries[i]);
+        except
+          lError.Capture;
+        end;
+      end;
+      lAsyncEntries := nil;
+    until not lHadReferences;
   fItems.Free;
   fItemsById.Free;
   fItemsByName.Free;

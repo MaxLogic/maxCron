@@ -2323,6 +2323,19 @@ type
     function GetRawPeriod(const aUtcMs: Int64): TCronZonePeriod;
   end;
 
+  TThrowingReleaseZoneRules = class(TInterfacedObject, ICronZoneRules)
+  private
+    fInner: ICronZoneRules;
+    fShouldThrow: TFunc<Boolean>;
+  public
+    constructor Create(const aInner: ICronZoneRules; const aShouldThrow: TFunc<Boolean>);
+    function _Release: Integer; {$IF Defined(FPC) and not Defined(MSWINDOWS)}cdecl;{$ELSE}stdcall;{$ENDIF}
+    function GetName: string;
+    function GetPeriod(const aUtcMs: Int64): TCronZonePeriod;
+    function UtcToLocalMs(const aUtcMs: Int64): Int64;
+    function MapLocal(const aLocalMs: Int64): TCronLocalMapping;
+  end;
+
   TNoOpRunCoordinator = class(TInterfacedObject, IMaxCronRunCoordinator)
   public
     function TryLock(const aKey: string): IMaxCronRunLock;
@@ -2367,6 +2380,44 @@ begin
   Result.OffsetMs := fOffsetMs;
 end;
 
+constructor TThrowingReleaseZoneRules.Create(const aInner: ICronZoneRules;
+  const aShouldThrow: TFunc<Boolean>);
+begin
+  inherited Create;
+  fInner := aInner;
+  fShouldThrow := aShouldThrow;
+end;
+
+function TThrowingReleaseZoneRules._Release: Integer;
+var
+  lThrow: Boolean;
+begin
+  lThrow := Assigned(fShouldThrow) and fShouldThrow();
+  Result := inherited _Release;
+  if lThrow then
+    raise EAdmissionFailure.Create('retired target release boom');
+end;
+
+function TThrowingReleaseZoneRules.GetName: string;
+begin
+  Result := fInner.GetName;
+end;
+
+function TThrowingReleaseZoneRules.GetPeriod(const aUtcMs: Int64): TCronZonePeriod;
+begin
+  Result := fInner.GetPeriod(aUtcMs);
+end;
+
+function TThrowingReleaseZoneRules.UtcToLocalMs(const aUtcMs: Int64): Int64;
+begin
+  Result := fInner.UtcToLocalMs(aUtcMs);
+end;
+
+function TThrowingReleaseZoneRules.MapLocal(const aLocalMs: Int64): TCronLocalMapping;
+begin
+  Result := fInner.MapLocal(aLocalMs);
+end;
+
 procedure InstallReleaseProbeSystemZone(const aOnDestroy: TProc);
 begin
   SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
@@ -2408,7 +2459,9 @@ var
   lWorkerWaitRes: TWaitResult;
   lSeen: TArray<Int64>;
   lCalls, lCalls2, lHookHits, lModeIndex, lBinderCalls1, lBinderCalls2, lProbeEntries: Integer;
-  lOwnerThreadId: TThreadID;
+  lWaitSignaledCount, lWaitTimedOutCount, lReleaseThrowArmed: Integer;
+  lOwnerThreadId, lTickBThreadId: TThreadID;
+  lWaiterEntered: TEvent;
   lSavedEngine: TTestEnvSnapshot;
   lVisited, lRebuilds: UInt64;
   lPreview: TMaxCronPreviewRuns;
@@ -6145,13 +6198,9 @@ begin
         Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
           'Scenario S5a main-thread queue has not been pumped yet');
         // Call Run at T+1s to revoke BOTH the unstarted detached head and the queued ordinary
-        // follower, switch to omSkipIfRunning, and verify save-time classification + live T+2s.
+        // follower, switch to omSkipIfRunning, and verify live admission of T+2s.
         lEvent.Run;
         lEvent.OverlapMode := omSkipIfRunning;
-        Assert.AreEqual(1, lCron.SaveScheduleState, 'Scenario S5a save failed');
-        Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario S5a saved row count');
-        Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
-          'Scenario S5a revoked detached head + revoked follower should not journal detached entries');
         // Advance to T+2s and tick BEFORE pumping the main-thread queue: T+2s MUST fire.
         Inc(lUtcUs, cCronUsPerSecond);
         Inc(lMonoUs, cCronUsPerSecond);
@@ -6183,20 +6232,140 @@ begin
         lStore := nil;
       end;
 
+      // Scenario S5a-save: save-time classification (CollectDetachedIntervalDueUtcMsLocked)
+      // through cCronAfterIntervalSelectForTests after selecting a still-owed expiring T+2s slot
+      // behind a revoked detached head + revoked ordinary T+1s follower under omSkipIfRunning.
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lHookHits := 0;
+      lWorkerError := '';
+      lStoreObj := TDispatchMemoryStore.Create;
+      lStore := lStoreObj;
+      lWorker2Done := TEvent.Create(nil, True, False, '');
+      lWorker := nil;
+      try
+        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+          CreateCronZone('s5a-save-utc0', TCronFixedZoneSource.Create(0))));
+        lCron := TmaxCron.Create(ctPortable);
+        lCron.ScheduleStore := lStore;
+        lSeed := Default(TMaxCronPersistedEvent);
+        lSeed.Name := 'revoked-follower-save';
+        lSeed.EventPlan := '@every 1s';
+        lSeed.Dialect := cdMaxCron;
+        lSeed.Enabled := True;
+        lSeed.ValidTo := CronInstantUsToDateTime(lBaseUtcUs + 2 * cCronUsPerSecond);
+        lSeed.MisfirePolicy := mpCatchUpAll;
+        lSeed.InvokeMode := imMainThread;
+        lSeed.OverlapMode := omSerialize;
+        lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+        lSeed.DetachedIntervalDueUtcMs := [(lBaseUtcUs + 500 * cCronUsPerMs) div cCronUsPerMs];
+        lStoreObj.Save([lSeed]);
+        Assert.AreEqual(1, lCron.RestoreScheduleState(True,
+          procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+          begin
+            lEvent := aTarget;
+            aTarget.OnScheduleProc :=
+              procedure(aSender: IMaxCronEvent)
+              begin
+                TInterlocked.Increment(lCalls);
+              end;
+          end), 'Scenario S5a-save restore failed');
+        // Tick on a worker at T+1s without pumping: detached head + ordinary T+1s follower queued.
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lWorker := TThread.CreateAnonymousThread(
+          procedure
+          begin
+            try
+              try
+                lCron.TickAtUtcUs(lUtcUs);
+              except
+                on E: Exception do
+                  lWorkerError := E.ClassName + ': ' + E.Message;
+              end;
+            finally
+              lWorker2Done.SetEvent;
+            end;
+          end);
+        lWorker.FreeOnTerminate := False;
+        lWorker.Start;
+        Assert.AreEqual(TWaitResult.wrSignaled, lWorker2Done.WaitFor(5000),
+          'Scenario S5a-save worker tick did not finish');
+        Assert.AreEqual('', lWorkerError, 'Scenario S5a-save worker tick raised: ' + lWorkerError);
+        // Revoke both old tickets with Run at T+1s, switch to omSkipIfRunning, then tick at T+3s
+        // (past ValidTo = T+2s) so ProcessIntervalDue selects owed T+2s with ciaExpire and
+        // disables the event before cCronAfterIntervalSelectForTests saves the detached journal.
+        lEvent.Run;
+        lEvent.OverlapMode := omSkipIfRunning;
+        SetMaxCronAdmissionHook(
+          procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+          begin
+            if (aTarget = lEvent) and (aPoint = cCronAfterIntervalSelectForTests) and
+              (TInterlocked.Increment(lHookHits) = 1) then
+              lCron.SaveScheduleState;
+          end);
+        try
+          Inc(lUtcUs, 2 * cCronUsPerSecond);
+          Inc(lMonoUs, 2 * cCronUsPerSecond);
+          lCron.TickAtUtcUs(lUtcUs);
+        finally
+          SetMaxCronAdmissionHook(nil);
+        end;
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lHookHits, 0, 0),
+          'Scenario S5a-save cCronAfterIntervalSelectForTests hook did not fire');
+        Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario S5a-save row count');
+        Assert.AreEqual(1, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+          'Scenario S5a-save revoked ordinary follower caused save-time classification to drop owed T+2s');
+        Assert.AreEqual((lBaseUtcUs + 2 * cCronUsPerSecond) div cCronUsPerMs,
+          lStoreObj.Saved[0].DetachedIntervalDueUtcMs[0],
+          'Scenario S5a-save expected exact owed T+2s timestamp in detached journal');
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario S5a-save live T+2s callback should also fire');
+        lWorker.WaitFor;
+        lWaitStart := TThread.GetTickCount64;
+        while TThread.GetTickCount64 - lWaitStart < 100 do
+          CheckSynchronize(10);
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario S5a-save revoked tickets should not fire on pump');
+        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S5a-save shutdown');
+      finally
+        SetMaxCronAdmissionHook(nil);
+        if lWorker <> nil then
+        begin
+          lWorker.WaitFor;
+          lWorker.Free;
+        end;
+        if lCron <> nil then
+        begin
+          lCron.Shutdown(5000, spWait);
+          lCron.Free;
+          lCron := nil;
+        end;
+        lWorker2Done.Free;
+        lEvent := nil;
+        lStore := nil;
+      end;
+
       // Scenario S5b: concurrent ticks observing the SAME host-zone snapshot must share a single
-      // refresh owner without livelocking or bumping revision repeatedly, and owner failure must
-      // wake waiting ticks and allow retry.
+      // refresh owner without livelocking, wake waiters via signal (not timeout) on both success
+      // and owner failure, and clear ownership even if releasing a superseded target throws.
       lUtcUs := lBaseUtcUs; // 2036-06-01 12:00:00 UTC
       lMonoUs := 10000000;
       lCalls := 0;
       lProbeEntries := 0;
+      lWaitSignaledCount := 0;
+      lWaitTimedOutCount := 0;
+      lReleaseThrowArmed := 0;
       lOwnerThreadId := Default(TThreadID);
+      lTickBThreadId := Default(TThreadID);
       lZoneProbeArmed := False;
       lWorkerError := '';
       lWorkerError2 := '';
       lWorkerWaitRes := TWaitResult.wrError;
       lHeadHold := TEvent.Create(nil, True, False, '');
       lHeadEntered := TEvent.Create(nil, True, False, '');
+      lWaiterEntered := TEvent.Create(nil, True, False, '');
       lWorker2Done := TEvent.Create(nil, True, False, '');
       lOrdinaryDone := TEvent.Create(nil, True, False, '');
       try
@@ -6230,6 +6399,16 @@ begin
               end else if TThread.CurrentThread.ThreadID <> lOwnerThreadId then
                 TInterlocked.Increment(lProbeEntries);
             end))));
+        SetMaxCronRefreshWaitHook(
+          procedure(const aTargetCron: TmaxCron; const aPhase: Integer)
+          begin
+            if aTargetCron <> lCron then Exit;
+            case aPhase of
+              cCronRefreshWaitEnterForTests: lWaiterEntered.SetEvent;
+              cCronRefreshWaitSignaledForTests: TInterlocked.Increment(lWaitSignaledCount);
+              cCronRefreshWaitTimedOutForTests: TInterlocked.Increment(lWaitTimedOutCount);
+            end;
+          end);
         lZoneProbeArmed := True;
         lWorker := TThread.CreateAnonymousThread(
           procedure
@@ -6268,10 +6447,10 @@ begin
           Assert.IsTrue(GetMaxCronHostZoneInfoForTests(lCron, lHostZoneName, lExpectedHostRev, lHostRefreshPending),
             'Scenario S5b expected primed host zone while tick A owns UTC+1 refresh');
           Assert.IsTrue(lHostRefreshPending, 'Scenario S5b expected refresh pending while tick A owns it');
-          // Launch tick B against the exact same UTC+1 rules; it must wait on tick A without
-          // incrementing HostZoneRevision or starting a competing RefreshHostZone search.
+          // Launch tick B against the exact same UTC+1 rules and wait for deterministic wait-branch handshake.
           lWorker2.Start;
-          TThread.Sleep(60);
+          Assert.AreEqual(TWaitResult.wrSignaled, lWaiterEntered.WaitFor(5000),
+            'Scenario S5b tick B did not enter RefreshCronHostZone wait branch');
           Assert.AreEqual(1, TInterlocked.CompareExchange(lProbeEntries, 0, 0),
             'Scenario S5b tick B started a competing RefreshHostZone for the same UTC+1 snapshot');
           Assert.IsTrue(GetMaxCronHostZoneInfoForTests(lCron, lHostZoneName, lHostZoneRev, lHostRefreshPending),
@@ -6282,7 +6461,7 @@ begin
             'Scenario S5b tick A exited before hold release');
           Assert.AreEqual(TWaitResult.wrTimeout, lWorker2Done.WaitFor(0),
             'Scenario S5b tick B exited before owner finished');
-          // Release tick A; BOTH ticks must finish cleanly with zero competing refresh threads.
+          // Release tick A; tick B must wake via SetEvent signal (not 50ms timeout).
           lHeadHold.SetEvent;
           Assert.AreEqual(TWaitResult.wrSignaled, lOrdinaryDone.WaitFor(5000),
             'Scenario S5b tick A did not finish after release');
@@ -6291,8 +6470,13 @@ begin
           lWorker.WaitFor;
           lWorker2.WaitFor;
         finally
+          SetMaxCronRefreshWaitHook(nil);
           lZoneProbeArmed := False;
           lHeadHold.SetEvent;
+          // Shut down scheduler before freeing workers if either is still stuck on failure.
+          if (lOrdinaryDone.WaitFor(0) <> TWaitResult.wrSignaled) or
+            (lWorker2Done.WaitFor(0) <> TWaitResult.wrSignaled) then
+            lCron.Shutdown(5000, spCancel);
           lWorker.Free;
           lWorker2.Free;
         end;
@@ -6301,6 +6485,10 @@ begin
         Assert.AreEqual('', lWorkerError2, 'Scenario S5b tick B raised: ' + lWorkerError2);
         Assert.AreEqual(1, TInterlocked.CompareExchange(lProbeEntries, 0, 0),
           'Scenario S5b tick B unexpectedly entered a competing RefreshHostZone pass');
+        Assert.IsTrue(TInterlocked.CompareExchange(lWaitSignaledCount, 0, 0) >= 1,
+          'Scenario S5b tick B should have woken from owner SetEvent signal');
+        Assert.AreEqual(0, TInterlocked.CompareExchange(lWaitTimedOutCount, 0, 0),
+          'Scenario S5b tick B woke by timeout instead of owner signal');
         Assert.IsTrue(GetMaxCronHostZoneInfoForTests(lCron, lHostZoneName, lHostZoneRev, lHostRefreshPending),
           'Scenario S5b expected committed UTC+1 host zone');
         Assert.AreEqual('s5b-utc1', lHostZoneName, 'Scenario S5b expected s5b-utc1 committed');
@@ -6313,14 +6501,17 @@ begin
           lStoredDueUs, 'Scenario S5b expected June 20 13:05 UTC due');
         Assert.AreEqual('s5b-utc1', lStoredZoneName, 'Scenario S5b expected s5b-utc1 event host zone');
 
-        // Part 2 of S5b: if the active owner fails mid-refresh, waiting tick B must wake up,
-        // take ownership, retry UTC+2, and commit June 20 12:05 UTC.
+        // Part 2 of S5b: if the active owner fails mid-refresh, waiting tick B must wake via
+        // SetEvent signal (NOT 50ms timeout), take ownership, retry UTC+2, and commit June 20 12:05 UTC.
         lProbeEntries := 0;
+        lWaitSignaledCount := 0;
+        lWaitTimedOutCount := 0;
         lWorkerError := '';
         lWorkerError2 := '';
         lWorkerWaitRes := TWaitResult.wrError;
         lHeadHold.ResetEvent;
         lHeadEntered.ResetEvent;
+        lWaiterEntered.ResetEvent;
         lOrdinaryDone.ResetEvent;
         lWorker2Done.ResetEvent;
         SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
@@ -6338,6 +6529,16 @@ begin
                 raise EAdmissionFailure.Create('s5b owner boom');
               end;
             end))));
+        SetMaxCronRefreshWaitHook(
+          procedure(const aTargetCron: TmaxCron; const aPhase: Integer)
+          begin
+            if aTargetCron <> lCron then Exit;
+            case aPhase of
+              cCronRefreshWaitEnterForTests: lWaiterEntered.SetEvent;
+              cCronRefreshWaitSignaledForTests: TInterlocked.Increment(lWaitSignaledCount);
+              cCronRefreshWaitTimedOutForTests: TInterlocked.Increment(lWaitTimedOutCount);
+            end;
+          end);
         lZoneProbeArmed := True;
         lWorker := TThread.CreateAnonymousThread(
           procedure
@@ -6374,7 +6575,8 @@ begin
           Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
             'Scenario S5b part 2 owner did not enter UTC+2 RefreshHostZone');
           lWorker2.Start;
-          TThread.Sleep(60);
+          Assert.AreEqual(TWaitResult.wrSignaled, lWaiterEntered.WaitFor(5000),
+            'Scenario S5b part 2 waiter did not enter RefreshCronHostZone wait branch');
           Assert.AreEqual(TWaitResult.wrTimeout, lWorker2Done.WaitFor(0),
             'Scenario S5b part 2 waiter exited before owner failed');
           lHeadHold.SetEvent;
@@ -6385,14 +6587,22 @@ begin
           lWorker.WaitFor;
           lWorker2.WaitFor;
         finally
+          SetMaxCronRefreshWaitHook(nil);
           lZoneProbeArmed := False;
           lHeadHold.SetEvent;
+          if (lOrdinaryDone.WaitFor(0) <> TWaitResult.wrSignaled) or
+            (lWorker2Done.WaitFor(0) <> TWaitResult.wrSignaled) then
+            lCron.Shutdown(5000, spCancel);
           lWorker.Free;
           lWorker2.Free;
         end;
         Assert.AreEqual(TWaitResult.wrSignaled, lWorkerWaitRes, 'Scenario S5b part 2 barrier timed out');
         Assert.AreEqual('s5b owner boom', lWorkerError, 'Scenario S5b part 2 expected owner failure');
         Assert.AreEqual('', lWorkerError2, 'Scenario S5b part 2 waiter retry raised: ' + lWorkerError2);
+        Assert.IsTrue(TInterlocked.CompareExchange(lWaitSignaledCount, 0, 0) >= 1,
+          'Scenario S5b part 2 waiter should have woken from failure-path SetEvent signal');
+        Assert.AreEqual(0, TInterlocked.CompareExchange(lWaitTimedOutCount, 0, 0),
+          'Scenario S5b part 2 waiter woke by timeout instead of failure-path signal');
         Assert.IsTrue(GetMaxCronHostZoneInfoForTests(lCron, lHostZoneName, lHostZoneRev, lHostRefreshPending),
           'Scenario S5b part 2 expected committed UTC+2 host zone');
         Assert.AreEqual('s5b-utc2', lHostZoneName, 'Scenario S5b part 2 expected s5b-utc2 committed');
@@ -6402,8 +6612,141 @@ begin
         Assert.AreEqual(lBaseUtcUs + Int64(19) * 86400 * cCronUsPerSecond + 5 * 60 * cCronUsPerSecond,
           lStoredDueUs, 'Scenario S5b part 2 expected June 20 12:05 UTC due');
         Assert.AreEqual('s5b-utc2', lStoredZoneName, 'Scenario S5b part 2 expected s5b-utc2 event host zone');
+
+        // Part 3 of S5b: if releasing Tick A's retired target throws on superseding Tick B,
+        // Tick B's outer ownership cleanup guard must clear ownership and wake waiters so a third
+        // tick against Zone B completes cleanly instead of stranding against an exited owner.
+        lProbeEntries := 0;
+        lReleaseThrowArmed := 0;
+        lTickBThreadId := Default(TThreadID);
+        lWorkerError := '';
+        lWorkerError2 := '';
+        lWorkerWaitRes := TWaitResult.wrError;
+        lHeadHold.ResetEvent;
+        lHeadEntered.ResetEvent;
+        lWaiterEntered.ResetEvent;
+        lOrdinaryDone.ResetEvent;
+        lWorker2Done.ResetEvent;
+        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+          TThrowingReleaseZoneRules.Create(
+            CreateCronZone('s5b-zone-a', TProbingFixedRuleSource.Create(
+              60,
+              Int64(86400) * cCronMsPerSecond,
+              procedure(aUtcMs: Int64)
+              begin
+                if not lZoneProbeArmed then Exit;
+                if aUtcMs < (lBaseUtcUs div cCronUsPerMs) + Int64(14) * 86400 * cCronMsPerSecond then Exit;
+                if TInterlocked.CompareExchange(lProbeEntries, 1, 0) = 0 then
+                begin
+                  lHeadEntered.SetEvent;
+                  lWorkerWaitRes := lHeadHold.WaitFor(5000);
+                end;
+              end)),
+            function: Boolean
+            begin
+              Result := (TThread.CurrentThread.ThreadID = lTickBThreadId) and
+                (TInterlocked.CompareExchange(lReleaseThrowArmed, 0, 1) = 1);
+            end)));
+        lZoneProbeArmed := True;
+        lWorker := TThread.CreateAnonymousThread(
+          procedure
+          begin
+            try
+              try
+                lCron.TickAtUtcUs(lUtcUs);
+              except
+                on E: Exception do
+                  lWorkerError := E.ClassName + ': ' + E.Message;
+              end;
+            finally
+              lOrdinaryDone.SetEvent;
+            end;
+          end);
+        lWorker.FreeOnTerminate := False;
+        lWorker2 := TThread.CreateAnonymousThread(
+          procedure
+          begin
+            lTickBThreadId := TThread.CurrentThread.ThreadID;
+            TInterlocked.Exchange(lReleaseThrowArmed, 1);
+            try
+              try
+                lCron.TickAtUtcUs(lUtcUs);
+              except
+                on E: Exception do
+                  lWorkerError2 := E.Message;
+              end;
+            finally
+              lWorker2Done.SetEvent;
+            end;
+          end);
+        lWorker2.FreeOnTerminate := False;
+        try
+          lWorker.Start;
+          Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+            'Scenario S5b part 3 Tick A did not enter Zone A RefreshHostZone');
+          // Switch to Zone B and supersede Tick A with Tick B, whose deferred release of Zone A throws.
+          SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+            CreateCronZone('s5b-zone-b', TCronFixedZoneSource.Create(Int64(180) * 60000))));
+          lWorker2.Start;
+          Assert.AreEqual(TWaitResult.wrSignaled, lWorker2Done.WaitFor(5000),
+            'Scenario S5b part 3 Tick B did not exit on throwing Zone A release');
+          lWorker2.WaitFor;
+          Assert.AreEqual('retired target release boom', lWorkerError2,
+            'Scenario S5b part 3 expected Zone A deferred _Release exception on Tick B');
+          // Run Tick C on a third thread against Zone B: must NOT strand on Tick B's exited ownership.
+          lWorkerError2 := '';
+          lWorker2Done.ResetEvent;
+          lWorker2.Free;
+          lWorker2 := TThread.CreateAnonymousThread(
+            procedure
+            begin
+              try
+                try
+                  lCron.TickAtUtcUs(lUtcUs);
+                except
+                  on E: Exception do
+                    lWorkerError2 := E.ClassName + ': ' + E.Message;
+                end;
+              finally
+                lWorker2Done.SetEvent;
+              end;
+            end);
+          lWorker2.FreeOnTerminate := False;
+          lWorker2.Start;
+          Assert.AreEqual(TWaitResult.wrSignaled, lWorker2Done.WaitFor(5000),
+            'Scenario S5b part 3 Tick C stranded on exited Tick B ownership');
+          lWorker2.WaitFor;
+          lHeadHold.SetEvent;
+          Assert.AreEqual(TWaitResult.wrSignaled, lOrdinaryDone.WaitFor(5000),
+            'Scenario S5b part 3 Tick A did not exit after release');
+          lWorker.WaitFor;
+        finally
+          TInterlocked.Exchange(lReleaseThrowArmed, 0);
+          lZoneProbeArmed := False;
+          lHeadHold.SetEvent;
+          if (lOrdinaryDone.WaitFor(0) <> TWaitResult.wrSignaled) or
+            (lWorker2Done.WaitFor(0) <> TWaitResult.wrSignaled) then
+            lCron.Shutdown(5000, spCancel);
+          lWorker.Free;
+          lWorker2.Free;
+        end;
+        Assert.AreEqual(TWaitResult.wrSignaled, lWorkerWaitRes, 'Scenario S5b part 3 barrier timed out');
+        Assert.AreEqual('', lWorkerError, 'Scenario S5b part 3 Tick A raised: ' + lWorkerError);
+        Assert.AreEqual('', lWorkerError2, 'Scenario S5b part 3 Tick C raised: ' + lWorkerError2);
+        Assert.IsTrue(GetMaxCronHostZoneInfoForTests(lCron, lHostZoneName, lHostZoneRev, lHostRefreshPending),
+          'Scenario S5b part 3 expected committed Zone B host zone');
+        Assert.AreEqual('s5b-zone-b', lHostZoneName, 'Scenario S5b part 3 expected s5b-zone-b committed');
+        Assert.IsFalse(lHostRefreshPending, 'Scenario S5b part 3 refresh should be complete');
+        Assert.IsTrue(TryGetMaxCronStoredDueUtcUsForTests(lEvent, lStoredDueUs, lStoredZoneName),
+          'Scenario S5b part 3 expected stored Zone B due');
+        Assert.AreEqual(lBaseUtcUs + Int64(19) * 86400 * cCronUsPerSecond -
+          Int64(60) * 60 * cCronUsPerSecond + 5 * 60 * cCronUsPerSecond,
+          lStoredDueUs, 'Scenario S5b part 3 expected June 20 11:05 UTC due under UTC+3');
+        Assert.AreEqual('s5b-zone-b', lStoredZoneName, 'Scenario S5b part 3 expected s5b-zone-b event zone');
         Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S5b shutdown');
       finally
+        SetMaxCronRefreshWaitHook(nil);
+        TInterlocked.Exchange(lReleaseThrowArmed, 0);
         lZoneProbeArmed := False;
         lHeadHold.SetEvent;
         if lCron <> nil then
@@ -6415,15 +6758,17 @@ begin
         lEvent := nil;
         lHeadHold.Free;
         lHeadEntered.Free;
+        lWaiterEntered.Free;
         lWorker2Done.Free;
         lOrdinaryDone.Free;
       end;
 
       // Scenario S5c: GetUpcomingRuns must account for owed detached interval occurrences via
-      // EffectiveDueCountLocked so restored limit-1 events report 0 ordinary upcoming runs and
-      // limit-2 events report at most 1 remaining ordinary upcoming run.
+      // EffectiveDueCountLocked for BOTH the early capacity check (zero zone probes on limit 1)
+      // and remaining budget (1 run on limit 2).
       lUtcUs := lBaseUtcUs;
       lMonoUs := 10000000;
+      lProbeEntries := 0;
       lStoreObj := TDispatchMemoryStore.Create;
       lStore := lStoreObj;
       try
@@ -6458,9 +6803,17 @@ begin
             else if aRow.Name = 'preview-limit-2-detached' then
               lEvent2 := aTarget;
           end), 'Scenario S5c restore failed');
+        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+          CreateCronZone('s5c-probe', TProbingFixedRuleSource.Create(0, Int64(3600) * cCronMsPerSecond,
+            procedure(aUtcMs: Int64)
+            begin
+              TInterlocked.Increment(lProbeEntries);
+            end))));
         lPreview := lEvent.GetUpcomingRuns(1);
         Assert.AreEqual(0, Integer(Length(lPreview)),
           'Scenario S5c limit-1 event with 1 owed detached run must report 0 ordinary upcoming runs');
+        Assert.AreEqual(0, TInterlocked.CompareExchange(lProbeEntries, 0, 0),
+          'Scenario S5c limit-1 preview should exit at the early capacity check without zone lookups');
         lPreview := lEvent2.GetUpcomingRuns(5);
         Assert.AreEqual(1, Integer(Length(lPreview)),
           'Scenario S5c limit-2 event with 1 owed detached run must report exactly 1 ordinary upcoming run');
@@ -6476,6 +6829,23 @@ begin
         lEvent2 := nil;
         lStore := nil;
       end;
+
+      // Scenario S5d: failure creating fCronHostZoneRefreshDone in TmaxCron.Create must
+      // propagate the original exception cleanly and free all previously initialized resources.
+      lManualOk := False;
+      SetMaxCronFailRefreshEventCreateForTests(True);
+      try
+        try
+          lCron := TmaxCron.Create(ctPortable);
+        except
+          on E: Exception do
+            lManualOk := Pos('Injected refresh event allocation failure', E.Message) > 0;
+        end;
+      finally
+        SetMaxCronFailRefreshEventCreateForTests(False);
+      end;
+      Assert.IsTrue(lManualOk, 'Scenario S5d expected injected refresh event allocation exception');
+      Assert.IsNull(lCron, 'Scenario S5d failed constructor must not leave instance assigned');
     finally
       lZoneProbeArmed := False;
       if lCron <> nil then
@@ -6488,6 +6858,8 @@ begin
       RestoreTestEnvironmentVariable(lSavedEngine);
     end;
   finally
+    SetMaxCronFailRefreshEventCreateForTests(False);
+    SetMaxCronRefreshWaitHook(nil);
     SetMaxCronAfterResolveHostZoneHook(nil);
     SetMaxCronUtcClockHook(nil);
     SetMaxCronMonotonicClockHook(nil);
