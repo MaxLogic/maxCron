@@ -801,6 +801,7 @@ const
   cCronPreviewStepForTests = 9;
   cCronRecoveryGateForTests = 10;
   cCronRecoveryDrainWaitForTests = 11;
+  cCronAfterSlotReleaseForTests = 12;
 
 procedure SetMaxCronAdmissionHook(const aHook: TmaxCronAdmissionHook);
 procedure ResetMaxCronExecutionCountsForTests;
@@ -1634,6 +1635,7 @@ type
     fProvisionalRateWindow: UInt64;
     fInCallback: Boolean;
     fFromHandoff: Boolean;
+    fDetachedRequeued: Boolean;
     function TryMove(const aFrom, aTo: TCronExecutionState): Boolean;
     procedure ApplyTerminal(const aFrom, aTo: TCronExecutionState);
     procedure SettleAndDispatchFollowers(const aTo: TCronExecutionState;
@@ -1939,10 +1941,13 @@ begin
     begin
       fLock.Acquire;
       try
-        if RequeueDetachedTicketLocked(aTicket.SettleSeq, 0) then Exit;
+        RequeueDetachedTicketLocked(aTicket.SettleSeq, 0);
       finally
         fLock.Release;
       end;
+      // A rolled-back attempt never started and must never fall through to settle
+      // the ticket, even if a subsequent retry has already started or completed.
+      Exit;
     end;
     lCompletionUtcUs := Low(Int64);
   end else begin
@@ -7923,7 +7928,13 @@ begin
       begin
         EnqueueRestoredDetachedLocked(aState.DetachedIntervalDueUtcMs, True);
         fDetachedWakeUs := lSample.Clock.MonoUs;
-        PublishIntervalWakeLocked;
+        try
+          PublishIntervalWakeLocked;
+        except
+          // Event and detached journal are already installed; defer wake repair.
+          if fSharedState <> nil then
+            fSharedState.MarkIntervalWakesDirty;
+        end;
       end;
       Exit(True);
     end;
@@ -7966,10 +7977,16 @@ begin
       EnqueueRestoredDetachedLocked(aState.DetachedIntervalDueUtcMs, False);
       fDetachedWakeUs := lSample.Clock.MonoUs;
     end;
-    if fScheduleKind = TCronScheduleKind.Interval then
-      SetIntervalWakeLocked(fIntervalDueUs, FEnabled)
-    else if lHasDetached then
-      PublishIntervalWakeLocked;
+    try
+      if fScheduleKind = TCronScheduleKind.Interval then
+        SetIntervalWakeLocked(fIntervalDueUs, FEnabled)
+      else if lHasDetached then
+        PublishIntervalWakeLocked;
+    except
+      // Event and restored state are already installed; defer wake repair.
+      if fSharedState <> nil then
+        fSharedState.MarkIntervalWakesDirty;
+    end;
     MarkSchedulerHeapDirty;
     Result := True;
   finally
@@ -11416,9 +11433,12 @@ procedure TCronExecution.SettleAndDispatchFollowers(const aTo: TCronExecutionSta
   var aChain: ICronExecution; const aSuccessor: ICronExecution);
 begin
   try
-    if aTo = TCronExecutionState.cesDiscarded then fEvent.ReleaseReservation(fTicket);
-    fEvent.FinishDispatch(fTicket, aTo = TCronExecutionState.cesDiscarded,
-      aTo = TCronExecutionState.cesRolledBack);
+    if not fDetachedRequeued then
+    begin
+      if aTo = TCronExecutionState.cesDiscarded then fEvent.ReleaseReservation(fTicket);
+      fEvent.FinishDispatch(fTicket, aTo = TCronExecutionState.cesDiscarded,
+        aTo = TCronExecutionState.cesRolledBack);
+    end;
   finally
     DrainExecutionChain(aChain, aTo);
     if aSuccessor <> nil then
@@ -11466,9 +11486,13 @@ begin
           if aTo = TCronExecutionState.cesRolledBack then
           begin
             // Mark rolled-back detached tickets pending retry before clearing fRunning
-            // so a concurrent producer loop cannot admit a later detached ticket ahead of them.
+            // so a concurrent producer loop cannot admit a later detached ticket ahead of them,
+            // and transfer single ownership so post-release cleanup never mutates a newer retry.
             if fTicket.DetachedInterval then
+            begin
               fEvent.RequeueDetachedTicketLocked(fTicket.SettleSeq, 0);
+              fDetachedRequeued := True;
+            end;
             if lChain <> nil then
               lCur := lChain.AsObject
             else
@@ -11476,7 +11500,10 @@ begin
             while lCur <> nil do
             begin
               if lCur.fTicket.DetachedInterval then
+              begin
                 fEvent.RequeueDetachedTicketLocked(lCur.fTicket.SettleSeq, 0);
+                lCur.fDetachedRequeued := True;
+              end;
               if lCur.fNextDrain <> nil then
                 lCur := lCur.fNextDrain.AsObject
               else
@@ -11493,6 +11520,11 @@ begin
     end;
 
     lPreviousProc := nil;
+    {$IFDEF MAXCRON_TESTS}
+    if (aTo = TCronExecutionState.cesRolledBack) and fTicket.DetachedInterval and
+      Assigned(gMaxCronAdmissionHook) then
+      gMaxCronAdmissionHook(fEventRef, cCronAfterSlotReleaseForTests);
+    {$ENDIF}
     // On Delphi Linux64 a raise inside a nested finally can skip the outer
     // finally in the same frame. Keep the handoff in a separate routine.
     SettleAndDispatchFollowers(aTo, lChain, lSuccessor);

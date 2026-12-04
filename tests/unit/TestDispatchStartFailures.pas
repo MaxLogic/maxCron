@@ -1348,9 +1348,266 @@ begin
   end;
 end;
 
+type
+  TDispatchMemoryStore = class(TInterfacedObject, IMaxCronScheduleStore)
+  public
+    Saved: TArray<TMaxCronPersistedEvent>;
+    procedure Save(const aEvents: TArray<TMaxCronPersistedEvent>);
+    function TryLoad(out aEvents: TArray<TMaxCronPersistedEvent>): Boolean;
+  end;
+
+procedure TDispatchMemoryStore.Save(const aEvents: TArray<TMaxCronPersistedEvent>);
+begin
+  Saved := Copy(aEvents);
+end;
+
+function TDispatchMemoryStore.TryLoad(out aEvents: TArray<TMaxCronPersistedEvent>): Boolean;
+begin
+  aEvents := Copy(Saved);
+  Result := Length(aEvents) > 0;
+end;
+
+procedure VerifyDetachedRollbackDoesNotSettleLiveRetry;
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lStoreObj: TDispatchMemoryStore;
+  lStore: IMaxCronScheduleStore;
+  lSeed: TMaxCronPersistedEvent;
+  lEntered, lRelease, lWorkerDone: TEvent;
+  lWorker: TThread;
+  lBaseUtcUs, lUtcUs, lMonoUs: Int64;
+  lCalls, lHookHits: Integer;
+  lCaught: Boolean;
+  lCounts: TMaxCronExecutionCountsForTests;
+begin
+  // Scenario A: old rolled-back detached execution must not settle a retry that is already running.
+  lBaseUtcUs := CronDateTimeToInstantUs(EncodeDate(2036, 3, 1));
+  lUtcUs := lBaseUtcUs;
+  lMonoUs := 10000000;
+  lCalls := 0;
+  lHookHits := 0;
+  ResetMaxCronExecutionCountsForTests;
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  lCron := TmaxCron.Create(ctPortable);
+  lEntered := TEvent.Create(nil, True, False, '');
+  lRelease := TEvent.Create(nil, True, False, '');
+  lStoreObj := TDispatchMemoryStore.Create;
+  lStore := lStoreObj;
+  try
+    lCron.ScheduleStore := lStore;
+    lSeed := Default(TMaxCronPersistedEvent);
+    lSeed.Name := 'rollback-live-retry';
+    lSeed.EventPlan := '@every 1s';
+    lSeed.Enabled := False;
+    lSeed.InvokeMode := imThread;
+    lSeed.OverlapMode := omSerialize;
+    lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lSeed.DetachedIntervalDueUtcMs := [(lBaseUtcUs + cCronUsPerSecond) div cCronUsPerMs];
+    lStoreObj.Save([lSeed]);
+    Assert.AreEqual(1, lCron.RestoreScheduleState(True,
+      procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        lEvent := aTarget;
+        aTarget.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            TInterlocked.Increment(lCalls);
+            lEntered.SetEvent;
+            lRelease.WaitFor(5000);
+          end;
+      end), 'Scenario A restore failed');
+
+    SetMaxCronBeforeDispatchHook(
+      procedure(const aMode: TmaxCronInvokeMode)
+      begin
+        if aMode = imThread then
+          raise EAdmissionFailure.Create('first launch fails before worker starts');
+      end);
+    SetMaxCronAdmissionHook(
+      procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+      begin
+        if (aPoint = cCronAfterSlotReleaseForTests) and (TInterlocked.Increment(lHookHits) = 1) then
+        begin
+          // Before the rolled-back execution reaches SettleAndDispatchFollowers,
+          // claim the requeued ticket and hold its callback running on a new worker.
+          SetMaxCronBeforeDispatchHook(nil);
+          SetMaxCronAdmissionHook(nil);
+          lCron.TickAtUtcUs(lUtcUs);
+          Assert.AreEqual(TWaitResult.wrSignaled, lEntered.WaitFor(5000),
+            'Scenario A retry callback did not enter before old rollback unwound');
+        end;
+      end);
+
+    lCaught := False;
+    try
+      lCron.TickAtUtcUs(lUtcUs);
+    except
+      on E: EAdmissionFailure do
+        lCaught := True;
+    end;
+    Assert.IsTrue(lCaught, 'Scenario A expected injected launch failure');
+    Assert.AreEqual(1, TInterlocked.CompareExchange(lHookHits, 0, 0), 'Scenario A hook did not fire');
+
+    // Old rollback has now completed SettleAndDispatchFollowers while retry is still running.
+    // The running occurrence must still be journaled (not settled by the old rollback).
+    lCron.SaveScheduleState;
+    Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario A saved row count');
+    Assert.AreEqual(1, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+      'Old rollback settled the live retry while its callback was still running');
+    Assert.IsTrue(lStoreObj.Saved[0].DetachedIntervalDueUtcMs[0] =
+      (lBaseUtcUs + cCronUsPerSecond) div cCronUsPerMs, 'Scenario A journaled timestamp');
+
+    lRelease.SetEvent;
+    Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario A shutdown timed out');
+    lCron.SaveScheduleState;
+    Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+      'Scenario A detached journal not empty after retry finished');
+    Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0), 'Scenario A call count');
+    lCounts := GetMaxCronExecutionCountsForTests;
+    Assert.AreEqual(0, lCounts.Leaked, 'Scenario A leaked executions');
+  finally
+    SetMaxCronBeforeDispatchHook(nil);
+    SetMaxCronAdmissionHook(nil);
+    lRelease.SetEvent;
+    lCron.ScheduleStore := nil;
+    lCron.Shutdown(5000, spWait);
+    lCron.Free;
+    lEvent := nil;
+    lStore := nil;
+    lEntered.Free;
+    lRelease.Free;
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+  end;
+
+  // Scenario B: old rolled-back detached execution must not refund a newer retry's
+  // pending reservation on a capped (limit 1) interval before that retry starts.
+  lUtcUs := lBaseUtcUs;
+  lMonoUs := 10000000;
+  lCalls := 0;
+  lHookHits := 0;
+  ResetMaxCronExecutionCountsForTests;
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  lCron := TmaxCron.Create(ctPortable);
+  lWorkerDone := TEvent.Create(nil, True, False, '');
+  lStoreObj := TDispatchMemoryStore.Create;
+  lStore := lStoreObj;
+  lWorker := nil;
+  try
+    lCron.ScheduleStore := lStore;
+    lSeed := Default(TMaxCronPersistedEvent);
+    lSeed.Name := 'rollback-reserved-retry';
+    lSeed.EventPlan := '@every 1s limit 1';
+    lSeed.Enabled := True;
+    lSeed.InvokeMode := imMainThread;
+    lSeed.OverlapMode := omSerialize;
+    lSeed.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lSeed.DetachedIntervalDueUtcMs := [(lBaseUtcUs + cCronUsPerSecond) div cCronUsPerMs];
+    lStoreObj.Save([lSeed]);
+    Assert.IsTrue(lCron.RestoreScheduleState(True,
+      procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+      begin
+        lEvent := aTarget;
+        aTarget.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            TInterlocked.Increment(lCalls);
+          end;
+      end) = 1, 'Scenario B restore failed');
+
+    Inc(lUtcUs, cCronUsPerSecond);
+    Inc(lMonoUs, cCronUsPerSecond);
+
+    SetMaxCronAdmissionHook(
+      procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+      begin
+        if (aPoint = cCronBeforePublishForTests) and (TInterlocked.CompareExchange(lHookHits, 0, 0) = 0) then
+        begin
+          TInterlocked.Exchange(lHookHits, 1);
+          raise EAdmissionFailure.Create('first ForceQueue publish fails');
+        end;
+        if (aPoint = cCronAfterSlotReleaseForTests) and (TInterlocked.CompareExchange(lHookHits, 0, 0) = 1) then
+        begin
+          TInterlocked.Exchange(lHookHits, 2);
+          SetMaxCronAdmissionHook(nil);
+          // Re-claim and reserve the detached ticket while old rollback has not yet
+          // reached SettleAndDispatchFollowers. Main thread has not pumped CheckSynchronize.
+          lCron.TickAtUtcUs(lUtcUs);
+        end;
+      end);
+
+    lWorker := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          try
+            lCron.TickAtUtcUs(lUtcUs);
+          except
+            on E: EAdmissionFailure do
+              lCaught := True;
+          end;
+        finally
+          lWorkerDone.SetEvent;
+        end;
+      end);
+    lWorker.FreeOnTerminate := False;
+    lCaught := False;
+    lWorker.Start;
+    Assert.AreEqual(TWaitResult.wrSignaled, lWorkerDone.WaitFor(5000), 'Scenario B worker timed out');
+    Assert.IsTrue(lCaught, 'Scenario B expected injected publish failure');
+    Assert.AreEqual(2, TInterlocked.CompareExchange(lHookHits, 0, 0), 'Scenario B hook sequence mismatch');
+
+    // Old rollback has finished unwinding while retry is still queued (reserved, unstarted).
+    // Advancing clock and ticking must NOT admit an ordinary occurrence beyond limit 1.
+    Inc(lUtcUs, cCronUsPerSecond);
+    Inc(lMonoUs, cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+    while CheckSynchronize(0) do
+    begin
+      // Drain queued detached retry callback.
+    end;
+    Inc(lUtcUs, cCronUsPerSecond);
+    Inc(lMonoUs, cCronUsPerSecond);
+    lCron.TickAtUtcUs(lUtcUs);
+    while CheckSynchronize(0) do
+    begin
+      // Drain any post-limit check.
+    end;
+    Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+      'Old rollback refunded retry reservation, allowing a second execution past limit 1');
+    Assert.IsFalse(lEvent.Enabled, 'Scenario B capped event did not retire at limit 1');
+    lCron.SaveScheduleState;
+    Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+      'Scenario B detached journal not empty after retry finished');
+    lWorker.WaitFor;
+    Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario B shutdown timed out');
+    lCounts := GetMaxCronExecutionCountsForTests;
+    Assert.AreEqual(0, lCounts.Leaked, 'Scenario B leaked executions');
+  finally
+    SetMaxCronAdmissionHook(nil);
+    if lWorker <> nil then
+    begin
+      lWorker.WaitFor;
+      lWorker.Free;
+    end;
+    lCron.ScheduleStore := nil;
+    lCron.Shutdown(5000, spWait);
+    lCron.Free;
+    lEvent := nil;
+    lStore := nil;
+    lWorkerDone.Free;
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
+  end;
+end;
+
 procedure TTestDispatchStartFailures.IntervalTickAllocationFailureRestoresTickDepth;
 begin
   VerifyThrowingFollowerReleaseDrainsChain;
+  VerifyDetachedRollbackDoesNotSettleLiveRetry;
   RunIsolatedAllocChild('interval-tick:0');
   RunIsolatedAllocChild('interval-batch:0');
   RunIsolatedAllocChild('detached-tick:0');
@@ -1359,6 +1616,7 @@ begin
   RunIsolatedAllocChild('detached-handoff-race:0');
   RunIsolatedAllocChild('fixed-delay-complete:0');
   RunIsolatedAllocChild('restore-replace:0');
+  RunIsolatedAllocChild('restore-merge:0');
 end;
 
 
