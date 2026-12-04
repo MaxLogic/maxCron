@@ -14,15 +14,30 @@ type
     [Test] procedure AssertionsRejectUnequal;
     [Test] procedure FloatToleranceMatchesDUnitX;
     [Test] procedure DedicatedThreadAllocationFailureReleasesExecution;
+    [Test] procedure SerializedFollowerEnqueueGrowthReleasesLivePin;
+    [Test] procedure SearchProxyThrowingZoneReleaseDoesNotLeak;
   end;
 
 implementation
 
 uses
-  Classes, SysUtils,
-  AutoFree, TestChildMain, TestChildProcess;
+  Classes, SyncObjs, SysUtils,
+  AutoFree, maxCron, maxCron.Internal.TimeZone, TestChildMain, TestChildProcess, TestZoneFakes;
 
 type
+  TProxyThrowZoneRules = class(TInterfacedObject, ICronZoneRules)
+  private
+    fInner: ICronZoneRules;
+    fArmed: PInteger;
+  public
+    constructor Create(const aInner: ICronZoneRules; const aArmed: PInteger);
+    function _Release: Integer; {$IF Defined(FPC) and not Defined(MSWINDOWS)}cdecl;{$ELSE}stdcall;{$ENDIF}
+    function GetName: string;
+    function GetPeriod(const aUtcMs: Int64): TCronZonePeriod;
+    function UtcToLocalMs(const aUtcMs: Int64): Int64;
+    function MapLocal(const aLocalMs: Int64): TCronLocalMapping;
+  end;
+
   TRecordedObject = class
   private
     fValue: Integer;
@@ -32,6 +47,43 @@ type
   end;
 var
   gOrder: string;
+
+constructor TProxyThrowZoneRules.Create(const aInner: ICronZoneRules; const aArmed: PInteger);
+begin
+  inherited Create;
+  fInner := aInner;
+  fArmed := aArmed;
+end;
+
+function TProxyThrowZoneRules._Release: Integer;
+var
+  lThrow: Boolean;
+begin
+  lThrow := (fArmed <> nil) and (TInterlocked.CompareExchange(fArmed^, 0, 1) = 1);
+  Result := inherited _Release;
+  if lThrow then
+    raise Exception.Create('proxy zone release boom');
+end;
+
+function TProxyThrowZoneRules.GetName: string;
+begin
+  Result := fInner.GetName;
+end;
+
+function TProxyThrowZoneRules.GetPeriod(const aUtcMs: Int64): TCronZonePeriod;
+begin
+  Result := fInner.GetPeriod(aUtcMs);
+end;
+
+function TProxyThrowZoneRules.UtcToLocalMs(const aUtcMs: Int64): Int64;
+begin
+  Result := fInner.UtcToLocalMs(aUtcMs);
+end;
+
+function TProxyThrowZoneRules.MapLocal(const aLocalMs: Int64): TCronLocalMapping;
+begin
+  Result := fInner.MapLocal(aLocalMs);
+end;
 
 constructor TRecordedObject.Create(const aValue: Integer);
 begin
@@ -169,6 +221,109 @@ begin
           raise;
       end;
     end;
+  end;
+end;
+
+procedure TTestFpcShims.SerializedFollowerEnqueueGrowthReleasesLivePin;
+var
+  lExitCode: Integer;
+  lDir, lLogPath, lDiagnostic: string;
+  lId: TGUID;
+  lChild: TTestChildProcess;
+  lLog: TStringList;
+  lFailed: Boolean;
+  lRec: TSearchRec;
+begin
+  if CreateGUID(lId) <> 0 then
+    raise Exception.Create('Could not create unique temp directory GUID');
+  lDir := TestChildPath(ExcludeTrailingPathDelimiter(GetTempDir(False)),
+    'maxcron-fpc-grow-' + StringReplace(StringReplace(GUIDToString(lId), '{', '', [rfReplaceAll]), '}', '', [rfReplaceAll]));
+  if not ForceDirectories(lDir) then
+    raise Exception.Create('Could not create temp directory: ' + lDir);
+  lFailed := True;
+  lChild := TTestChildProcess.Create(lDir);
+  try
+    lChild.Start(cAllocChildMode, 'follower-enqueue-grow:0');
+    lExitCode := lChild.WaitForExit;
+    lDiagnostic := '';
+    lLogPath := TestChildPath(lDir, 'out.log');
+    if FileExists(lLogPath) then
+    begin
+      lLog := TStringList.Create;
+      try
+        lLog.LoadFromFile(lLogPath);
+        lDiagnostic := lLog.Text;
+      finally
+        lLog.Free;
+      end;
+    end;
+    Assert.AreEqual(0, lExitCode, Format('FPC follower enqueue grow child failed (exit=%d): %s',
+      [lExitCode, lDiagnostic]));
+    lFailed := False;
+  finally
+    try
+      lChild.Free;
+      if FindFirst(TestChildPath(lDir, '*'), faAnyFile, lRec) = 0 then
+      try
+        repeat
+          if (lRec.Name <> '.') and (lRec.Name <> '..') and ((lRec.Attr and faDirectory) = 0) then
+            DeleteFile(TestChildPath(lDir, lRec.Name));
+        until FindNext(lRec) <> 0;
+      finally
+        FindClose(lRec);
+      end;
+      RemoveTestChildDirectory(lDir);
+    except
+      // Preserve the original child diagnostic or timeout exception if the probe failed.
+      if not lFailed then
+        raise;
+    end;
+  end;
+end;
+
+procedure TTestFpcShims.SearchProxyThrowingZoneReleaseDoesNotLeak;
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lArmed: Integer;
+  lCaught: Boolean;
+begin
+  lArmed := 0;
+  lCaught := False;
+  lCron := nil;
+  lEvent := nil;
+  SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+    TProxyThrowZoneRules.Create(
+      CreateCronZone('fpc-proxy-throw', TCronFixedZoneSource.Create(0)), @lArmed)));
+  try
+    lCron := TmaxCron.Create(ctPortable);
+    lEvent := lCron.Add('proxy-release-leak');
+    lEvent.EventPlan := '* * * * * * * 0';
+    lEvent.Run;
+    // Switch the global system zone to a normal zone so the ONLY _Release on TProxyThrowZoneRules
+    // during StageCronSearchLocked happens when TCronSearchProxy frees its snapshotted fEventZone.
+    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+      CreateCronZone('fpc-proxy-normal', TCronFixedZoneSource.Create(0))));
+    TInterlocked.Exchange(lArmed, 1);
+    try
+      lEvent.EventPlan := '*/2 * * * * * * 0';
+    except
+      on E: Exception do
+        lCaught := Pos('proxy zone release boom', E.Message) > 0;
+    end;
+    TInterlocked.Exchange(lArmed, 0);
+    Assert.IsTrue(lCaught, 'Expected throwing zone _Release during TCronSearchProxy.FreeInstance');
+    Assert.AreEqual('* * * * * * * 0', lEvent.EventPlan, 'Failed staging must leave old plan intact');
+    Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Shutdown after throwing proxy release');
+  finally
+    TInterlocked.Exchange(lArmed, 0);
+    if lCron <> nil then
+    begin
+      lCron.Shutdown(5000, spWait);
+      lCron.Free;
+    end;
+    lEvent := nil;
+    SetCronSystemTimeZoneForTests(nil);
   end;
 end;
 

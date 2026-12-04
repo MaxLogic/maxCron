@@ -1933,6 +1933,7 @@ type
   public
     constructor CreateSnapshotLocked(const aEvent: TmaxCronEvent; const aOverrides: TCronSearchOverrides);
     destructor Destroy; override;
+    procedure FreeInstance; override;
     function ExecuteSearch(const aBaseUtcMs, aRetryBaseUtcMs: Int64;
       const aContinuationKind: TCronContinuationKind; const aUseRearmCursor: Boolean;
       const aRearmHostZone: ICronZoneRules; const aRearmResolveFromUtcMs: Int64;
@@ -12349,9 +12350,10 @@ begin
   aZone := nil;
   if (FValidFrom > 0) and (FValidTo > 0) and
     (CronDateTimeToMs(FValidFrom) > CronDateTimeToMs(FValidTo)) then Exit(fnsNotFound);
-  aZone := fEventZone;
   if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then
-    aZone := aHostZone;
+    aZone := aHostZone
+  else
+    aZone := fEventZone;
   lBaseSystemLocal := 0;
   if FValidFrom > 0 then lBaseSystemLocal := CronMsToDateTime(aHostZone.UtcToLocalMs(aBaseUtcMs));
   GetPlanValidityBounds(lBaseSystemLocal, lLower, lUpper);
@@ -12461,8 +12463,17 @@ destructor TCronSearchProxy.Destroy;
 begin
   if fOwnsScheduler then
     fScheduler.Free;
-  fEventZone := nil;
   inherited;
+end;
+
+procedure TCronSearchProxy.FreeInstance;
+var
+  lZone: ICronZoneRules;
+begin
+  Pointer(lZone) := Pointer(fEventZone);
+  Pointer(fEventZone) := nil;
+  inherited;
+  Finalize(lZone);
 end;
 
 procedure TCronSearchProxy.EnsureScheduler;
@@ -12822,9 +12833,10 @@ begin
   if (fValidFrom > 0) and (fValidTo > 0) and
     (CronDateTimeToMs(fValidFrom) > CronDateTimeToMs(fValidTo)) then Exit(fnsNotFound);
   EnsureScheduler;
-  aZone := fEventZone;
   if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then
-    aZone := aHostZone;
+    aZone := aHostZone
+  else
+    aZone := fEventZone;
   lBaseSystemLocal := 0;
   if fValidFrom > 0 then lBaseSystemLocal := CronMsToDateTime(aHostZone.UtcToLocalMs(aBaseUtcMs));
   GetPlanValidityBounds(lBaseSystemLocal, lLower, lUpper);
@@ -14378,13 +14390,15 @@ begin
                   if not TryReserveExecutionLocked(lExecution.fTicket, Default(TCronDispatchTicket),
                     @lDeferredZones, lHasIntervalEligible, lIntervalEligible) then
                     Exit(TCronAdmission.cadNotAdmitted);
+                  // Enqueue before transferring lHeadLive so an FPC queue growth failure
+                  // (when Count < Capacity after a dequeue) still releases the live pin.
+                  fPendingExecutions.Enqueue(lReference);
                   if fChainBackground then
                   begin
                     lExecution.fOwnerPointer := lHeadOwner;
                     lExecution.fLive := True;
                     lHeadLive := False;
                   end;
-                  fPendingExecutions.Enqueue(lReference);
                   lExecution.Admit(TCronExecutionState.cesPending);
                   Exit(TCronAdmission.cadAdmitted);
                 end;

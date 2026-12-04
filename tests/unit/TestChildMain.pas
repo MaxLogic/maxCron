@@ -1873,6 +1873,163 @@ begin
   end;
 end;
 
+function RunFollowerEnqueueGrowProbe(const aDirectory: string): Integer;
+var
+  lCron: TmaxCron;
+  lEvent: IMaxCronEvent;
+  lHeadEntered, lHeadHold, lPromotedEntered, lPromotedHold: TEvent;
+  lManager: TAllocProbeManager;
+  lCallback: TmaxCronNotifyProc;
+  lHook: TmaxCronAdmissionHook;
+  lEnteredCount, lCompletedCount, lOrdinal, lExpectedCalls: Integer;
+  lCaught, lShutdownOk: Boolean;
+  {$IFDEF FPC}
+  lSawFailure: Boolean;
+  {$ENDIF}
+begin
+  {$IFDEF FPC}
+  lSawFailure := False;
+  {$ENDIF}
+  for lOrdinal := 1 to 64 do
+  begin
+    lCron := nil;
+    lEvent := nil;
+    lCallback := nil;
+    lHook := nil;
+    lHeadEntered := TEvent.Create(nil, True, False, '');
+    lHeadHold := TEvent.Create(nil, True, False, '');
+    lPromotedEntered := TEvent.Create(nil, True, False, '');
+    lPromotedHold := TEvent.Create(nil, True, False, '');
+    lEnteredCount := 0;
+    lCompletedCount := 0;
+    lCaught := False;
+    try
+      lCron := TmaxCron.Create(ctPortable);
+      lCallback :=
+        procedure(aSender: IMaxCronEvent)
+        var
+          lSeq: Integer;
+        begin
+          lSeq := TInterlocked.Increment(lEnteredCount);
+          if lSeq = 1 then
+          begin
+            lHeadEntered.SetEvent;
+            lHeadHold.WaitFor(5000);
+          end else if lSeq = 2 then
+          begin
+            lPromotedEntered.SetEvent;
+            lPromotedHold.WaitFor(5000);
+          end;
+          TInterlocked.Increment(lCompletedCount);
+        end;
+      lEvent := lCron.Add('follower-enqueue-grow', '* * * * * * * 0', lCallback);
+      lEvent.InvokeMode := imThread;
+      lEvent.OverlapMode := omSerialize;
+      lEvent.Run;
+      // Call #1 becomes serialized head on a background thread (fChainBackground = True).
+      if not lEvent.RunNow then
+      begin
+        WriteChildLog(aDirectory, Format('ordinal=%d head RunNow returned False', [lOrdinal]));
+        Exit(1);
+      end;
+      if lHeadEntered.WaitFor(5000) <> TWaitResult.wrSignaled then
+      begin
+        WriteChildLog(aDirectory, Format('ordinal=%d head entry timed out', [lOrdinal]));
+        Halt(1);
+      end;
+      // Fill fPendingExecutions to exact capacity (0 -> 1 -> 3, Count = Capacity = 3).
+      if not lEvent.RunNow or not lEvent.RunNow or not lEvent.RunNow then
+      begin
+        WriteChildLog(aDirectory, Format('ordinal=%d follower fill RunNow returned False', [lOrdinal]));
+        Exit(1);
+      end;
+      // Release head so Follower #1 dequeues and promotes, leaving Count = 2 < Capacity = 3
+      // with FLow = 1 and FHigh = 3 in FPC TQueue<T>.
+      lHeadHold.SetEvent;
+      if lPromotedEntered.WaitFor(5000) <> TWaitResult.wrSignaled then
+      begin
+        WriteChildLog(aDirectory, Format('ordinal=%d promoted entry timed out', [lOrdinal]));
+        Halt(1);
+      end;
+      gAllocOrdinal := lOrdinal;
+      gAllocCount := 0;
+      gAllocFailedAt := 0;
+      gAllocDispatchEntered := False;
+      gAllocObserve := False;
+      lHook :=
+        procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+        begin
+          if aPoint = cCronBeforePendingPublishForTests then
+            gAllocObserve := True;
+        end;
+      SetMaxCronAdmissionHook(lHook);
+      GetMemoryManager(gAllocPrior);
+      lManager := gAllocPrior;
+      lManager.GetMem := AllocFaultGet;
+      lManager.AllocMem := AllocFaultAlloc;
+      lManager.ReallocMem := AllocFaultRealloc;
+      SetMemoryManager(lManager);
+      try
+        try
+          lEvent.RunNow;
+        except
+          on E: EOutOfMemory do
+            lCaught := True;
+        end;
+      finally
+        gAllocObserve := False;
+        SetMemoryManager(gAllocPrior);
+        SetMaxCronAdmissionHook(nil);
+      end;
+      {$IFDEF FPC}
+      if lCaught then
+        lSawFailure := True;
+      {$ENDIF}
+      lPromotedHold.SetEvent;
+      lShutdownOk := lCron.Shutdown(5000, spWait);
+      if not lShutdownOk then
+      begin
+        WriteChildLog(aDirectory, Format('ordinal=%d Shutdown(spWait) timed out (leaked live pin)', [lOrdinal]));
+        Exit(1);
+      end;
+      lExpectedCalls := 4 + Ord(not lCaught);
+      if TInterlocked.CompareExchange(lCompletedCount, 0, 0) <> lExpectedCalls then
+      begin
+        WriteChildLog(aDirectory, Format('ordinal=%d expected %d calls, got %d',
+          [lOrdinal, lExpectedCalls, lCompletedCount]));
+        Exit(1);
+      end;
+      if gAllocFailedAt = 0 then
+        Break;
+    finally
+      gAllocObserve := False;
+      SetMaxCronAdmissionHook(nil);
+      lHeadHold.SetEvent;
+      lPromotedHold.SetEvent;
+      if lCron <> nil then
+      begin
+        lCron.Shutdown(5000, spWait);
+        lCron.Free;
+      end;
+      lEvent := nil;
+      lCallback := nil;
+      lHook := nil;
+      lHeadEntered.Free;
+      lHeadHold.Free;
+      lPromotedEntered.Free;
+      lPromotedHold.Free;
+    end;
+  end;
+  {$IFDEF FPC}
+  if not lSawFailure then
+  begin
+    WriteChildLog(aDirectory, 'expected FPC TQueue.Enqueue growth failure after promotion, none observed');
+    Exit(1);
+  end;
+  {$ENDIF}
+  Result := 0;
+end;
+
 function RunAllocChild(const aDirectory, aSpec: string): Integer;
 var
   lColon, lOrdinal, i: Integer;
@@ -1888,7 +2045,9 @@ begin
   if lModeText = 'heap-cont-dedup' then
     Exit(RunHeapContinuationRebuildProbe(aDirectory, False))
   else if lModeText = 'heap-cont-rebuild-fail' then
-    Exit(RunHeapContinuationRebuildProbe(aDirectory, True));
+    Exit(RunHeapContinuationRebuildProbe(aDirectory, True))
+  else if lModeText = 'follower-enqueue-grow' then
+    Exit(RunFollowerEnqueueGrowProbe(aDirectory));
   if lModeText = 'queue' then
     lMode := apmQueue
   else if lModeText = 'pool' then
