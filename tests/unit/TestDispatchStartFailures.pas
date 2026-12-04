@@ -6384,6 +6384,7 @@ begin
       lWaiterEntered := TEvent.Create(nil, True, False, '');
       lWorker2Done := TEvent.Create(nil, True, False, '');
       lOrdinaryDone := TEvent.Create(nil, True, False, '');
+      SetMaxCronRefreshWaitTimeoutForTests(5000);
       try
         SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
           CreateCronZone('s5b-utc0', TCronFixedZoneSource.Create(0))));
@@ -6762,6 +6763,7 @@ begin
         Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S5b shutdown');
       finally
         SetMaxCronRefreshWaitHook(nil);
+        SetMaxCronRefreshWaitTimeoutForTests(50);
         TInterlocked.Exchange(lReleaseThrowArmed, 0);
         lZoneProbeArmed := False;
         lHeadHold.SetEvent;
@@ -6846,22 +6848,33 @@ begin
         lStore := nil;
       end;
 
-      // Scenario S5d: failure creating fCronHostZoneRefreshDone in TmaxCron.Create must
-      // propagate the original exception cleanly and free all previously initialized resources.
-      lManualOk := False;
-      SetMaxCronFailRefreshEventCreateForTests(True);
-      try
+      // Scenario S5d: allocation failures in TmaxCron.Create (fDefaultsLock, fPendingFree, and
+      // fCronHostZoneRefreshDone) must propagate each original exception cleanly without masking it
+      // in Destroy/FreeInstance and must free all previously initialized resources without leaks.
+      for lModeIndex := 1 to 3 do
+      begin
+        lManualOk := False;
+        lCron := nil;
+        SetMaxCronFailCreatePointForTests(lModeIndex);
         try
-          lCron := TmaxCron.Create(ctPortable);
-        except
-          on E: Exception do
-            lManualOk := Pos('Injected refresh event allocation failure', E.Message) > 0;
+          try
+            lCron := TmaxCron.Create(ctPortable);
+          except
+            on E: Exception do
+              case lModeIndex of
+                1: lManualOk := Pos('Injected defaults lock allocation failure', E.Message) > 0;
+                2: lManualOk := Pos('Injected pending free allocation failure', E.Message) > 0;
+                3: lManualOk := Pos('Injected refresh event allocation failure', E.Message) > 0;
+              end;
+          end;
+        finally
+          SetMaxCronFailCreatePointForTests(0);
         end;
-      finally
-        SetMaxCronFailRefreshEventCreateForTests(False);
+        Assert.IsTrue(lManualOk,
+          Format('Scenario S5d point %d expected original injected constructor exception', [lModeIndex]));
+        Assert.IsNull(lCron,
+          Format('Scenario S5d point %d failed constructor must not leave instance assigned', [lModeIndex]));
       end;
-      Assert.IsTrue(lManualOk, 'Scenario S5d expected injected refresh event allocation exception');
-      Assert.IsNull(lCron, 'Scenario S5d failed constructor must not leave instance assigned');
 
       // Scenario S5e: a throwing zone _Release during checkTimer's post-selection cleanup
       // (after fCronSelectedSeq := lTicket.SettleSeq) must settle the ticket and clear
@@ -7152,7 +7165,8 @@ begin
     end;
   finally
     SetMaxCronFailHeapRebuildForTests(0);
-    SetMaxCronFailRefreshEventCreateForTests(False);
+    SetMaxCronFailCreatePointForTests(0);
+    SetMaxCronRefreshWaitTimeoutForTests(50);
     SetMaxCronRefreshWaitHook(nil);
     SetMaxCronAfterResolveHostZoneHook(nil);
     SetMaxCronUtcClockHook(nil);

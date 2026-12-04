@@ -834,7 +834,8 @@ procedure SetMaxCronDestroyDrainHook(const aHook: TmaxCronDestroyDrainHook);
 procedure SetMaxCronBeforeSaveEventHook(const aHook: TmaxCronBeforeSaveEventHook);
 procedure SetMaxCronAfterResolveHostZoneHook(const aHook: TmaxCronAfterResolveHostZoneHook);
 procedure SetMaxCronRefreshWaitHook(const aHook: TmaxCronRefreshWaitHook);
-procedure SetMaxCronFailRefreshEventCreateForTests(const aFail: Boolean);
+procedure SetMaxCronRefreshWaitTimeoutForTests(const aTimeoutMs: Cardinal);
+procedure SetMaxCronFailCreatePointForTests(const aPoint: Integer);
 procedure SetMaxCronFailHeapRebuildForTests(const aFailOnEntry: Integer);
 procedure GetMaxCronHeapCountsForTests(const aCron: TmaxCron; out aHeapCount, aIndexCount: Integer);
 {$IFNDEF FPC}
@@ -939,7 +940,8 @@ var
   gMaxCronBeforeSaveEventHook: TmaxCronBeforeSaveEventHook = nil;
   gMaxCronAfterResolveHostZoneHook: TmaxCronAfterResolveHostZoneHook = nil;
   gMaxCronRefreshWaitHook: TmaxCronRefreshWaitHook = nil;
-  gMaxCronFailRefreshEventCreateForTests: Boolean = False;
+  gMaxCronRefreshWaitTimeoutMs: Cardinal = 50;
+  gMaxCronFailCreatePointForTests: Integer = 0;
   gMaxCronFailHeapRebuildForTests: Integer = 0;
   {$IFNDEF FPC}
   gMaxCronThreadDispatchPoolForTests: TThreadPool = nil;
@@ -1010,9 +1012,17 @@ begin
   gMaxCronRefreshWaitHook := aHook;
 end;
 
-procedure SetMaxCronFailRefreshEventCreateForTests(const aFail: Boolean);
+procedure SetMaxCronRefreshWaitTimeoutForTests(const aTimeoutMs: Cardinal);
 begin
-  gMaxCronFailRefreshEventCreateForTests := aFail;
+  if aTimeoutMs = 0 then
+    gMaxCronRefreshWaitTimeoutMs := 50
+  else
+    gMaxCronRefreshWaitTimeoutMs := aTimeoutMs;
+end;
+
+procedure SetMaxCronFailCreatePointForTests(const aPoint: Integer);
+begin
+  gMaxCronFailCreatePointForTests := aPoint;
 end;
 
 procedure SetMaxCronFailHeapRebuildForTests(const aFailOnEntry: Integer);
@@ -4905,7 +4915,7 @@ begin
       if (fCronHostZoneRefreshDone <> nil) and not IsShutdownRequested then
       begin
         {$IFDEF MAXCRON_TESTS}
-        lWaitRes := fCronHostZoneRefreshDone.WaitFor(50);
+        lWaitRes := fCronHostZoneRefreshDone.WaitFor(gMaxCronRefreshWaitTimeoutMs);
         if Assigned(gMaxCronRefreshWaitHook) then
         begin
           if lWaitRes = TWaitResult.wrSignaled then
@@ -7156,9 +7166,15 @@ begin
   fWatchdogLock := TCriticalSection.Create;
   fGlobalDispatchLock := TCriticalSection.Create;
   fItemsLock := TCriticalSection.Create;
+  {$IFDEF MAXCRON_TESTS}
+  if gMaxCronFailCreatePointForTests = 1 then
+    raise Exception.Create('Injected defaults lock allocation failure');
+  {$ENDIF}
   fDefaultsLock := TCriticalSection.Create;
   {$IFDEF MAXCRON_TESTS}
   fWallMapHighUs := Low(Int64);
+  if gMaxCronFailCreatePointForTests = 2 then
+    raise Exception.Create('Injected pending free allocation failure');
   {$ENDIF}
   fPendingFree := TList<IMaxCronEvent>.Create;
   fNextId := 0;
@@ -7179,7 +7195,7 @@ begin
   fAsyncLock := TCriticalSection.Create;
   fAsyncKeepAlive := TList<IInterface>.Create;
   {$IFDEF MAXCRON_TESTS}
-  if gMaxCronFailRefreshEventCreateForTests then
+  if gMaxCronFailCreatePointForTests = 3 then
     raise Exception.Create('Injected refresh event allocation failure');
   {$ENDIF}
   fCronHostZoneRefreshDone := TEvent.Create(nil, True, True, '');
@@ -8782,7 +8798,7 @@ var
   lError: TCronCleanupError;
   i: Integer;
 begin
-  if fItemsLock = nil then Exit;
+  if (fItemsLock = nil) or (fPendingFree = nil) then Exit;
   lError := Default(TCronCleanupError);
   repeat
     lReleased := nil;
@@ -9042,7 +9058,7 @@ begin
   fTimer := nil;
 
   lError := Default(TCronCleanupError);
-  if (fItemsLock <> nil) and (fItems <> nil) then
+  if (fItemsLock <> nil) and (fItems <> nil) and (fPendingFree <> nil) then
   begin
     try
       Clear;

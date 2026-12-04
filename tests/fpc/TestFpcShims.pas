@@ -119,6 +119,8 @@ var
   lId: TGUID;
   lChild: TTestChildProcess;
   lLog: TStringList;
+  lFailed: Boolean;
+  lRec: TSearchRec;
 begin
   for i := Low(cSpecs) to High(cSpecs) do
   begin
@@ -128,6 +130,7 @@ begin
       'maxcron-fpc-alloc-' + StringReplace(StringReplace(GUIDToString(lId), '{', '', [rfReplaceAll]), '}', '', [rfReplaceAll]));
     if not ForceDirectories(lDir) then
       raise Exception.Create('Could not create temp directory: ' + lDir);
+    lFailed := True;
     lChild := TTestChildProcess.Create(lDir);
     try
       lChild.Start(cAllocChildMode, cSpecs[i]);
@@ -146,12 +149,25 @@ begin
       end;
       Assert.AreEqual(0, lExitCode, Format('FPC alloc child %s failed (exit=%d): %s',
         [cSpecs[i], lExitCode, lDiagnostic]));
+      lFailed := False;
     finally
-      lChild.Free;
-      lLogPath := TestChildPath(lDir, 'out.log');
-      if FileExists(lLogPath) then
-        DeleteFile(lLogPath);
-      RemoveTestChildDirectory(lDir);
+      try
+        lChild.Free;
+        if FindFirst(TestChildPath(lDir, '*'), faAnyFile, lRec) = 0 then
+        try
+          repeat
+            if (lRec.Name <> '.') and (lRec.Name <> '..') and ((lRec.Attr and faDirectory) = 0) then
+              DeleteFile(TestChildPath(lDir, lRec.Name));
+          until FindNext(lRec) <> 0;
+        finally
+          FindClose(lRec);
+        end;
+        RemoveTestChildDirectory(lDir);
+      except
+        // Preserve the original child diagnostic or timeout exception if the probe failed.
+        if not lFailed then
+          raise;
+      end;
     end;
   end;
 end;
