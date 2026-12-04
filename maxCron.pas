@@ -510,6 +510,7 @@ type
     fIntervalQueue: TCronDeadlineQueue;
     fLastCronPassKey: Int64;
     fCronHostZone: ICronZoneRules;
+    fCronHostZoneRefreshPending: Boolean;
     {$IFDEF MAXCRON_TESTS}
     fWallMapHighUs: Int64;
     {$ENDIF}
@@ -1022,7 +1023,7 @@ type
     ScheduleGeneration, EligibilityRevision, RecoveryGeneration, IntervalGeneration: UInt64;
     NumOfDue, NumOfExecutions: UInt64;
     EventId, LastCronDueMs, NextCronDueMs, DueBaseUtcMs, ResolveFromUtcMs: Int64;
-    IntervalDueUs, IntervalDueUtcUs: Int64;
+    IntervalDueUs, IntervalDueUtcUs, HostZoneRevision: Int64;
     Enabled, PendingDestroy, Paused, IntervalHasDeadline, AwaitingCompletion: Boolean;
     ContinuationKind: TCronContinuationKind;
   end;
@@ -1098,7 +1099,7 @@ type
   TCronStagedIntervalAnchor = record
     Ready: Boolean;
     ValidFrom, ValidTo: TDateTime;
-    CandidateUtcUs, AnchorUs: Int64;
+    CandidateUtcUs, AnchorUs, HostZoneRevision: Int64;
   end;
 
   TCronStagedExpiredTickets = record
@@ -1172,6 +1173,8 @@ type
     procedure Attach(const aOwner: TmaxCron);
     procedure MarkHeapDirty;
     procedure MarkIntervalWakesDirty;
+    function GetCronHostZoneRevision: Int64;
+    function IncrementCronHostZoneRevision: Int64;
     procedure PublishIntervalWake(const aEventId, aWakeUs: Int64; const aHasDeadline: Boolean);
     procedure KeepAsyncAlive(const aAsync: IInterface);
     procedure ReleaseAsyncAlive(const aAsync: IInterface);
@@ -1199,6 +1202,7 @@ type
     fAdmissionClosed: Integer;
     fLiveExecutions: Integer;
     fRunningExecutions: Integer;
+    fCronHostZoneRevision: Int64;
     function TryAcquireOwner(out aOwner: TmaxCron): Boolean;
     procedure ReleaseOwner;
   public
@@ -1228,6 +1232,8 @@ type
     function GetCallbackDepth: Integer;
     procedure MarkHeapDirty;
     procedure MarkIntervalWakesDirty;
+    function GetCronHostZoneRevision: Int64;
+    function IncrementCronHostZoneRevision: Int64;
     procedure PublishIntervalWake(const aEventId, aWakeUs: Int64; const aHasDeadline: Boolean);
     procedure KeepAsyncAlive(const aAsync: IInterface);
     procedure ReleaseAsyncAlive(const aAsync: IInterface);
@@ -3516,13 +3522,19 @@ function TmaxCronEvent.StageIntervalAnchorLocked(const aCandidateUtcUs: Int64;
   const aItemsLock: TCriticalSection): Boolean;
 var
   lWindow: TCronIntervalWindow;
+  lHostZoneRev: Int64;
 begin
+  if fSharedState <> nil then
+    lHostZoneRev := fSharedState.GetCronHostZoneRevision
+  else
+    lHostZoneRev := 0;
   if aStaged.Ready and (aStaged.ValidFrom = aValidFrom) and (aStaged.ValidTo = aValidTo) and
-    (aStaged.CandidateUtcUs = aCandidateUtcUs) then
+    (aStaged.CandidateUtcUs = aCandidateUtcUs) and (aStaged.HostZoneRevision = lHostZoneRev) then
     Exit(True);
   aStaged.ValidFrom := aValidFrom;
   aStaged.ValidTo := aValidTo;
   aStaged.CandidateUtcUs := aCandidateUtcUs;
+  aStaged.HostZoneRevision := lHostZoneRev;
   fLock.Release;
   if aItemsLock <> nil then aItemsLock.Release;
   try
@@ -4295,6 +4307,10 @@ begin
   Result.ResolveFromUtcMs := fResolveFromUtcMs;
   Result.IntervalDueUs := fIntervalDueUs;
   Result.IntervalDueUtcUs := fIntervalDueUtcUs;
+  if fSharedState <> nil then
+    Result.HostZoneRevision := fSharedState.GetCronHostZoneRevision
+  else
+    Result.HostZoneRevision := 0;
   Result.Enabled := FEnabled;
   Result.PendingDestroy := fPendingDestroy;
   Result.Paused := fPaused;
@@ -4314,6 +4330,7 @@ begin
     (aState.LastCronDueMs = fLastDueUtcMs) and (aState.NextCronDueMs = fNextDueUtcMs) and
     (aState.DueBaseUtcMs = fDueBaseUtcMs) and (aState.ResolveFromUtcMs = fResolveFromUtcMs) and
     (aState.IntervalDueUs = fIntervalDueUs) and (aState.IntervalDueUtcUs = fIntervalDueUtcUs) and
+    ((fSharedState = nil) or (aState.HostZoneRevision = fSharedState.GetCronHostZoneRevision)) and
     (aState.Enabled = FEnabled) and (aState.PendingDestroy = fPendingDestroy) and
     (aState.Paused = fPaused) and (aState.ContinuationKind = fContinuationKind) and
     (aState.IntervalHasDeadline = fIntervalHasDeadline) and
@@ -4558,18 +4575,25 @@ var
   lItems: TArray<IMaxCronEvent>;
   lEvent: TmaxCronEvent;
   lNewZone: ICronZoneRules;
-  lObservedZonePtr: Pointer;
+  lSharedState: ICronSharedState;
+  lObservedRev: Int64;
   lDeferredZones: TCronDeferredZones;
   lCommitted: Boolean;
   i: Integer;
 begin
   lItems := nil;
+  lSharedState := nil;
+  Supports(fSharedState, ICronSharedState, lSharedState);
+  lObservedRev := 0;
   fItemsLock.Acquire;
   try
-    if fCronHostZone = aHostZone then Exit;
-    lObservedZonePtr := Pointer(fCronHostZone);
-    // Snapshot events under fItemsLock without publishing fCronHostZone yet so an
-    // allocation failure or mid-batch provider exception leaves the refresh retryable.
+    if (fCronHostZone = aHostZone) and not fCronHostZoneRefreshPending then Exit;
+    // Mark refresh pending and bump the host-zone revision before releasing fItemsLock
+    // so concurrent staged searches (e.g. Run on a disabled LOCAL event) invalidate and
+    // re-stage with the new zone, and interrupted or superseded passes remain retryable.
+    fCronHostZoneRefreshPending := True;
+    if lSharedState <> nil then
+      lObservedRev := lSharedState.IncrementCronHostZoneRevision;
     SetLength(lItems, fItems.Count);
     for i := 0 to fItems.Count - 1 do
       lItems[i] := fItems[i];
@@ -4585,8 +4609,11 @@ begin
     lDeferredZones := Default(TCronDeferredZones);
     fItemsLock.Acquire;
     try
-      if Pointer(fCronHostZone) = lObservedZonePtr then
+      if (lSharedState = nil) or (lSharedState.GetCronHostZoneRevision = lObservedRev) then
+      begin
         lDeferredZones.MoveIntoLocked(fCronHostZone, lNewZone);
+        fCronHostZoneRefreshPending := False;
+      end;
       TInterlocked.Exchange(fHeapDirty, 1);
       lCommitted := True;
     finally
@@ -6473,6 +6500,16 @@ begin
   finally
     ReleaseOwner;
   end;
+end;
+
+function TCronSharedState.GetCronHostZoneRevision: Int64;
+begin
+  Result := TInterlocked.CompareExchange(fCronHostZoneRevision, 0, 0);
+end;
+
+function TCronSharedState.IncrementCronHostZoneRevision: Int64;
+begin
+  Result := TInterlocked.Increment(fCronHostZoneRevision);
 end;
 
 procedure TCronSharedState.PublishIntervalWake(const aEventId, aWakeUs: Int64; const aHasDeadline: Boolean);
@@ -14791,8 +14828,8 @@ var
   lOnProc: TmaxCronNotifyProc;
   lInvokeMode: TmaxCronInvokeMode;
   lOverlap: TmaxCronOverlapMode;
-  lMisfire: TmaxCronMisfirePolicy;
-  lHasCallbacks, lNeedRefresh, lHasContinuation, lSelectOk, lShouldExit: Boolean;
+  lMisfire, lSnapMisfire: TmaxCronMisfirePolicy;
+  lHasCallbacks, lNeedRefresh, lHasContinuation, lSelectOk, lShouldExit, lHasMisfire: Boolean;
   lAdmission: TCronAdmission;
   lCatchUpLimit: Cardinal;
   lCatchUpCount: Cardinal;
@@ -14832,14 +14869,10 @@ begin
     if aNowUs < lDueUs then Exit;
 
     if not CronHasExecutionCapacityLocked(@lDeferredZones) then Exit;
-
-    lMisfire := fMisfirePolicy;
   finally
     fLock.Release;
     lDeferredZones.ReleaseAll;
   end;
-
-  ResolveScheduleMisfire(TCronScheduleKind.Cron, lMisfire, lCatchUpLimit);
 
   lCatchUpCount := 0;
   while True do
@@ -14849,6 +14882,10 @@ begin
     lInvokeMode := TmaxCronInvokeMode.imMainThread;
     lOverlap := TmaxCronOverlapMode.omAllowOverlap;
     lHasCallbacks := False;
+    lHasMisfire := False;
+    lSnapMisfire := mpDefault;
+    lMisfire := mpCatchUpAll;
+    lCatchUpLimit := 0;
     lCronStaged := Default(TCronStagedCronSearch);
     lDeferredZones := Default(TCronDeferredZones);
     lHasContinuation := False;
@@ -14886,6 +14923,20 @@ begin
         begin
           lShouldExit := True;
           Break;
+        end;
+
+        if not lHasMisfire or (fMisfirePolicy <> lSnapMisfire) then
+        begin
+          lSnapMisfire := fMisfirePolicy;
+          fLock.Release;
+          try
+            lMisfire := lSnapMisfire;
+            ResolveScheduleMisfire(TCronScheduleKind.Cron, lMisfire, lCatchUpLimit);
+          finally
+            fLock.Acquire;
+          end;
+          lHasMisfire := True;
+          Continue;
         end;
 
         lSelectOk := SelectCronPassDue(lDueUs, aNowUs, lMisfire, lSearchBaseUtcMs);

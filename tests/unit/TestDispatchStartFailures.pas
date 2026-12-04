@@ -2313,6 +2313,16 @@ type
     function IsInvalidTime(const aLocal: TDateTime): Boolean;
   end;
 
+  TProbingFixedRuleSource = class(TInterfacedObject, ICronZoneRuleSource)
+  private
+    fOffsetMs, fPeriodMs: Int64;
+    fOnGetRawPeriod: TProc<Int64>;
+  public
+    constructor Create(const aOffsetMinutes: Integer; const aPeriodMs: Int64;
+      const aOnGetRawPeriod: TProc<Int64>);
+    function GetRawPeriod(const aUtcMs: Int64): TCronZonePeriod;
+  end;
+
   TNoOpRunCoordinator = class(TInterfacedObject, IMaxCronRunCoordinator)
   public
     function TryLock(const aKey: string): IMaxCronRunLock;
@@ -2337,6 +2347,24 @@ end;
 function TNoOpRunCoordinator.TryLock(const aKey: string): IMaxCronRunLock;
 begin
   Result := nil;
+end;
+
+constructor TProbingFixedRuleSource.Create(const aOffsetMinutes: Integer; const aPeriodMs: Int64;
+  const aOnGetRawPeriod: TProc<Int64>);
+begin
+  inherited Create;
+  fOffsetMs := Int64(aOffsetMinutes) * 60000;
+  fPeriodMs := aPeriodMs;
+  fOnGetRawPeriod := aOnGetRawPeriod;
+end;
+
+function TProbingFixedRuleSource.GetRawPeriod(const aUtcMs: Int64): TCronZonePeriod;
+begin
+  if Assigned(fOnGetRawPeriod) then
+    fOnGetRawPeriod(aUtcMs);
+  Result.StartUtcMs := CronFloorDiv(aUtcMs, fPeriodMs) * fPeriodMs;
+  Result.EndUtcMs := Result.StartUtcMs + fPeriodMs;
+  Result.OffsetMs := fOffsetMs;
 end;
 
 procedure InstallReleaseProbeSystemZone(const aOnDestroy: TProc);
@@ -2379,6 +2407,8 @@ var
   lSeen: TArray<Int64>;
   lCalls, lCalls2, lHookHits, lModeIndex: Integer;
   lSavedEngine: TTestEnvSnapshot;
+  lVisited, lRebuilds: UInt64;
+  lPreview: TMaxCronPreviewRuns;
   lSavedCount: Integer;
   lOverlapMode: TmaxCronOverlapMode;
   lWorker, lWorker2: TThread;
@@ -4945,26 +4975,37 @@ begin
       lHeadEntered.Free;
     end;
 
-    // Scenario S2: replacing an enabled cron event with an interval plan ("@every 10s")
-    // while checkTimer is inside its unlocked staged timezone search must NOT parse
-    // "@every 10s" as cron on retry, and the replacement interval must run cleanly.
-    lUtcUs := lBaseUtcUs;
-    lMonoUs := 10000000;
-    lCalls := 0;
-    lEvent := nil;
-    lZoneProbeArmed := False;
-    lZoneProbeHit := False;
-    lCron := TmaxCron.Create(ctPortable);
+    // Scenario S2: mid-checkTimer staged search edits (verified AFTER TickDueEventsHeap
+    // has popped the due event and entered checkTimer's unlocked search, not during
+    // TickAtUtcUs's initial UtcUsToWallUs conversion):
+    //   S2a: replacing an enabled cron event with "@every 10s" must not parse it as cron.
+    //   S2b: changing mpCatchUpAll to mpSkip must refresh both misfire policy and catch-up
+    //        limit on retry and discard the late occurrence.
+    lSavedEngine := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
+    lCron := nil;
     try
-      SetCronSystemTimeZoneForTests(TZoneLockProbeTimeZone.Create(
-        procedure
-        begin
-          if not lZoneProbeArmed or (lEvent = nil) then Exit;
-          lZoneProbeArmed := False;
-          lZoneProbeHit := True;
-          // Swap the enabled cron event to an interval plan mid-checkTimer search.
-          lEvent.EventPlan := '@every 10s';
-        end));
+      SetTestEnvironmentVariable('MAXCRON_ENGINE', 'heap');
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lEvent := nil;
+      lZoneProbeArmed := False;
+      lZoneProbeHit := False;
+      SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+        CreateCronZone('s2a-probe', TProbingFixedRuleSource.Create(0, cCronMsPerSecond,
+          procedure(aUtcMs: Int64)
+          var
+            lCurVisited, lCurRebuilds: UInt64;
+          begin
+            if not lZoneProbeArmed or (lEvent = nil) or (lCron = nil) then Exit;
+            lCron.GetTickMetricsForTests(lCurVisited, lCurRebuilds);
+            if lCurVisited < 1 then Exit;
+            lZoneProbeArmed := False;
+            lZoneProbeHit := True;
+            // Swap the enabled cron event to an interval plan inside checkTimer's staged search.
+            lEvent.EventPlan := '@every 10s';
+          end))));
+      lCron := TmaxCron.Create(ctPortable);
       lEvent := lCron.Add('cron-to-interval-mid-tick', '* * * * * * * 0',
         procedure(aSender: IMaxCronEvent)
         begin
@@ -4972,6 +5013,9 @@ begin
         end);
       lEvent.InvokeMode := imMainThread;
       lEvent.Run;
+      // Prime heap at lBaseUtcUs (before +1s due) so lVisited counts only popped entries.
+      lCron.TickAtUtcUs(lUtcUs);
+      lCron.ResetTickMetricsForTests;
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
       lZoneProbeArmed := True;
@@ -4980,28 +5024,86 @@ begin
       finally
         lZoneProbeArmed := False;
       end;
-      Assert.IsTrue(lZoneProbeHit, 'Scenario S2 probe did not run during checkTimer');
-      Assert.AreEqual('@every 10s', lEvent.EventPlan, 'Scenario S2 plan should be replaced with interval');
-      Assert.IsTrue(lEvent.Enabled, 'Scenario S2 replacement interval should remain enabled');
+      Assert.IsTrue(lZoneProbeHit, 'Scenario S2a probe did not run inside checkTimer staged search');
+      lCron.GetTickMetricsForTests(lVisited, lRebuilds);
+      Assert.IsTrue(lVisited >= 1, 'Scenario S2a expected heap event to have been popped');
+      Assert.AreEqual('@every 10s', lEvent.EventPlan, 'Scenario S2a plan should be replaced with interval');
+      Assert.IsTrue(lEvent.Enabled, 'Scenario S2a replacement interval should remain enabled');
       Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
-        'Scenario S2 old cron occurrence should abort once replaced by interval');
+        'Scenario S2a old cron occurrence should abort once replaced by interval');
       SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
-        CreateCronZone('s2-plain UTC', TCronFixedZoneSource.Create(0))));
+        CreateCronZone('s2a-plain UTC', TCronFixedZoneSource.Create(0))));
       Inc(lUtcUs, 10 * cCronUsPerSecond);
       Inc(lMonoUs, 10 * cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
       Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
-        'Scenario S2 replacement interval should fire after 10s');
-      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S2 shutdown');
+        'Scenario S2a replacement interval should fire after 10s');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S2a shutdown');
+      lCron.Free;
+      lCron := nil;
+      lEvent := nil;
+
+      // S2b: late tick with mpCatchUpAll switched to mpSkip inside checkTimer's staged search.
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lZoneProbeArmed := False;
+      lZoneProbeHit := False;
+      SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+        CreateCronZone('s2b-probe', TProbingFixedRuleSource.Create(0, cCronMsPerSecond,
+          procedure(aUtcMs: Int64)
+          var
+            lCurVisited, lCurRebuilds: UInt64;
+          begin
+            if not lZoneProbeArmed or (lEvent = nil) or (lCron = nil) then Exit;
+            lCron.GetTickMetricsForTests(lCurVisited, lCurRebuilds);
+            if lCurVisited < 1 then Exit;
+            lZoneProbeArmed := False;
+            lZoneProbeHit := True;
+            lEvent.MisfirePolicy := mpSkip;
+          end))));
+      lCron := TmaxCron.Create(ctPortable);
+      lEvent := lCron.Add('cron-misfire-edit-mid-tick', '* * * * * * * 0',
+        procedure(aSender: IMaxCronEvent)
+        begin
+          TInterlocked.Increment(lCalls);
+        end);
+      lEvent.InvokeMode := imMainThread;
+      lEvent.MisfirePolicy := mpCatchUpAll;
+      lEvent.Run;
+      // Prime heap at lBaseUtcUs (before +1s due) so lVisited counts only popped entries.
+      lCron.TickAtUtcUs(lUtcUs);
+      lCron.ResetTickMetricsForTests;
+      // Advance 5 seconds late (due was +1s, now is +5s).
+      Inc(lUtcUs, 5 * cCronUsPerSecond);
+      Inc(lMonoUs, 5 * cCronUsPerSecond);
+      lZoneProbeArmed := True;
+      try
+        lCron.TickAtUtcUs(lUtcUs);
+      finally
+        lZoneProbeArmed := False;
+      end;
+      Assert.IsTrue(lZoneProbeHit, 'Scenario S2b probe did not run inside checkTimer staged search');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
+        'Scenario S2b retried checkTimer with stale mpCatchUpAll instead of updated mpSkip');
+      lPreview := lEvent.GetUpcomingRuns(1);
+      Assert.AreEqual(1, Integer(Length(lPreview)), 'Scenario S2b next run preview count');
+      Assert.AreEqual(lBaseUtcUs + 6 * cCronUsPerSecond, lPreview[0].UtcUs,
+        'Scenario S2b mpSkip retry should advance next due past now');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S2b shutdown');
     finally
       lZoneProbeArmed := False;
-      lCron.Shutdown(5000, spWait);
-      lCron.Free;
+      if lCron <> nil then
+      begin
+        lCron.Shutdown(5000, spWait);
+        lCron.Free;
+      end;
       lEvent := nil;
+      RestoreTestEnvironmentVariable(lSavedEngine);
     end;
 
-    // Scenario S3: a failed staged cron search in heap mode must mark the heap dirty
-    // rather than leaving popped due events stranded out of the heap.
+    // Scenario S3: a failed staged cron search in heap mode (after BOTH due entries have
+    // been popped from the heap) must mark the heap dirty rather than stranding events.
     lSavedEngine := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
     lCron := nil;
     try
@@ -5014,14 +5116,20 @@ begin
       lEvent2 := nil;
       lZoneProbeArmed := False;
       lZoneProbeHit := False;
-      SetCronSystemTimeZoneForTests(TZoneLockProbeTimeZone.Create(
-        procedure
-        begin
-          if not lZoneProbeArmed then Exit;
-          lZoneProbeArmed := False;
-          lZoneProbeHit := True;
-          raise EAdmissionFailure.Create('heap staged search boom');
-        end));
+      SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+        CreateCronZone('s3-probe', TProbingFixedRuleSource.Create(0, cCronMsPerSecond,
+          procedure(aUtcMs: Int64)
+          var
+            lCurVisited, lCurRebuilds: UInt64;
+          begin
+            if not lZoneProbeArmed or (lCron = nil) then Exit;
+            lCron.GetTickMetricsForTests(lCurVisited, lCurRebuilds);
+            // Fire ONLY after TickDueEventsHeap has popped BOTH due entries.
+            if lCurVisited < 2 then Exit;
+            lZoneProbeArmed := False;
+            lZoneProbeHit := True;
+            raise EAdmissionFailure.Create('heap staged search boom');
+          end))));
       lCron := TmaxCron.Create(ctPortable);
       lEvent := lCron.Add('heap-search-fail-1', '* * * * * * * 0',
         procedure(aSender: IMaxCronEvent)
@@ -5037,6 +5145,9 @@ begin
         end);
       lEvent2.InvokeMode := imMainThread;
       lEvent2.Run;
+      // Prime heap at lBaseUtcUs (before +1s due) so lVisited counts only the 2 popped entries.
+      lCron.TickAtUtcUs(lUtcUs);
+      lCron.ResetTickMetricsForTests;
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
       lZoneProbeArmed := True;
@@ -5048,12 +5159,17 @@ begin
           lManualOk := E.Message = 'heap staged search boom';
       end;
       lZoneProbeArmed := False;
-      Assert.IsTrue(lZoneProbeHit, 'Scenario S3 search probe did not fire');
+      Assert.IsTrue(lZoneProbeHit, 'Scenario S3 search probe did not fire after heap pop');
       Assert.IsTrue(lManualOk, 'Scenario S3 expected injected search failure');
+      lCron.GetTickMetricsForTests(lVisited, lRebuilds);
+      Assert.AreEqual(UInt64(2), lVisited, 'Scenario S3 expected both heap entries popped before failure');
+      lCron.ResetTickMetricsForTests;
       // Next tick must rebuild the heap and fire BOTH due events.
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
+      lCron.GetTickMetricsForTests(lVisited, lRebuilds);
+      Assert.IsTrue(lRebuilds >= 1, 'Scenario S3 failed heap batch did not trigger heap rebuild');
       Assert.IsTrue(TInterlocked.CompareExchange(lCalls, 0, 0) >= 1,
         'Scenario S3 first due event was stranded out of the heap');
       Assert.IsTrue(TInterlocked.CompareExchange(lCalls2, 0, 0) >= 1,
@@ -5071,9 +5187,9 @@ begin
       RestoreTestEnvironmentVariable(lSavedEngine);
     end;
 
-    // Scenario S4: an interrupted RefreshCronHostZone (provider throws partway through)
-    // must keep the refresh retryable on the next pass so a LOCAL event whose new due
-    // moves earlier than its old heap key is not skipped or delayed.
+    // Scenario S4a: an interrupted RefreshCronHostZone (verified AFTER event 1 has committed
+    // its refresh and while event 2 is refreshing) must keep the refresh retryable so event 2's
+    // earlier UTC due is reconciled and fires on time.
     lSavedEngine := SaveTestEnvironmentVariable('MAXCRON_ENGINE');
     lCron := nil;
     try
@@ -5082,15 +5198,16 @@ begin
       lMonoUs := 10000000;
       lCalls := 0;
       lCalls2 := 0;
-      lHookHits := 0;
       lEvent := nil;
       lEvent2 := nil;
       lZoneProbeArmed := False;
+      lZoneProbeHit := False;
       SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
-        CreateCronZone('s4-utc0', TCronFixedZoneSource.Create(0))));
+        CreateCronZone('s4a-utc0', TCronFixedZoneSource.Create(0))));
       lCron := TmaxCron.Create(ctPortable);
-      // Both events fire at 14:00:00 LOCAL: under UTC+0 due is 14:00 UTC; under UTC+2 due is 12:00 UTC (2h earlier).
-      lEvent := lCron.Add('host-refresh-1', '0 14 * * * * 0 0',
+      // Event 1: 14:05 LOCAL (14:05 UTC under UTC+0 -> 12:05 UTC under UTC+2, in [12:00, 13:00)).
+      // Event 2: 15:05 LOCAL (15:05 UTC under UTC+0 -> 13:05 UTC under UTC+2, in [13:00, 14:00)).
+      lEvent := lCron.Add('host-refresh-1', '5 14 * * * * 0 0',
         procedure(aSender: IMaxCronEvent)
         begin
           TInterlocked.Increment(lCalls);
@@ -5098,7 +5215,7 @@ begin
       lEvent.InvokeMode := imMainThread;
       lEvent.MisfirePolicy := mpSkip;
       lEvent.Run;
-      lEvent2 := lCron.Add('host-refresh-2', '0 14 * * * * 0 0',
+      lEvent2 := lCron.Add('host-refresh-2', '5 15 * * * * 0 0',
         procedure(aSender: IMaxCronEvent)
         begin
           TInterlocked.Increment(lCalls2);
@@ -5108,21 +5225,25 @@ begin
       lEvent2.Run;
       // Prime heap and fCronHostZone under UTC+0 at 12:00:00 UTC.
       lCron.TickAtUtcUs(lUtcUs);
-      // Shift host timezone to UTC+2 (14:00 LOCAL becomes 12:00 UTC, but fail partway through refresh).
-      // Base is 12:00:00 UTC -> 14:00:00 LOCAL; let's use 14:05:00 LOCAL so due moves from 14:05 UTC to 12:05 UTC!
-      lEvent.EventPlan := '5 14 * * * * 0 0';
-      lEvent2.EventPlan := '5 14 * * * * 0 0';
-      lCron.TickAtUtcUs(lUtcUs);
+      // Switch to UTC+2 with 1-hour rule periods: UtcUsToWallUs(12:00) caches [12:00, 13:00),
+      // Event 1 refreshes and commits 12:05 UTC, then Event 2 requests [13:00, 14:00) and fails.
       SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
-        CreateCronProbeZoneForTests(TZoneLockProbeTimeZone.Create(
-          procedure
+        CreateCronZone('s4a-utc2', TProbingFixedRuleSource.Create(120, Int64(3600) * cCronMsPerSecond,
+          procedure(aUtcMs: Int64)
+          var
+            lE1Preview: TMaxCronPreviewRuns;
           begin
-            if lZoneProbeArmed and (TInterlocked.Increment(lHookHits) = 3) then
-            begin
-              lZoneProbeArmed := False;
-              raise EAdmissionFailure.Create('mid-host-refresh boom');
-            end;
-          end, nil, 120))));
+            if not lZoneProbeArmed then Exit;
+            if aUtcMs < (lBaseUtcUs div cCronUsPerMs) + Int64(3600) * cCronMsPerSecond then Exit;
+            lZoneProbeArmed := False;
+            lZoneProbeHit := True;
+            // Prove Event 1 has ALREADY committed its UTC+2 refresh (12:05 UTC) before faulting Event 2.
+            lE1Preview := lEvent.GetUpcomingRuns(1);
+            Assert.AreEqual(1, Integer(Length(lE1Preview)), 'Scenario S4a E1 preview count');
+            Assert.AreEqual(lBaseUtcUs + 5 * 60 * cCronUsPerSecond, lE1Preview[0].UtcUs,
+              'Scenario S4a expected Event 1 to have committed its UTC+2 refresh before fault');
+            raise EAdmissionFailure.Create('mid-host-refresh boom');
+          end))));
       lZoneProbeArmed := True;
       lManualOk := False;
       try
@@ -5132,17 +5253,96 @@ begin
           lManualOk := E.Message = 'mid-host-refresh boom';
       end;
       lZoneProbeArmed := False;
-      Assert.IsTrue(lManualOk, 'Scenario S4 expected mid-batch RefreshCronHostZone failure');
-      // Advance to 12:05:00 UTC (14:05:00 in UTC+2, still 2h before old 14:05 UTC heap key).
-      // The retryable RefreshCronHostZone must refresh the unrefreshed event and update the heap.
+      Assert.IsTrue(lZoneProbeHit, 'Scenario S4a mid-refresh probe did not fire on Event 2');
+      Assert.IsTrue(lManualOk, 'Scenario S4a expected mid-batch RefreshCronHostZone failure');
+      // Advance to 12:05:00 UTC: retryable RefreshCronHostZone reconciles Event 2 and Event 1 fires.
       Inc(lUtcUs, 5 * 60 * cCronUsPerSecond);
       Inc(lMonoUs, 5 * 60 * cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
       Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
-        'Scenario S4 first LOCAL event did not fire at refreshed earlier UTC due');
+        'Scenario S4a first LOCAL event did not fire at refreshed 12:05 UTC due');
+      // Advance to 13:05:00 UTC (still 2h before Event 2's old 15:05 UTC heap key): Event 2 must fire.
+      Inc(lUtcUs, Int64(60) * 60 * cCronUsPerSecond);
+      Inc(lMonoUs, Int64(60) * 60 * cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
       Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls2, 0, 0),
-        'Scenario S4 second LOCAL event missed earlier UTC due after interrupted host refresh');
-      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S4 shutdown');
+        'Scenario S4a second LOCAL event missed earlier 13:05 UTC due after interrupted host refresh');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S4a shutdown');
+      lCron.Free;
+      lCron := nil;
+      lEvent := nil;
+      lEvent2 := nil;
+
+      // Scenario S4b: Run on a disabled LOCAL event blocks in its unlocked search after capturing
+      // UTC+0 while a tick switches the host zone to UTC+2 and publishes UTC+2. On release, Run
+      // must detect the bumped host-zone revision, re-stage under UTC+2, and fire at 12:05 UTC.
+      lUtcUs := lBaseUtcUs; // 2036-06-01 12:00:00 UTC
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lZoneProbeArmed := False;
+      lZoneProbeHit := False;
+      lHeadHold := TEvent.Create(nil, True, False, '');
+      lHeadEntered := TEvent.Create(nil, True, False, '');
+      try
+        SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+          CreateCronZone('s4b-utc0', TProbingFixedRuleSource.Create(0, Int64(3600) * cCronMsPerSecond,
+            procedure(aUtcMs: Int64)
+            begin
+              if not lZoneProbeArmed then Exit;
+              lZoneProbeArmed := False;
+              lZoneProbeHit := True;
+              lHeadEntered.SetEvent;
+              lHeadHold.WaitFor(5000);
+            end))));
+        lCron := TmaxCron.Create(ctPortable);
+        lEvent := lCron.Add('run-race-host-refresh', '5 14 * * * * 0 0',
+          procedure(aSender: IMaxCronEvent)
+          begin
+            TInterlocked.Increment(lCalls);
+          end);
+        lEvent.InvokeMode := imMainThread;
+        lEvent.MisfirePolicy := mpSkip;
+        // Prime fCronHostZone = UTC+0 while the event is still disabled.
+        lCron.TickAtUtcUs(lUtcUs);
+        // Start Run on a worker thread and block it inside its unlocked UTC+0 search.
+        lZoneProbeArmed := True;
+        lWorker := TThread.CreateAnonymousThread(
+          procedure
+          begin
+            lEvent.Run;
+          end);
+        lWorker.FreeOnTerminate := False;
+        try
+          lWorker.Start;
+          Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+            'Scenario S4b worker Run did not enter unlocked UTC+0 search');
+          // Switch host zone to UTC+2 and tick while Run is blocked (skips disabled event, publishes UTC+2).
+          SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+            CreateCronZone('s4b-utc2', TCronFixedZoneSource.Create(Int64(120) * 60000))));
+          lCron.TickAtUtcUs(lUtcUs);
+          // Release Run; it must detect the host-zone revision change and re-stage under UTC+2.
+          lHeadHold.SetEvent;
+          lWorker.WaitFor;
+        finally
+          lHeadHold.SetEvent;
+          lWorker.Free;
+        end;
+        Assert.IsTrue(lZoneProbeHit, 'Scenario S4b Run probe did not fire');
+        lPreview := lEvent.GetUpcomingRuns(1);
+        Assert.AreEqual(1, Integer(Length(lPreview)), 'Scenario S4b upcoming run count');
+        Assert.AreEqual(lBaseUtcUs + 5 * 60 * cCronUsPerSecond, lPreview[0].UtcUs,
+          'Scenario S4b Run committed stale UTC+0 deadline after concurrent UTC+2 refresh');
+        Inc(lUtcUs, 5 * 60 * cCronUsPerSecond);
+        Inc(lMonoUs, 5 * 60 * cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+          'Scenario S4b LOCAL event missed 12:05 UTC due after Run/RefreshCronHostZone race');
+        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S4b shutdown');
+      finally
+        lHeadHold.SetEvent;
+        lHeadHold.Free;
+        lHeadEntered.Free;
+      end;
     finally
       lZoneProbeArmed := False;
       if lCron <> nil then
