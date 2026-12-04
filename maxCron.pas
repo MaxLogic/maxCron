@@ -2178,12 +2178,17 @@ begin
   Result := CronPreciseUtcNowUs;
 end;
 
-class function TmaxCron.UtcUsToWallUs(const aUtcUs: Int64): Int64;
+function UtcUsToWallUsWithZone(const aUtcUs: Int64; const aZone: ICronZoneRules): Int64;
 var
   lUtcMs: Int64;
 begin
   lUtcMs := CronFloorDiv(aUtcUs, cCronUsPerMs);
-  Result := aUtcUs + CronSystemZoneRules.GetPeriod(lUtcMs).OffsetMs * cCronUsPerMs;
+  Result := aUtcUs + aZone.GetPeriod(lUtcMs).OffsetMs * cCronUsPerMs;
+end;
+
+class function TmaxCron.UtcUsToWallUs(const aUtcUs: Int64): Int64;
+begin
+  Result := UtcUsToWallUsWithZone(aUtcUs, CronSystemZoneRules);
 end;
 
 {$IFDEF MAXCRON_TESTS}
@@ -4069,10 +4074,10 @@ end;
 
 function TmaxCronEvent.Resume: Boolean;
 var
-  lBaseUtcMs, lDueUtcMs, lCandidateUs, lAnchorUs: Int64;
+  lBaseUtcMs, lDueUtcMs, lCandidateUs, lAnchorUs, lAnchorCandidateUs: Int64;
   lOldNextDueUtcMs, lOldResolveFromUtcMs, lOldDueBaseUtcMs: Int64;
-  lOldNextSchedule: TDateTime;
-  lRearm, lPublishWake, lHasCronWork: Boolean;
+  lOldNextSchedule, lAnchorValidFrom, lAnchorValidTo: TDateTime;
+  lRearm, lPublishWake, lHasCronWork, lHasIntervalAnchor: Boolean;
   lHostZone, lOldEventZone, lOldDueHostZone: ICronZoneRules;
   lFindResult: TFindNextScheduleResult;
   lSample: TCronScheduleClock;
@@ -4082,6 +4087,10 @@ begin
   lBaseUtcMs := 0;
   lCandidateUs := 0;
   lAnchorUs := 0;
+  lAnchorCandidateUs := 0;
+  lAnchorValidFrom := 0;
+  lAnchorValidTo := 0;
+  lHasIntervalAnchor := False;
   lRearm := False;
   lPublishWake := False;
   lFindResult := TFindNextScheduleResult.fnsNotFound;
@@ -4103,9 +4112,34 @@ begin
         if lClockKind = sckNone then lClockKind := sckMono
         else if lClockKind = sckUtc then lClockKind := sckMonoUtc;
       end;
-    until ScheduleClockReadyLocked(lClockKind, lSample);
+      if not ScheduleClockReadyLocked(lClockKind, lSample) then Continue;
+      if HasCronScheduleWorkLocked and (fScheduleKind = TCronScheduleKind.Interval) and
+        (fPausedRemainingUs >= 0) then
+      begin
+        lCandidateUs := lSample.Clock.UtcUs + fPausedRemainingUs;
+        if not lHasIntervalAnchor or (lAnchorValidFrom <> FValidFrom) or
+          (lAnchorValidTo <> FValidTo) or (lAnchorCandidateUs <> lCandidateUs) then
+        begin
+          // Resolve interval anchor outside fLock so timezone callbacks never run locked.
+          lAnchorValidFrom := FValidFrom;
+          lAnchorValidTo := FValidTo;
+          lAnchorCandidateUs := lCandidateUs;
+          fLock.Release;
+          try
+            lAnchorUs := CronIntervalAnchorUs(
+              CronIntervalWindow(CronSystemZoneRules, lAnchorValidFrom, lAnchorValidTo),
+              lAnchorCandidateUs);
+          finally
+            fLock.Acquire;
+          end;
+          lHasIntervalAnchor := True;
+          Continue;
+        end;
+      end;
+      Break;
+    until False;
 
-    // Stage ledger growth and cron/interval calculations before clearing fPaused
+    // Stage ledger growth and cron search before clearing fPaused
     // so an allocation failure leaves the event paused and retryable.
     lHasCronWork := HasCronScheduleWorkLocked;
     if lHasCronWork then
@@ -4142,10 +4176,6 @@ begin
           fDueHostZone := lOldDueHostZone;
           raise;
         end;
-      end else if fPausedRemainingUs >= 0 then
-      begin
-        lCandidateUs := lSample.Clock.UtcUs + fPausedRemainingUs;
-        lAnchorUs := CronIntervalAnchorUs(CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo), lCandidateUs);
       end;
     end;
 
@@ -4734,14 +4764,14 @@ procedure TmaxCronEvent.SetEventPlan(const aValue: string);
 var
   lInterval: TCronIntervalPlan;
   lError, lNewPlan: string;
-  lIsInterval, lParsedInterval, lIntervalExpired: Boolean;
+  lIsInterval, lParsedInterval, lIntervalExpired, lHasIntervalAnchor: Boolean;
   lSample: TCronScheduleClock;
   lClockKind: TCronScheduleClockKind;
   lPrepared: TCronSchedulePlan;
   lPlanState: TCronClockState;
   lBaseUtcMs, lDueUtcMs, lOldNextDueUtcMs, lOldResolveFromUtcMs, lOldDueBaseUtcMs: Int64;
-  lValidToUs, lAnchorUs: Int64;
-  lOldNextSchedule: TDateTime;
+  lValidToUs, lAnchorUs, lCandidateUs, lAnchorCandidateUs: Int64;
+  lOldNextSchedule, lAnchorValidFrom, lAnchorValidTo: TDateTime;
   lOldEventZone, lOldDueHostZone: ICronZoneRules;
   lOldContinuationKind: TCronContinuationKind;
   lFindResult: TFindNextScheduleResult;
@@ -4749,6 +4779,11 @@ begin
   lSample := Default(TCronScheduleClock);
   lIsInterval := IsCronIntervalPlan(aValue);
   lParsedInterval := False;
+  lHasIntervalAnchor := False;
+  lAnchorUs := 0;
+  lAnchorCandidateUs := 0;
+  lAnchorValidFrom := 0;
+  lAnchorValidTo := 0;
   lPrepared := nil;
   lOldEventZone := nil;
   lOldDueHostZone := nil;
@@ -4779,26 +4814,44 @@ begin
         end;
         lClockKind := CronBootstrapClockLocked;
       end;
-    until ScheduleClockReadyLocked(lClockKind, lSample);
-    if lIsInterval then
-    begin
-      // Stage ledger capacity and replacement anchor before mutating plan state
-      // or revoking detached tickets so an allocation or zone failure leaves the
-      // existing plan, wake, and detached journal intact.
-      if (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
-        fSettleEntries.Capacity := fSettleEntries.Count + 1;
-      lIntervalExpired := False;
-      lAnchorUs := 0;
-      if FEnabled and not fPendingDestroy then
+      if not ScheduleClockReadyLocked(lClockKind, lSample) then Continue;
+      if lIsInterval and FEnabled and not fPendingDestroy then
       begin
         lValidToUs := CronDateTimeToInstantUs(FValidTo);
-        if (lValidToUs > 0) and (lValidToUs < lSample.Clock.WallUs) then
-          lIntervalExpired := True
-        else
-          lAnchorUs := CronIntervalAnchorUs(
-            CronIntervalWindow(CronSystemZoneRules, FValidFrom, FValidTo),
-            lSample.Clock.UtcUs + Int64(lInterval.IntervalMs) * cCronUsPerMs);
-      end;
+        lIntervalExpired := (lValidToUs > 0) and (lValidToUs < lSample.Clock.WallUs);
+        if not lIntervalExpired then
+        begin
+          lCandidateUs := lSample.Clock.UtcUs + Int64(lInterval.IntervalMs) * cCronUsPerMs;
+          if not lHasIntervalAnchor or (lAnchorValidFrom <> FValidFrom) or
+            (lAnchorValidTo <> FValidTo) or (lAnchorCandidateUs <> lCandidateUs) then
+          begin
+            // Resolve replacement anchor outside fLock so timezone callbacks never
+            // run locked, then loop back to revalidate plan and validity bounds.
+            lAnchorValidFrom := FValidFrom;
+            lAnchorValidTo := FValidTo;
+            lAnchorCandidateUs := lCandidateUs;
+            fLock.Release;
+            try
+              lAnchorUs := CronIntervalAnchorUs(
+                CronIntervalWindow(CronSystemZoneRules, lAnchorValidFrom, lAnchorValidTo),
+                lAnchorCandidateUs);
+            finally
+              fLock.Acquire;
+            end;
+            lHasIntervalAnchor := True;
+            Continue;
+          end;
+        end;
+      end else
+        lIntervalExpired := False;
+      Break;
+    until False;
+    if lIsInterval then
+    begin
+      // Stage ledger capacity before mutating plan state or revoking detached tickets
+      // so an allocation failure leaves the existing plan, wake, and journal intact.
+      if (fSettleEntries.Count > 0) and (fSettleEntries.Capacity < fSettleEntries.Count + 1) then
+        fSettleEntries.Capacity := fSettleEntries.Count + 1;
       // Commit point: zero allocations in state updates below.
       fScheduleKind := TCronScheduleKind.Interval;
       fIntervalMs := lInterval.IntervalMs;
@@ -7971,9 +8024,9 @@ var
   lCronEvent: TmaxCronEvent;
   lCount: Integer;
   lIndex: Integer;
-  lCheckpointUs, lEarliestUtcUs, lSaveUtcUs, lSaveMonoUs, lSaveWallUs: Int64;
+  lCheckpointUs, lEarliestUtcUs, lSaveUtcUs, lSaveMonoUs, lSaveWallUs, lFallbackUtcUs: Int64;
   lSkippedSettledStarts: UInt64;
-  lClockCoherent, lHasNonDetachedUnsettled: Boolean;
+  lClockCoherent, lHasNonDetachedUnsettled, lNeedFallbackWall: Boolean;
   lDetachedDueUtcMs: TArray<Int64>;
   lEntryKinds: TArray<Byte>;
   lHostZone: ICronZoneRules;
@@ -7992,14 +8045,14 @@ begin
     Exit;
 
   lSnapshot := Snapshot;
-  // Resolve the host system time-zone rules outside all scheduler locks.
-  lHostZone := CronSystemZoneRules;
   SetLength(lStates, Length(lSnapshot));
   // P6-02b: one capture attempt sequence per save, shared by every event.
-  // Corrections after its final UTC2 belong to the documented after-save case.
+  // Capture one host-zone snapshot after clock sampling and reuse it across wall
+  // projection, eligibility checks, and absent-checkpoint fallback conversion.
   lClockCoherent := TryCapturePersistenceClock(lSaveUtcUs, lSaveMonoUs);
+  lHostZone := CronSystemZoneRules;
   lSaveWallUs := 0;
-  if lClockCoherent then lSaveWallUs := UtcUsToWallUs(lSaveUtcUs);
+  if lClockCoherent then lSaveWallUs := UtcUsToWallUsWithZone(lSaveUtcUs, lHostZone);
   lCount := 0;
   for lIndex := 0 to Length(lSnapshot) - 1 do
   begin
@@ -8023,6 +8076,8 @@ begin
       lEligibleInputs := nil;
       lEligibleResults := nil;
       lSkipEvent := False;
+      lNeedFallbackWall := False;
+      lFallbackUtcUs := 0;
       repeat
         lNeedEligibilityEval := False;
         lCronEvent.fLock.Acquire;
@@ -8127,8 +8182,11 @@ begin
                 // later than valid unfinished work; replay may contain duplicates.
                 lState.NextSchedule := CronInstantUsToDateTime(cCronUsPerMs);
                 if lState.ValidFrom > lState.NextSchedule then lState.NextSchedule := lState.ValidFrom;
-              end else
-                lState.NextSchedule := CronInstantUsToDateTime(UtcUsToWallUs(lEarliestUtcUs));
+              end else begin
+                // Convert fallback UTC timestamp to wall time outside fLock using lHostZone.
+                lNeedFallbackWall := True;
+                lFallbackUtcUs := lEarliestUtcUs;
+              end;
               lState.LastExecution := 0;
             end;
             lState.Enabled := lCronEvent.FEnabled or (lCronEvent.fAutomaticallyDisabled and
@@ -8157,6 +8215,8 @@ begin
       until not lNeedEligibilityEval;
       if lSkipEvent then
         Continue;
+      if lNeedFallbackWall then
+        lState.NextSchedule := CronInstantUsToDateTime(UtcUsToWallUsWithZone(lFallbackUtcUs, lHostZone));
     end else begin
       // Preserve the existing interface fallback for non-library events.
       lState.Name := lEvent.Name;

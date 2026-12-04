@@ -2298,7 +2298,7 @@ var
   lWorker: TThread;
   lHeadHold, lHeadEntered: TEvent;
   lSlotLockFree, lGateLockFree, lPendingLockFree, lGateHit, lSlotHit, lPendingHit, lManualOk: Boolean;
-  lHeadMode, lZoneProbeArmed, lZoneProbeHit, lZoneSawLockFree: Boolean;
+  lHeadMode, lZoneProbeArmed, lZoneProbeHit, lZoneSawLockFree, lShiftZoneOnUtc: Boolean;
 begin
   lBaseUtcUs := CronDateTimeToInstantUs(EncodeDate(2036, 6, 1)) + Int64(12) * 3600 * cCronUsPerSecond;
   SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
@@ -2800,6 +2800,278 @@ begin
       lCron.Free;
       lEvent := nil;
       lStore := nil;
+    end;
+
+    // Scenario L: SetEventPlan interval staging (with ValidFrom) and SaveScheduleState
+    // absent-checkpoint fallback must both resolve timezone periods outside fLock.
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 10000000;
+    lZoneProbeArmed := False;
+    lZoneProbeHit := False;
+    lZoneSawLockFree := True;
+    lEvent := nil;
+    lHeadHold := TEvent.Create(nil, True, False, '');
+    lHeadEntered := TEvent.Create(nil, True, False, '');
+    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+      CreateCronZone('scenario-l UTC', TCronFixedZoneSource.Create(0))));
+    lCron := TmaxCron.Create(ctPortable);
+    lStoreObj := TDispatchMemoryStore.Create;
+    lStore := lStoreObj;
+    try
+      lCron.ScheduleStore := lStore;
+      lEvent := lCron.AddInterval('plan-and-fallback-zone', 1000,
+        procedure(aSender: IMaxCronEvent)
+        begin
+          lHeadEntered.SetEvent;
+          lHeadHold.WaitFor(5000);
+        end, ivFixedRate);
+      lEvent.ValidFrom := CronInstantUsToDateTime(lBaseUtcUs);
+      lEvent.InvokeMode := imThread;
+      lEvent.OverlapMode := omSerialize;
+      lEvent.Run;
+
+      // Part L1: interval plan edit with nonzero ValidFrom must resolve anchor outside fLock.
+      SetCronSystemTimeZoneForTests(TZoneLockProbeTimeZone.Create(
+        procedure
+        var
+          lThread: TThread;
+          lDone: TEvent;
+          lFreeNow: Boolean;
+        begin
+          if not lZoneProbeArmed or (lEvent = nil) then Exit;
+          lZoneProbeHit := True;
+          lFreeNow := False;
+          lDone := TEvent.Create(nil, True, False, '');
+          try
+            lThread := TThread.CreateAnonymousThread(
+              procedure
+              begin
+                try
+                  lFreeNow := MaxCronEventLockAvailableForTests(lEvent);
+                finally
+                  lDone.SetEvent;
+                end;
+              end);
+            lThread.FreeOnTerminate := False;
+            try
+              lThread.Start;
+              Assert.AreEqual(TWaitResult.wrSignaled, lDone.WaitFor(3000),
+                'Scenario L1 zone lock witness timed out');
+              lThread.WaitFor;
+            finally
+              lThread.Free;
+            end;
+          finally
+            lDone.Free;
+          end;
+          if not lFreeNow then
+            lZoneSawLockFree := False;
+        end));
+      lZoneProbeArmed := True;
+      try
+        lEvent.EventPlan := '@every 2s';
+      finally
+        lZoneProbeArmed := False;
+      end;
+      Assert.IsTrue(lZoneProbeHit, 'Scenario L1 SetEventPlan did not exercise probe zone');
+      Assert.IsTrue(lZoneSawLockFree, 'Scenario L1 SetEventPlan invoked timezone callback under fLock');
+      Assert.AreEqual('@every 2s', lEvent.EventPlan, 'Scenario L1 replacement plan');
+
+      // Part L2: SaveScheduleState absent-checkpoint fallback (unfinished ordinary
+      // interval with C=0) must convert fallback UTC timestamp outside fLock.
+      SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+        CreateCronZone('scenario-l2 UTC', TCronFixedZoneSource.Create(0))));
+      lCron.Delete(lEvent);
+      lEvent := nil;
+      lEvent := lCron.AddInterval('fallback-zone-unlocked', 1000,
+        procedure(aSender: IMaxCronEvent)
+        begin
+          lHeadEntered.SetEvent;
+          lHeadHold.WaitFor(5000);
+        end, ivFixedRate);
+      lEvent.InvokeMode := imThread;
+      lEvent.OverlapMode := omSerialize;
+      lEvent.Run;
+      // Restore with absent checkpoint (CompletedThrough = 0) so C remains 0 while first callback is in flight.
+      lSeed := Default(TMaxCronPersistedEvent);
+      lSeed.Name := 'fallback-zone-unlocked';
+      lSeed.EventPlan := '@every 1s';
+      lSeed.Dialect := cdMaxCron;
+      lSeed.Enabled := True;
+      lSeed.InvokeMode := imThread;
+      lSeed.OverlapMode := omSerialize;
+      lSeed.NextSchedule := CronInstantUsToDateTime(lBaseUtcUs + cCronUsPerSecond);
+      lStoreObj.Save([lSeed]);
+      lEvent := nil;
+      Assert.IsTrue(lCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          lEvent := aTarget;
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              lHeadEntered.SetEvent;
+              lHeadHold.WaitFor(5000);
+            end;
+        end) = 1, 'Scenario L2 restore failed');
+      Inc(lUtcUs, cCronUsPerSecond);
+      Inc(lMonoUs, cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+        'Scenario L2 in-flight callback did not start');
+      lZoneProbeHit := False;
+      lZoneSawLockFree := True;
+      SetCronSystemTimeZoneForTests(TZoneLockProbeTimeZone.Create(
+        procedure
+        var
+          lThread: TThread;
+          lDone: TEvent;
+          lFreeNow: Boolean;
+        begin
+          if not lZoneProbeArmed or (lEvent = nil) then Exit;
+          lZoneProbeHit := True;
+          lFreeNow := False;
+          lDone := TEvent.Create(nil, True, False, '');
+          try
+            lThread := TThread.CreateAnonymousThread(
+              procedure
+              begin
+                try
+                  lFreeNow := MaxCronEventLockAvailableForTests(lEvent);
+                finally
+                  lDone.SetEvent;
+                end;
+              end);
+            lThread.FreeOnTerminate := False;
+            try
+              lThread.Start;
+              Assert.AreEqual(TWaitResult.wrSignaled, lDone.WaitFor(3000),
+                'Scenario L2 zone lock witness timed out');
+              lThread.WaitFor;
+            finally
+              lThread.Free;
+            end;
+          finally
+            lDone.Free;
+          end;
+          if not lFreeNow then
+            lZoneSawLockFree := False;
+        end));
+      lZoneProbeArmed := True;
+      try
+        lCron.SaveScheduleState;
+      finally
+        lZoneProbeArmed := False;
+      end;
+      lHeadHold.SetEvent;
+      Assert.IsTrue(lZoneProbeHit, 'Scenario L2 absent-checkpoint fallback did not exercise probe zone');
+      Assert.IsTrue(lZoneSawLockFree,
+        'Scenario L2 SaveScheduleState absent-checkpoint fallback invoked timezone callback under fLock');
+      Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario L2 saved row count');
+      Assert.IsTrue(lStoreObj.Saved[0].CompletedThrough = 0, 'Scenario L2 expected absent checkpoint');
+      Assert.IsTrue(lStoreObj.Saved[0].NextSchedule > 0, 'Scenario L2 fallback NextSchedule should be set');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario L shutdown');
+    finally
+      lZoneProbeArmed := False;
+      lHeadHold.SetEvent;
+      lCron.ScheduleStore := nil;
+      lCron.Shutdown(5000, spWait);
+      lCron.Free;
+      lEvent := nil;
+      lStore := nil;
+      lHeadHold.Free;
+      lHeadEntered.Free;
+    end;
+
+    // Scenario M: a host time-zone shift during SaveScheduleState clock capture while
+    // a callback is in flight must classify eligibility against the same post-shift
+    // host-zone snapshot used for wall projection so the started slot is journaled.
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 10000000;
+    lCalls := 0;
+    lShiftZoneOnUtc := False;
+    lHeadHold := TEvent.Create(nil, True, False, '');
+    lHeadEntered := TEvent.Create(nil, True, False, '');
+    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+      CreateCronZone('scenario-m UTC+0', TCronFixedZoneSource.Create(0))));
+    SetMaxCronUtcClockHook(
+      function: Int64
+      begin
+        if lShiftZoneOnUtc then
+        begin
+          lShiftZoneOnUtc := False;
+          // Shift host zone to UTC-2 during TryCapturePersistenceClock so 12:00:01 UTC
+          // projects to 10:00:01 local (< ValidFrom 12:00:00).
+          SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+            CreateCronZone('scenario-m UTC-2', TCronFixedZoneSource.Create(-2 * 3600 * 1000))));
+        end;
+        Result := lUtcUs;
+      end);
+    lCron := TmaxCron.Create(ctPortable);
+    lRestoredCron := TmaxCron.Create(ctPortable);
+    lStoreObj := TDispatchMemoryStore.Create;
+    lStore := lStoreObj;
+    try
+      lCron.ScheduleStore := lStore;
+      lEvent := lCron.AddInterval('zone-shift-save', 1000,
+        procedure(aSender: IMaxCronEvent)
+        begin
+          lHeadEntered.SetEvent;
+          lHeadHold.WaitFor(5000);
+        end, ivFixedRate);
+      lEvent.ValidFrom := CronInstantUsToDateTime(lBaseUtcUs);
+      lEvent.InvokeMode := imThread;
+      lEvent.OverlapMode := omSerialize;
+      lEvent.Run;
+      Inc(lUtcUs, cCronUsPerSecond);
+      Inc(lMonoUs, cCronUsPerSecond);
+      lCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+        'Scenario M in-flight callback did not start');
+
+      // Trigger the host-zone shift inside SaveScheduleState's clock capture.
+      lShiftZoneOnUtc := True;
+      lCron.SaveScheduleState;
+      lHeadHold.SetEvent;
+      Assert.IsFalse(lShiftZoneOnUtc, 'Scenario M host-zone shift hook did not fire during save clock capture');
+      Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario M saved row count');
+      Assert.AreEqual(1, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
+        'Scenario M host-zone shift during save clock capture omitted in-flight occurrence from detached journal');
+      Assert.AreEqual((lBaseUtcUs + cCronUsPerSecond) div cCronUsPerMs,
+        lStoreObj.Saved[0].DetachedIntervalDueUtcMs[0],
+        'Scenario M journaled slot should match in-flight occurrence');
+
+      // Restore in the shifted UTC-2 zone and verify the in-flight slot replays even though
+      // ordinary scheduling is pushed forward to 14:00:00 UTC (12:00:00 local).
+      lRestoredCron.ScheduleStore := lStore;
+      Assert.IsTrue(lRestoredCron.RestoreScheduleState(True,
+        procedure(const aTarget: IMaxCronEvent; const aRow: TMaxCronPersistedEvent)
+        begin
+          aTarget.InvokeMode := imMainThread;
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              TInterlocked.Increment(lCalls);
+            end;
+        end) = 1, 'Scenario M restore failed');
+      lRestoredCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
+        'Scenario M restored event in shifted UTC-2 zone must replay the in-flight occurrence');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario M source shutdown');
+      Assert.IsTrue(lRestoredCron.Shutdown(5000, spWait), 'Scenario M restored shutdown');
+    finally
+      lShiftZoneOnUtc := False;
+      lHeadHold.SetEvent;
+      lCron.ScheduleStore := nil;
+      lRestoredCron.ScheduleStore := nil;
+      lCron.Shutdown(5000, spWait);
+      lRestoredCron.Shutdown(5000, spWait);
+      lCron.Free;
+      lRestoredCron.Free;
+      lEvent := nil;
+      lStore := nil;
+      lHeadHold.Free;
+      lHeadEntered.Free;
     end;
   finally
     SetMaxCronUtcClockHook(nil);
