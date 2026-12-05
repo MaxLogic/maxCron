@@ -1618,7 +1618,7 @@ type
       const aBatchOverlap: TmaxCronOverlapMode = TmaxCronOverlapMode.omAllowOverlap;
       const aBatchInlineId: UInt64 = 0): UInt64;
     function CollectSaveEligibilityInputsLocked(const aStartIndex: Integer;
-      out aValidFrom, aValidTo: TDateTime; out aIntervalMs: Cardinal; out aRunGen: UInt64;
+      out aValidFrom, aValidTo: TDateTime; out aIntervalMs: Cardinal;
       out aInputs: TArray<TCronSaveEligibilityInput>): Boolean;
     function ClassifySettleEntryLocked(const aIndex: Integer;
       const aPrecomputedEligible: TCronSaveEligibilityCache): Byte;
@@ -3671,7 +3671,7 @@ const
   cSettleEntryExpiredIneligible = 2;
 
 function TmaxCronEvent.CollectSaveEligibilityInputsLocked(const aStartIndex: Integer;
-  out aValidFrom, aValidTo: TDateTime; out aIntervalMs: Cardinal; out aRunGen: UInt64;
+  out aValidFrom, aValidTo: TDateTime; out aIntervalMs: Cardinal;
   out aInputs: TArray<TCronSaveEligibilityInput>): Boolean;
 var
   i, lEntryCount, lTailCount: Integer;
@@ -3681,7 +3681,6 @@ begin
   aValidFrom := FValidFrom;
   aValidTo := FValidTo;
   aIntervalMs := fIntervalMs;
-  aRunGen := fIntervalRunGeneration;
   lEntryCount := fSettleEntries.Count;
   aInputs := nil;
   if (fScheduleKind <> TCronScheduleKind.Interval) or
@@ -3693,8 +3692,7 @@ begin
     TInterlocked.Increment(gMaxCronSaveEligibilityCountsForTests.EntriesScanned);
     {$ENDIF}
     lEntry := fSettleEntries[i];
-    if lEntry.Settled or lEntry.DetachedReplay or (lEntry.IntervalGeneration = 0) or
-      (lEntry.IntervalGeneration <> aRunGen) then Continue;
+    if lEntry.Settled or lEntry.DetachedReplay or (lEntry.IntervalGeneration = 0) then Continue;
     if not Result then
     begin
       SetLength(aInputs, lTailCount);
@@ -9843,7 +9841,6 @@ var
   lCachedScheduleKind: TmaxCronEvent.TCronScheduleKind;
   lCachedValidFrom, lCachedValidTo: TDateTime;
   lCachedIntervalMs: Cardinal;
-  lCachedRunGen: UInt64;
   lStartIndex, lEligIdx: Integer;
   lHasEligibleCache, lConfigChanged, lNeedEligibilityEval, lSkipEvent: Boolean;
   lEligibleInputs: TArray<TCronSaveEligibilityInput>;
@@ -9886,7 +9883,6 @@ begin
       lCachedValidFrom := 0;
       lCachedValidTo := 0;
       lCachedIntervalMs := 0;
-      lCachedRunGen := 0;
       lEligibleInputs := nil;
       lEligibleCache.Reset(0);
       lSkipEvent := False;
@@ -9903,8 +9899,7 @@ begin
             (lCachedScheduleKind <> lCronEvent.fScheduleKind) or
             (lCachedValidFrom <> lCronEvent.FValidFrom) or
             (lCachedValidTo <> lCronEvent.FValidTo) or
-            (lCachedIntervalMs <> lCronEvent.fIntervalMs) or
-            (lCachedRunGen <> lCronEvent.fIntervalRunGeneration);
+            (lCachedIntervalMs <> lCronEvent.fIntervalMs);
           if lConfigChanged then
           begin
             lCachedScheduleKind := lCronEvent.fScheduleKind;
@@ -9921,7 +9916,7 @@ begin
           if lConfigChanged or (lStartIndex < lCronEvent.fSettleEntries.Count) then
           begin
             if lCronEvent.CollectSaveEligibilityInputsLocked(lStartIndex,
-              lCachedValidFrom, lCachedValidTo, lCachedIntervalMs, lCachedRunGen,
+              lCachedValidFrom, lCachedValidTo, lCachedIntervalMs,
               lEligibleInputs) then
             begin
               lNeedEligibilityEval := True;

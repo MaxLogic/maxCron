@@ -92,6 +92,8 @@ type
     function MeasureFixedRateUnsettledHeadTicks(const aTickCount: Integer): Int64;
     procedure MeasureSaveEligibilityRetryWork(const aInitialTicks, aRetryAppends: Integer;
       out aCounts: TMaxCronSaveEligibilityCountsForTests; out aRow: TMaxCronPersistedEvent);
+    procedure MeasureFixedDelaySaveEligibilityRetryWork(const aInitialCycles, aRetryCycles: Integer;
+      out aCounts: TMaxCronSaveEligibilityCountsForTests; out aRow, aFreshRow: TMaxCronPersistedEvent);
   public
     [Test] procedure LedgerPrefixAndStaleTickets;
     [Test] procedure SavedDispatchWindow;
@@ -232,6 +234,7 @@ type
     [Test] procedure RetainedHandlePreservesNextScheduleAfterDeleteAndFree;
     [Test] procedure HeapContinuationRebuildInterleaving;
     [Test] procedure SaveEligibilityRetryScalingAndAlignment;
+    [Test] procedure FixedDelaySaveEligibilityRetryScaling;
   end;
 
 implementation
@@ -7767,6 +7770,29 @@ begin
   Assert.AreEqual(0, GetMaxCronLiveExecutionsForTests(aCron), aMessage);
 end;
 
+procedure WaitCompletedThroughAtLeast(const aEvent: IMaxCronEvent; const aTargetUs: Int64;
+  const aMessage: string);
+const
+  cTimeoutMs = 30000;
+var
+  lWatch: TStopwatch;
+  lActualUs: Int64;
+begin
+  lWatch := TStopwatch.StartNew;
+  lActualUs := GetMaxCronCompletedThroughForTests(aEvent);
+  while (lActualUs < aTargetUs) and (lWatch.ElapsedMilliseconds < cTimeoutMs) do
+  begin
+    if lWatch.ElapsedMilliseconds < 10 then
+      TThread.Yield
+    else
+      TThread.Sleep(1);
+    lActualUs := GetMaxCronCompletedThroughForTests(aEvent);
+  end;
+  Assert.IsTrue(lActualUs >= aTargetUs,
+    Format('%s (expected >= %d, actual=%d after %d ms)',
+      [aMessage, aTargetUs, lActualUs, lWatch.ElapsedMilliseconds]));
+end;
+
 procedure TTestRestartCatchUp.MeasureSaveEligibilityRetryWork(const aInitialTicks, aRetryAppends: Integer;
   out aCounts: TMaxCronSaveEligibilityCountsForTests; out aRow: TMaxCronPersistedEvent);
 var
@@ -7934,8 +7960,7 @@ begin
           // Drain head slot +1s (HeadSeq 1->2) and append tail slot +4s.
           lRelease[1].SetEvent;
           Assert.IsTrue(lFinished[1].WaitFor(10000) = wrSignaled, 'Slot 1 finished');
-          while GetMaxCronCompletedThroughForTests(fEvent) < fBase + 1000000 do
-            TThread.Yield;
+          WaitCompletedThroughAtLeast(fEvent, fBase + 1000000, 'Slot 1 CompletedThrough advanced');
           Advance(1000000);
           Assert.IsTrue(lEntered[4].WaitFor(10000) = wrSignaled, 'Slot 4 entered');
         end else if aPass = 1 then
@@ -7943,8 +7968,7 @@ begin
           // Drain head slot +2s (HeadSeq 2->3) and advance past ValidTo (+6s) to fire +5s and expire.
           lRelease[2].SetEvent;
           Assert.IsTrue(lFinished[2].WaitFor(10000) = wrSignaled, 'Slot 2 finished');
-          while GetMaxCronCompletedThroughForTests(fEvent) < fBase + 2000000 do
-            TThread.Yield;
+          WaitCompletedThroughAtLeast(fEvent, fBase + 2000000, 'Slot 2 CompletedThrough advanced');
           Advance(2000000);
           Assert.IsTrue(lEntered[5].WaitFor(10000) = wrSignaled, 'Slot 5 entered');
         end else if aPass = 2 then
@@ -7952,8 +7976,7 @@ begin
           // Drain head slot +3s with NO tail append (HeadSeq 3->4): must finish with 0 extra scans.
           lRelease[3].SetEvent;
           Assert.IsTrue(lFinished[3].WaitFor(10000) = wrSignaled, 'Slot 3 finished');
-          while GetMaxCronCompletedThroughForTests(fEvent) < fBase + 3000000 do
-            TThread.Yield;
+          WaitCompletedThroughAtLeast(fEvent, fBase + 3000000, 'Slot 3 CompletedThrough advanced');
         end;
       end);
     try
@@ -8068,6 +8091,199 @@ begin
     Finish;
     lPublished.Free;
   end;
+end;
+
+procedure TTestRestartCatchUp.MeasureFixedDelaySaveEligibilityRetryWork(const aInitialCycles, aRetryCycles: Integer;
+  out aCounts: TMaxCronSaveEligibilityCountsForTests; out aRow, aFreshRow: TMaxCronPersistedEvent);
+const
+  cTimeoutMs = 30000;
+var
+  lPinEntered, lPinRelease, lTickReq, lTickDone: TEvent;
+  lTicker: TThread;
+  lStopWorker: Boolean;
+  lTickError: string;
+  lTickTargetUs, lPinSlotUs, lLastCompletedUs: Int64;
+  lFixedDelayCallbacks, lExpectedCallbacks, i: Integer;
+  lWatch: TStopwatch;
+begin
+  aCounts := Default(TMaxCronSaveEligibilityCountsForTests);
+  aRow := Default(TMaxCronPersistedEvent);
+  aFreshRow := Default(TMaxCronPersistedEvent);
+  Start;
+  lPinEntered := TEvent.Create(nil, True, False, '');
+  lPinRelease := TEvent.Create(nil, True, False, '');
+  lTickReq := TEvent.Create(nil, False, False, '');
+  lTickDone := TEvent.Create(nil, False, False, '');
+  lTicker := nil;
+  lStopWorker := False;
+  lTickError := '';
+  lTickTargetUs := 0;
+  lFixedDelayCallbacks := 0;
+  lPinSlotUs := fBase + 1000000;
+  try
+    lTicker := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        while lTickReq.WaitFor(cTimeoutMs) = wrSignaled do
+        begin
+          if lStopWorker then
+            Break;
+          try
+            fCron.TickAtUtcUs(lTickTargetUs);
+          except
+            on E: Exception do
+              lTickError := E.ClassName + ': ' + E.Message;
+          end;
+          lTickDone.SetEvent;
+        end;
+      end);
+    lTicker.FreeOnTerminate := False;
+    lTicker.Start;
+
+    fEvent.EventPlan := '@every 1s';
+    fEvent.InvokeMode := imThread;
+    fEvent.OverlapMode := omAllowOverlap;
+    fEvent.ValidFrom := CronInstantUsToDateTime(fBase);
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + Int64(aInitialCycles + aRetryCycles + 20) * 1000000);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lUtcUs, lMonoUs: Int64;
+      begin
+        Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+        if lUtcUs = lPinSlotUs then
+        begin
+          lPinEntered.SetEvent;
+          lPinRelease.WaitFor(cTimeoutMs);
+        end else
+          Inc(lFixedDelayCallbacks);
+      end;
+    fEvent.Run;
+
+    // Pin the settle ring head with a started prior-plan callback.
+    Advance(1000000);
+    Assert.IsTrue(lPinEntered.WaitFor(10000) = wrSignaled, 'Prior-plan head callback entered');
+
+    // Replace with a fixed-delay plan while keeping OverlapMode = omAllowOverlap; no further config edits.
+    fEvent.EventPlan := '@every 1s fixed-delay';
+    fEvent.InvokeMode := imMainThread;
+
+    // Grow the pinned settle ring with completed fixed-delay cycles (each increments fIntervalRunGeneration).
+    for i := 1 to aInitialCycles do
+      Advance(1000000);
+    Assert.AreEqual(aInitialCycles, lFixedDelayCallbacks, 'Initial fixed-delay cycles completed');
+
+    // Dispatch one unsettled current-generation fixed-delay occurrence from a worker thread so it stays queued.
+    Inc(fNow, 1000000);
+    Inc(fMono, 1000000);
+    lTickTargetUs := fNow;
+    lTickError := '';
+    lTickReq.SetEvent;
+    Assert.IsTrue(lTickDone.WaitFor(10000) = wrSignaled, 'Initial worker fixed-delay tick completed');
+    Assert.AreEqual('', lTickError, 'Initial worker fixed-delay tick succeeded');
+    Assert.AreEqual(aInitialCycles, lFixedDelayCallbacks, 'Queued fixed-delay occurrence waits on main thread');
+
+    ResetMaxCronSaveEligibilityCountsForTests;
+    SetMaxCronSaveEligibilityEvalHook(
+      procedure(const aEvent: IMaxCronEvent; const aPass: Integer)
+      begin
+        if aPass < aRetryCycles then
+        begin
+          // Complete the queued fixed-delay callback (rearming the timer), then dispatch the next generation.
+          lExpectedCallbacks := aInitialCycles + aPass + 1;
+          lWatch := TStopwatch.StartNew;
+          while (lFixedDelayCallbacks < lExpectedCallbacks) and (lWatch.ElapsedMilliseconds < cTimeoutMs) do
+            CheckSynchronize(10);
+          Assert.AreEqual(lExpectedCallbacks, lFixedDelayCallbacks,
+            'Queued fixed-delay callback must complete before next retry dispatch');
+          Inc(fNow, 1000000);
+          Inc(fMono, 1000000);
+          lTickTargetUs := fNow;
+          lTickError := '';
+          lTickReq.SetEvent;
+          Assert.IsTrue(lTickDone.WaitFor(10000) = wrSignaled, 'Retry worker fixed-delay tick completed');
+          Assert.AreEqual('', lTickError, 'Retry worker fixed-delay tick succeeded');
+        end;
+      end);
+    try
+      aRow := Saved;
+    finally
+      SetMaxCronSaveEligibilityEvalHook(nil);
+    end;
+    aCounts := GetMaxCronSaveEligibilityCountsForTests;
+
+    // Capture a fresh zero-retry save in the exact same live state to verify identical classification/journal.
+    aFreshRow := Saved;
+
+    lLastCompletedUs := fNow - 1000000;
+    Assert.AreEqual(fEvent.Name, aRow.Name, 'Fixed-delay save must emit event row');
+    Assert.IsTrue(aRow.Enabled, 'Active fixed-delay event with unsettled tail stays enabled');
+    Assert.AreEqual<Int64>(lLastCompletedUs, CronDateTimeToInstantUs(aRow.CompletedThrough),
+      'CompletedThrough advances past detached prior-plan head to last completed fixed-delay run');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, aRow.DetachedIntervalJournalVersion,
+      'Pinned prior-plan callback emits detached journal');
+    AssertIntervalSlots([lPinSlotUs div cCronUsPerMs], aRow.DetachedIntervalDueUtcMs,
+      'Detached journal contains only the pinned prior-plan callback');
+    Assert.AreEqual<Int64>(aRetryCycles + 1, aCounts.EvalPasses,
+      'Each fixed-delay retry triggers one evaluation pass');
+
+    Assert.AreEqual(aFreshRow.Enabled, aRow.Enabled, 'Retry save Enabled matches fresh save');
+    Assert.AreEqual<Int64>(CronDateTimeToInstantUs(aFreshRow.CompletedThrough),
+      CronDateTimeToInstantUs(aRow.CompletedThrough), 'Retry save CompletedThrough matches fresh save');
+    Assert.AreEqual<Int64>(CronDateTimeToInstantUs(aFreshRow.NextSchedule),
+      CronDateTimeToInstantUs(aRow.NextSchedule), 'Retry save NextSchedule matches fresh save');
+    Assert.AreEqual(aFreshRow.DetachedIntervalJournalVersion, aRow.DetachedIntervalJournalVersion,
+      'Retry save journal version matches fresh save');
+    AssertIntervalSlots(aFreshRow.DetachedIntervalDueUtcMs, aRow.DetachedIntervalDueUtcMs,
+      'Retry save detached journal matches fresh save');
+
+    // Drain the final queued fixed-delay occurrence before teardown.
+    lExpectedCallbacks := aInitialCycles + aRetryCycles + 1;
+    lWatch := TStopwatch.StartNew;
+    while (lFixedDelayCallbacks < lExpectedCallbacks) and (lWatch.ElapsedMilliseconds < cTimeoutMs) do
+      CheckSynchronize(10);
+    Assert.AreEqual(lExpectedCallbacks, lFixedDelayCallbacks, 'Final queued fixed-delay occurrence drained');
+  finally
+    SetMaxCronSaveEligibilityEvalHook(nil);
+    lPinRelease.SetEvent;
+    if lTicker <> nil then
+    begin
+      lStopWorker := True;
+      lTickReq.SetEvent;
+      lTicker.WaitFor;
+      lTicker.Free;
+    end;
+    while CheckSynchronize(0) do
+    begin
+      // Drain any residual main-thread callbacks before teardown.
+    end;
+    WaitLiveExecutionsDrain(fCron, 'Fixed-delay scaling cleanup drain');
+    Finish;
+    lPinEntered.Free;
+    lPinRelease.Free;
+    lTickReq.Free;
+    lTickDone.Free;
+  end;
+end;
+
+procedure TTestRestartCatchUp.FixedDelaySaveEligibilityRetryScaling;
+const
+  cSmall = 16;
+  cLarge = 128;
+var
+  lSmallCounts, lLargeCounts: TMaxCronSaveEligibilityCountsForTests;
+  lSmallRow, lSmallFresh, lLargeRow, lLargeFresh: TMaxCronPersistedEvent;
+begin
+  MeasureFixedDelaySaveEligibilityRetryWork(cSmall, cSmall, lSmallCounts, lSmallRow, lSmallFresh);
+  MeasureFixedDelaySaveEligibilityRetryWork(cLarge, cLarge, lLargeCounts, lLargeRow, lLargeFresh);
+  Assert.IsTrue(lSmallCounts.EntriesScanned > 0, 'Small fixed-delay run must scan settle entries');
+  Assert.IsTrue(lSmallCounts.SlotsEvaluated > 0, 'Small fixed-delay run must evaluate eligibility slots');
+  Assert.IsTrue(lLargeCounts.EntriesScanned <= lSmallCounts.EntriesScanned * 12,
+    Format('Fixed-delay lock-held eligibility scans must grow linearly with 8x scale (small=%d, large=%d)',
+      [lSmallCounts.EntriesScanned, lLargeCounts.EntriesScanned]));
+  Assert.IsTrue(lLargeCounts.SlotsEvaluated <= lSmallCounts.SlotsEvaluated * 12,
+    Format('Fixed-delay unlocked eligibility evaluations must grow linearly with 8x scale (small=%d, large=%d)',
+      [lSmallCounts.SlotsEvaluated, lLargeCounts.SlotsEvaluated]));
 end;
 
 end.
