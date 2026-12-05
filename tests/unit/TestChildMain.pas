@@ -1937,19 +1937,24 @@ begin
         WriteChildLog(aDirectory, Format('ordinal=%d head entry timed out', [lOrdinal]));
         Halt(1);
       end;
-      // Fill fPendingExecutions to exact capacity (0 -> 1 -> 3, Count = Capacity = 3).
-      if not lEvent.RunNow or not lEvent.RunNow or not lEvent.RunNow then
+      // Fill fPendingExecutions to exact initial ring capacity (0 -> 4, Count = Capacity = 4).
+      if not lEvent.RunNow or not lEvent.RunNow or not lEvent.RunNow or not lEvent.RunNow then
       begin
         WriteChildLog(aDirectory, Format('ordinal=%d follower fill RunNow returned False', [lOrdinal]));
         Exit(1);
       end;
-      // Release head so Follower #1 dequeues and promotes, leaving Count = 2 < Capacity = 3
-      // with FLow = 1 and FHigh = 3 in FPC TQueue<T>.
+      // Release head so Follower #1 dequeues and promotes (fHead = 1, Count = 3),
+      // then refill the wrapped slot so the next follower must grow the wrapped ring.
       lHeadHold.SetEvent;
       if lPromotedEntered.WaitFor(5000) <> TWaitResult.wrSignaled then
       begin
         WriteChildLog(aDirectory, Format('ordinal=%d promoted entry timed out', [lOrdinal]));
         Halt(1);
+      end;
+      if not lEvent.RunNow then
+      begin
+        WriteChildLog(aDirectory, Format('ordinal=%d wrapped refill RunNow returned False', [lOrdinal]));
+        Exit(1);
       end;
       gAllocOrdinal := lOrdinal;
       gAllocCount := 0;
@@ -1992,7 +1997,7 @@ begin
         WriteChildLog(aDirectory, Format('ordinal=%d Shutdown(spWait) timed out (leaked live pin)', [lOrdinal]));
         Exit(1);
       end;
-      lExpectedCalls := 4 + Ord(not lCaught);
+      lExpectedCalls := 6 + Ord(not lCaught);
       if TInterlocked.CompareExchange(lCompletedCount, 0, 0) <> lExpectedCalls then
       begin
         WriteChildLog(aDirectory, Format('ordinal=%d expected %d calls, got %d',
@@ -2023,7 +2028,7 @@ begin
   {$IFDEF FPC}
   if not lSawFailure then
   begin
-    WriteChildLog(aDirectory, 'expected FPC TQueue.Enqueue growth failure after promotion, none observed');
+    WriteChildLog(aDirectory, 'expected wrapped follower queue growth failure after promotion, none observed');
     Exit(1);
   end;
   {$ENDIF}

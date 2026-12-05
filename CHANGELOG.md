@@ -58,6 +58,7 @@ All notable user-visible changes to this project will be documented in this file
 - Reorganized the README around using the library, with a console quick start and corrected examples. Build, test and benchmark documentation moved to `DEVELOPMENT.md`.
 
 ### Fixed
+- Saving serialized `RunNow` backlogs and advancing fixed-rate intervals behind an unfinished callback stay linear, live serialize-coalesce replay no longer retains completed executions on FPC, and retained event handles preserve `NextSchedule` after `Delete` or scheduler `Free`.
 - Large detached interval journals replay in serialized order without repeatedly moving pending tickets. Saving expired coalescing batches rotates the queued followers without repeatedly copying them.
 - Replacing or clearing `RunCoordinator` releases the previous coordinator outside scheduler locks after in-flight recovery commits drain.
 - `Delete(Event)` performs interface lookup on caller-supplied handles before acquiring the scheduler registry lock.

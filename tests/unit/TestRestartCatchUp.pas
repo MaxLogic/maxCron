@@ -88,6 +88,8 @@ type
     procedure CoherentSaveClockProperty(const aEngine: string);
     procedure SaveWideClockProperty(const aEngine: string);
     procedure SaveWideLegacyClockProperty(const aEngine: string);
+    function MeasureSerializedRunNowSave(const aFollowers: Integer; const aDrainCallbacks: Boolean): Int64;
+    function MeasureFixedRateUnsettledHeadTicks(const aTickCount: Integer): Int64;
   public
     [Test] procedure LedgerPrefixAndStaleTickets;
     [Test] procedure SavedDispatchWindow;
@@ -222,6 +224,10 @@ type
     [Test] procedure DetachedJournalValidationAndLegacyFallback;
     [Test] procedure SerializedDetachedReplayScaling;
     [Test] procedure ExpiringCoalescingJournalScaling;
+    [Test] procedure SerializedRunNowSaveScaling;
+    [Test] procedure FixedRateUnsettledHeadTickScaling;
+    [Test] procedure LiveSerializeCoalesceReplayZeroLeak;
+    [Test] procedure RetainedHandlePreservesNextScheduleAfterDeleteAndFree;
     [Test] procedure HeapContinuationRebuildInterleaving;
   end;
 
@@ -5327,6 +5333,312 @@ begin
   end;
   // Both the pending queue and selected batch grow 8x. A whole-queue shift scales 64x.
   AssertJournalScaling('Expiring coalescing journal save', lSmall, lLarge, 24);
+end;
+
+function TTestRestartCatchUp.MeasureSerializedRunNowSave(const aFollowers: Integer;
+  const aDrainCallbacks: Boolean): Int64;
+var
+  lSaved: TMaxCronPersistedEvent;
+  lPublisher: TThread;
+  lPublished: TEvent;
+  lCallbacks, lQueued: Integer;
+  lStartTicks: Int64;
+begin
+  Start;
+  lPublished := TEvent.Create(nil, True, False, '');
+  lPublisher := nil;
+  try
+    fEvent.EventPlan := '@every 1h';
+    fEvent.OverlapMode := omSerialize;
+    lCallbacks := 0;
+    lQueued := 0;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lCallbacks);
+      end;
+    fEvent.Run;
+
+    // Queue the head and aFollowers manual RunNow followers from a worker thread so the
+    // main-thread head stays held before CheckSynchronize while fManualReserved holds N+1 entries.
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      var
+        k: Integer;
+      begin
+        try
+          for k := 0 to aFollowers do
+          begin
+            if fEvent.RunNow then
+              Inc(lQueued);
+          end;
+        finally
+          lPublished.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    Assert.IsTrue(lPublished.WaitFor(30000) = wrSignaled, 'Serialized RunNow worker completed');
+    Assert.AreEqual(aFollowers + 1, lQueued, 'Every unlimited omSerialize RunNow must be admitted');
+    Assert.AreEqual(0, lCallbacks, 'Queued RunNow head must wait for main-thread pump');
+
+    lStartTicks := TStopwatch.GetTimeStamp;
+    lSaved := Saved;
+    Result := TStopwatch.GetTimeStamp - lStartTicks;
+
+    Assert.IsTrue(lSaved.Enabled, 'Saved RunNow event must remain enabled');
+    Assert.AreEqual(0, lSaved.DetachedIntervalJournalVersion, 'Manual RunNow backlog must not write detached journal');
+
+    if aDrainCallbacks then
+    begin
+      while lCallbacks < aFollowers + 1 do
+      begin
+        if not CheckSynchronize(10) then
+          Break;
+      end;
+      Assert.AreEqual(aFollowers + 1, lCallbacks, 'Every serialized RunNow callback must complete');
+    end;
+  finally
+    if lPublisher <> nil then
+    begin
+      lPublisher.WaitFor;
+      lPublisher.Free;
+    end;
+    while CheckSynchronize(0) do
+    begin
+      // Drain any queued main-thread callback before teardown.
+    end;
+    Finish;
+    lPublished.Free;
+  end;
+end;
+
+procedure TTestRestartCatchUp.SerializedRunNowSaveScaling;
+const
+  cSmall = 1000;
+  cLarge = 8000;
+var
+  lSmall, lLarge: array[0..2] of Int64;
+  i: Integer;
+begin
+  // Check full RunNow execution drain on a small backlog first.
+  MeasureSerializedRunNowSave(5, True);
+  for i := 0 to High(lSmall) do
+  begin
+    lSmall[i] := MeasureSerializedRunNowSave(cSmall, False);
+    lLarge[i] := MeasureSerializedRunNowSave(cLarge, False);
+  end;
+  // 8x RunNow followers; linear membership scales ~8x while O(N^2) IndexOf scales ~64x.
+  AssertJournalScaling('Serialized RunNow save', lSmall, lLarge, 24);
+end;
+
+function TTestRestartCatchUp.MeasureFixedRateUnsettledHeadTicks(const aTickCount: Integer): Int64;
+var
+  lPublisher: TThread;
+  lPublished: TEvent;
+  lCallbacks, j: Integer;
+  lStartTicks: Int64;
+begin
+  Start;
+  lPublished := TEvent.Create(nil, True, False, '');
+  lPublisher := nil;
+  try
+    fEvent.EventPlan := '@every 1ms';
+    fEvent.OverlapMode := omSkipIfRunning;
+    lCallbacks := 0;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lCallbacks);
+      end;
+    fEvent.Run;
+
+    // Queue the first occurrence on the main thread from a worker so it stays unsettled
+    // and blocks settlement-ring prefix removal while subsequent ticks advance one by one.
+    Inc(fNow, cCronUsPerMs);
+    Inc(fMono, cCronUsPerMs);
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          fCron.TickAtUtcUs(fNow);
+        finally
+          lPublished.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'Initial fixed-rate tick completed');
+    Assert.AreEqual(0, lCallbacks, 'First callback must stay queued and unsettled');
+
+    lStartTicks := TStopwatch.GetTimeStamp;
+    for j := 1 to aTickCount do
+      Advance(cCronUsPerMs);
+    Result := TStopwatch.GetTimeStamp - lStartTicks;
+
+    Assert.AreEqual(0, lCallbacks, 'Head callback must remain unfinished during tick loop');
+    while lCallbacks < 1 do
+    begin
+      if not CheckSynchronize(10) then
+        Break;
+    end;
+    Assert.AreEqual(1, lCallbacks, 'Head callback must complete once pumped');
+    Assert.AreEqual<Int64>(fBase + Int64(aTickCount + 1) * cCronUsPerMs,
+      GetMaxCronCompletedThroughForTests(fEvent),
+      'Completing the unsettled head must drain the entire settlement prefix');
+  finally
+    if lPublisher <> nil then
+    begin
+      lPublisher.WaitFor;
+      lPublisher.Free;
+    end;
+    while CheckSynchronize(0) do
+    begin
+      // Drain any residual main-thread callback before Finish.
+    end;
+    Finish;
+    lPublished.Free;
+  end;
+end;
+
+procedure TTestRestartCatchUp.FixedRateUnsettledHeadTickScaling;
+const
+  cSmall = 2000;
+  cLarge = 16000;
+var
+  lSmall, lLarge: array[0..2] of Int64;
+  i: Integer;
+begin
+  MeasureFixedRateUnsettledHeadTicks(5);
+  for i := 0 to High(lSmall) do
+  begin
+    lSmall[i] := MeasureFixedRateUnsettledHeadTicks(cSmall);
+    lLarge[i] := MeasureFixedRateUnsettledHeadTicks(cLarge);
+  end;
+  // 8x ticks with an unsettled head; geometric reservation scales ~8x while Count+1 realloc scales ~64x.
+  AssertJournalScaling('Fixed-rate unsettled-head ticks', lSmall, lLarge, 24);
+end;
+
+procedure TTestRestartCatchUp.LiveSerializeCoalesceReplayZeroLeak;
+const
+  cFollowers = 500;
+  cSelected = 600;
+var
+  lPublisher: TThread;
+  lPublished: TEvent;
+  lSlots: TArray<Int64>;
+  lCallbacks, j: Integer;
+  lExpectedFirst: Int64;
+begin
+  Start;
+  lPublished := TEvent.Create(nil, True, False, '');
+  lPublisher := nil;
+  try
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := Cardinal(1 + cFollowers + cSelected);
+    fEvent.EventPlan := '@every 1ms';
+    fEvent.OverlapMode := omSerialize;
+    lCallbacks := 0;
+    SetLength(lSlots, 1 + cFollowers);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lRun: TMaxCronRunInfo;
+      begin
+        if not TryGetCurrentCronRun(lRun) then
+          raise Exception.Create('Live serialize-coalesce callback missing run info');
+        if lCallbacks < Length(lSlots) then
+          lSlots[lCallbacks] := lRun.ScheduledUtcUs;
+        Inc(lCallbacks);
+      end;
+    fEvent.Run;
+
+    Inc(fNow, Int64(1 + cFollowers) * cCronUsPerMs);
+    Inc(fMono, Int64(1 + cFollowers) * cCronUsPerMs);
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          fCron.TickAtUtcUs(fNow);
+        finally
+          lPublished.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'Initial serialized backlog worker completed');
+    Assert.AreEqual(0, lCallbacks, 'Head callback must remain queued before coalescing');
+
+    // Switch to omSerializeCoalesce and rotate live pending followers enough times to
+    // trigger queue wrap/compaction, then pump every surviving execution to completion.
+    fEvent.OverlapMode := omSerializeCoalesce;
+    Advance(Int64(cSelected) * cCronUsPerMs);
+    Assert.AreEqual(0, lCallbacks, 'Coalesced rotations must leave head queued until pumped');
+
+    while lCallbacks < 1 + cFollowers do
+    begin
+      if not CheckSynchronize(10) then
+        Break;
+    end;
+    Assert.AreEqual(1 + cFollowers, lCallbacks, 'Head and every surviving coalesced follower must complete');
+    Assert.AreEqual<Int64>(fBase + cCronUsPerMs, lSlots[0], 'Head occurrence timestamp mismatch');
+    lExpectedFirst := 1 + cSelected + 1;
+    for j := 0 to cFollowers - 1 do
+      Assert.AreEqual<Int64>(fBase + (lExpectedFirst + j) * cCronUsPerMs, lSlots[j + 1],
+        'Live coalesced follower order mismatch');
+  finally
+    if lPublisher <> nil then
+    begin
+      lPublisher.WaitFor;
+      lPublisher.Free;
+    end;
+    while CheckSynchronize(0) do
+    begin
+      // Drain any residual main-thread callback before Finish.
+    end;
+    Finish;
+    lPublished.Free;
+  end;
+end;
+
+procedure TTestRestartCatchUp.RetainedHandlePreservesNextScheduleAfterDeleteAndFree;
+var
+  lCron: TmaxCron;
+  lDeleteEvent, lFreeEvent, lIntervalEvent: IMaxCronEvent;
+  lBeforeDelete, lBeforeFree: TDateTime;
+begin
+  lCron := TmaxCron.Create(ctPortable);
+  try
+    lDeleteEvent := lCron.Add('retained-delete');
+    lDeleteEvent.EventPlan := '0 * * * *';
+    lDeleteEvent.Run;
+    lBeforeDelete := lDeleteEvent.NextSchedule;
+    Assert.IsTrue(lBeforeDelete > 0, 'Live cron event must have a positive NextSchedule before Delete');
+
+    Assert.IsTrue(lCron.Delete(lDeleteEvent), 'Delete must remove the scheduled event');
+    Assert.IsFalse(lDeleteEvent.Enabled, 'Deleted event handle must report Enabled = False');
+    Assert.AreEqual(Double(lBeforeDelete), Double(lDeleteEvent.NextSchedule), Double(0),
+      'Retained handle NextSchedule must keep its last scheduled value after Delete');
+
+    lFreeEvent := lCron.Add('retained-free');
+    lFreeEvent.EventPlan := '15 * * * *';
+    lFreeEvent.Run;
+    lBeforeFree := lFreeEvent.NextSchedule;
+    Assert.IsTrue(lBeforeFree > 0, 'Live cron event must have a positive NextSchedule before Free');
+
+    lIntervalEvent := lCron.AddInterval('retained-interval', 60000);
+    lIntervalEvent.Run;
+    Assert.IsTrue(lIntervalEvent.NextSchedule > 0, 'Live interval event must have a positive NextSchedule before Free');
+  finally
+    FreeAndNil(lCron);
+  end;
+
+  Assert.IsFalse(lFreeEvent.Enabled, 'Event handle must report Enabled = False after scheduler Free');
+  Assert.AreEqual(Double(lBeforeFree), Double(lFreeEvent.NextSchedule), Double(0),
+    'Retained handle NextSchedule must keep its last scheduled value after scheduler Free');
+  Assert.IsFalse(lIntervalEvent.Enabled, 'Interval handle must report Enabled = False after scheduler Free');
+  Assert.AreEqual(Double(0), Double(lIntervalEvent.NextSchedule), Double(0),
+    'Disabled interval handle NextSchedule must return 0 after scheduler Free');
 end;
 
 procedure TTestRestartCatchUp.DetachedJournalSecondSaveAndPostRestoreRevocation;
