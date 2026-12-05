@@ -37,8 +37,8 @@ type
 
   TJournalObservation = record
     EventName: string;
-    IsDetachedOnly: Boolean;
-    Step: Integer;
+    IsDetachedOnly, Interrupted, AllowInlineFirst: Boolean;
+    Step, InlineCount: Integer;
     Predicted, Delivered: TArray<Int64>;
   end;
 
@@ -51,6 +51,7 @@ type
     fScenario: TScenario;
     fArms: array of TCallbackArm;
     fStep, fSavePoint: Integer;
+    fOperation: TOperationKind;
     fSaveEvent, fEligibilityEvent: string;
     fEligibilityOffset: Int64;
     fFailStart: Boolean;
@@ -182,7 +183,7 @@ procedure TScenarioDriver.Callback(Sender: IMaxCronEvent);
 var
   lUtc, lDue: Int64;
   lRun: TMaxCronRunInfo;
-  lOccurrence: Boolean;
+  lOccurrence, lPlanChanged: Boolean;
   lArm: TCallbackArm;
   lLast: Integer;
   lIndex: Integer;
@@ -211,10 +212,22 @@ begin
       cbRaise: raise Exception.Create('Armed callback failure');
       cbRunNow: lActionResult := 'RunNow=' + Number(Ord(Sender.RunNow));
       cbPause: lActionResult := 'Pause=' + Number(Ord(Sender.Pause));
-      cbDisable: Sender.Enabled := False;
+      cbDisable:
+        begin
+          Sender.Enabled := False;
+          // Even an automatically disabled event can still owe detached work.
+          if Sender.Name = fObservation.EventName then
+            fObservation.Interrupted := True;
+        end;
       cbValidTo: Sender.ValidTo := WallTime(fUtc - cCronUsPerMs);
       cbOverlap: Sender.OverlapMode := omSerializeCoalesce;
-      cbPlan: Sender.EventPlan := EventPlanAt(3);
+      cbPlan:
+        begin
+          lPlanChanged := Sender.EventPlan <> EventPlanAt(3);
+          Sender.EventPlan := EventPlanAt(3);
+          if lPlanChanged and (Sender.Name = fObservation.EventName) then
+            fObservation.Interrupted := True;
+        end;
       cbSave: lActionResult := 'Save=' + Number(fCron.SaveScheduleState);
     end;
     // RunNow can append a nested callback before returning to this call.
@@ -585,6 +598,8 @@ begin
     if lRow.Name = fObservation.EventName then
     begin
       fObservation.IsDetachedOnly := not lRow.Enabled;
+      fObservation.AllowInlineFirst := (fOperation = TickMain) and
+        (lRow.OverlapMode = omAllowOverlap);
       fObservation.Predicted := Copy(lRow.DetachedIntervalDueUtcMs);
       Break;
     end;
@@ -605,6 +620,8 @@ begin
   if fFailStart and (aMode = imMainThread) then
   begin
     fFailStart := False;
+    if fObservation.EventName <> '' then
+      fObservation.Interrupted := True;
     fCallbacks := fCallbacks + 'start-failure,';
     raise Exception.Create('Armed dispatch start failure');
   end;
@@ -652,8 +669,9 @@ end;
 
 procedure TScenarioDriver.FinishObservation(const aTrace: TStream; const aComplete: Boolean);
 var
-  lPredicted, lDelivered, lLine, lStatus: string;
+  lPredicted, lExpected, lDelivered, lLine, lStatus: string;
   lDue: Int64;
+  i, lSplit: Integer;
 begin
   if fObservation.EventName = '' then
     Exit;
@@ -664,10 +682,25 @@ begin
   for lDue in fObservation.Delivered do
     lDelivered := lDelivered + Number(lDue);
   lStatus := 'inconclusive';
-  if aComplete and fObservation.IsDetachedOnly then
+  if aComplete and fObservation.IsDetachedOnly and not fObservation.Interrupted then
   begin
+    lExpected := lPredicted;
+    // Save lists rows in settle sequence; a main-thread TickMain runs newly
+    // selected parallel work inline before Pump drains the older queued prefix.
+    // The observed phase length identifies the split, but both groups must
+    // deliver their exact predicted timestamps in order, including duplicates.
+    if fObservation.AllowInlineFirst and (fObservation.InlineCount > 0) and
+      (fObservation.InlineCount < Length(fObservation.Predicted)) then
+    begin
+      lSplit := Length(fObservation.Predicted) - fObservation.InlineCount;
+      lExpected := '';
+      for i := lSplit to High(fObservation.Predicted) do
+        lExpected := lExpected + Number(fObservation.Predicted[i]);
+      for i := 0 to lSplit - 1 do
+        lExpected := lExpected + Number(fObservation.Predicted[i]);
+    end;
     lStatus := 'match';
-    if lPredicted <> lDelivered then
+    if lExpected <> lDelivered then
     begin
       lStatus := 'finding';
       Writeln('ORACLE finding seed ', fSeed, ' step ', fObservation.Step, ' event ',
@@ -705,6 +738,7 @@ begin
     if lOp.Kind <> Pump then
       FinishObservation(aTrace, False);
     fStep := i + 1;
+    fOperation := lOp.Kind;
     fCallbacks := '';
     fStore.Trace := '';
     try
@@ -720,6 +754,8 @@ begin
     {$ENDIF}
     TraceLine(aTrace, fSeed + '|' + IntToStr(i + 1) + '|' + lOp.Describe + '|' + lResult + '|' +
       fCallbacks + '|' + Snapshot + '|' + fStore.Trace);
+    if (lOp.Kind = TickMain) and fObservation.AllowInlineFirst then
+      fObservation.InlineCount := Length(fObservation.Delivered);
     if lOp.Kind = Pump then
       FinishObservation(aTrace, True)
     else if (lOp.Kind = TickMain) and (fObservation.EventName <> '') and
