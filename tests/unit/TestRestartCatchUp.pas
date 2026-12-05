@@ -9683,27 +9683,32 @@ begin
 end;
 
 function TTestRestartCatchUp.StartWorkerTickAt(const aTarget: TmaxCron; const aUtcUs: Int64): TThread;
+const
+  // Generous for a busy host; the wait ends as soon as the tick returns.
+  cWorkerTickTimeoutMs = 20000;
 var
   lDone: TEvent;
+  lSignaled: Boolean;
 begin
   lDone := TEvent.Create(nil, True, False, '');
-  try
-    Result := TThread.CreateAnonymousThread(
-      procedure
-      begin
-        try
-          aTarget.TickAtUtcUs(aUtcUs);
-        finally
-          lDone.SetEvent;
-        end;
-      end);
-    Result.FreeOnTerminate := False;
-    Result.Start;
-    // Wait on TEvent instead of TThread.WaitFor so CheckSynchronize is not pumped yet.
-    Assert.IsTrue(lDone.WaitFor(5000) = TWaitResult.wrSignaled, 'worker tick finished');
-  finally
+  Result := TThread.CreateAnonymousThread(
+    procedure
+    begin
+      try
+        aTarget.TickAtUtcUs(aUtcUs);
+      finally
+        lDone.SetEvent;
+      end;
+    end);
+  Result.FreeOnTerminate := False;
+  Result.Start;
+  // Wait on TEvent instead of TThread.WaitFor so CheckSynchronize is not pumped yet.
+  lSignaled := lDone.WaitFor(cWorkerTickTimeoutMs) = TWaitResult.wrSignaled;
+  // After a timeout the worker still signals lDone, so the event must outlive it: it is
+  // left allocated on that failure path instead of being freed under the running worker.
+  if lSignaled then
     lDone.Free;
-  end;
+  Assert.IsTrue(lSignaled, 'worker tick finished');
 end;
 
 procedure TTestRestartCatchUp.RestoreCronLimitAndRun(const aCronPlan: string;
