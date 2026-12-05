@@ -237,6 +237,7 @@ type
     [Test] procedure FixedDelaySaveEligibilityRetryScaling;
     [Test] procedure StageIntervalEligibilityRevalidationAndCleanup;
     [Test] procedure OccurrenceLedgerInvariantsAcrossTransitions;
+    [Test] procedure AdmissionDecisionAndReserveLimitTable;
   end;
 
 implementation
@@ -9517,6 +9518,162 @@ begin
     SetMaxCronWallClockHook(nil);
     SetMaxCronMonotonicClockHook(nil);
   end;
+end;
+
+procedure TTestRestartCatchUp.AdmissionDecisionAndReserveLimitTable;
+const
+  cFollowerCounts: array[0..2] of Integer = (0, 1, 2);
+  cBatchIds: array[0..1] of UInt64 = (0, 42);
+  cLimits: array[0..3] of LongWord = (0, 1, 5, High(LongWord));
+var
+  lMode: TmaxCronOverlapMode;
+  lHeadBusy, lRevoked, lActiveOverlap, lFrontDetached: Boolean;
+  lDetached, lTransfer, lExpectedAllow, lActualAllow: Boolean;
+  lView: TCronSlotView;
+  lExpected, lActual: TCronAdmitAction;
+  lLimit: LongWord;
+  lDueValues: array[0..4] of UInt64;
+  lDueCount, i, j, k, m, lCheckedDecisions, lCheckedLimits: Integer;
+  lContext: string;
+begin
+  // Exhaustive decision table: all 4 overlap modes x all slot-view dimensions.
+  lCheckedDecisions := 0;
+  for lMode := Low(TmaxCronOverlapMode) to High(TmaxCronOverlapMode) do
+  begin
+    for lHeadBusy := False to True do
+    begin
+      for lRevoked := False to True do
+      begin
+        for lActiveOverlap := False to True do
+        begin
+          for i := Low(cFollowerCounts) to High(cFollowerCounts) do
+          begin
+            for lFrontDetached := False to True do
+            begin
+              for j := Low(cBatchIds) to High(cBatchIds) do
+              begin
+                lView := Default(TCronSlotView);
+                lView.HeadBusy := lHeadBusy;
+                lView.HeadInlineBatchId := cBatchIds[j];
+                lView.RevokedDetachedHead := lRevoked;
+                lView.ActiveDetachedOverlap := lActiveOverlap;
+                lView.FollowerCount := cFollowerCounts[i];
+                lView.FrontDetached := lFrontDetached;
+
+                case lMode of
+                  TmaxCronOverlapMode.omAllowOverlap:
+                    lExpected := TCronAdmitAction.caaParallel;
+                  TmaxCronOverlapMode.omSkipIfRunning:
+                  begin
+                    if lActiveOverlap then
+                      lExpected := TCronAdmitAction.caaSkip
+                    else if (not lHeadBusy) or lRevoked then
+                      lExpected := TCronAdmitAction.caaHead
+                    else
+                      lExpected := TCronAdmitAction.caaSkip;
+                  end;
+                  TmaxCronOverlapMode.omSerialize:
+                  begin
+                    if not lHeadBusy then
+                      lExpected := TCronAdmitAction.caaHead
+                    else
+                      lExpected := TCronAdmitAction.caaFollower;
+                  end;
+                  TmaxCronOverlapMode.omSerializeCoalesce:
+                  begin
+                    if not lHeadBusy then
+                      lExpected := TCronAdmitAction.caaHead
+                    else if (cFollowerCounts[i] > 0) and (not lFrontDetached) then
+                      lExpected := TCronAdmitAction.caaReplaceFront
+                    else
+                      lExpected := TCronAdmitAction.caaFollower;
+                  end;
+                else
+                  lExpected := TCronAdmitAction.caaSkip;
+                end;
+
+                lActual := CronDecideAdmission(lView, lMode);
+                lContext := Format('mode=%d busy=%d rev=%d ovl=%d fol=%d fdet=%d bid=%u',
+                  [Ord(lMode), Ord(lHeadBusy), Ord(lRevoked), Ord(lActiveOverlap),
+                   cFollowerCounts[i], Ord(lFrontDetached), cBatchIds[j]]);
+                Assert.AreEqual(Ord(lExpected), Ord(lActual), 'CronDecideAdmission mismatch: ' + lContext);
+                Inc(lCheckedDecisions);
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
+  Assert.AreEqual(384, lCheckedDecisions, 'Expected full 4x2x2x2x3x2x2 admission decision table');
+
+  // Explicit named checks for key skip and coalesce rows (examples 2 and 3).
+  lView := Default(TCronSlotView);
+  lView.HeadBusy := True;
+  lView.RevokedDetachedHead := True;
+  lView.ActiveDetachedOverlap := False;
+  Assert.AreEqual(Ord(TCronAdmitAction.caaHead),
+    Ord(CronDecideAdmission(lView, TmaxCronOverlapMode.omSkipIfRunning)),
+    'Skip with revoked detached head and no active detached overlap must admit head');
+
+  lView.ActiveDetachedOverlap := True;
+  Assert.AreEqual(Ord(TCronAdmitAction.caaSkip),
+    Ord(CronDecideAdmission(lView, TmaxCronOverlapMode.omSkipIfRunning)),
+    'Skip with active detached overlap must skip even when head is revoked');
+
+  lView := Default(TCronSlotView);
+  lView.HeadBusy := True;
+  lView.FollowerCount := 1;
+  lView.FrontDetached := False;
+  Assert.AreEqual(Ord(TCronAdmitAction.caaReplaceFront),
+    Ord(CronDecideAdmission(lView, TmaxCronOverlapMode.omSerializeCoalesce)),
+    'Coalesce with non-detached front follower must replace front');
+
+  lView.FrontDetached := True;
+  Assert.AreEqual(Ord(TCronAdmitAction.caaFollower),
+    Ord(CronDecideAdmission(lView, TmaxCronOverlapMode.omSerializeCoalesce)),
+    'Coalesce with detached front follower must append follower');
+
+  // Exhaustive boundary table for CronReserveWithinLimit (example 5).
+  lCheckedLimits := 0;
+  for k := Low(cLimits) to High(cLimits) do
+  begin
+    lLimit := cLimits[k];
+    if lLimit = 0 then
+    begin
+      lDueValues[0] := 0;
+      lDueValues[1] := 1;
+      lDueValues[2] := UInt64(High(LongWord));
+      lDueValues[3] := High(UInt64);
+      lDueCount := 4;
+    end else begin
+      lDueValues[0] := 0;
+      lDueValues[1] := UInt64(lLimit) - 1;
+      lDueValues[2] := UInt64(lLimit);
+      lDueValues[3] := UInt64(lLimit) + 1;
+      lDueValues[4] := High(UInt64);
+      lDueCount := 5;
+    end;
+    for m := 0 to lDueCount - 1 do
+    begin
+      for lDetached := False to True do
+      begin
+        for lTransfer := False to True do
+        begin
+          lExpectedAllow := lDetached or lTransfer or (lLimit = 0) or (lDueValues[m] < UInt64(lLimit));
+          lActualAllow := CronReserveWithinLimit(lLimit, lDueValues[m], lDetached, lTransfer);
+          lContext := Format('limit=%u due=%u det=%d xfer=%d',
+            [lLimit, lDueValues[m], Ord(lDetached), Ord(lTransfer)]);
+          if lExpectedAllow then
+            Assert.IsTrue(lActualAllow, 'CronReserveWithinLimit should allow: ' + lContext)
+          else
+            Assert.IsFalse(lActualAllow, 'CronReserveWithinLimit should reject: ' + lContext);
+          Inc(lCheckedLimits);
+        end;
+      end;
+    end;
+  end;
+  Assert.AreEqual(76, lCheckedLimits, 'Expected full CronReserveWithinLimit boundary table');
 end;
 
 end.
