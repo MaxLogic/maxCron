@@ -1218,6 +1218,20 @@ type
     Eligible: Boolean;
   end;
 
+  TCronIntervalEligibilityInput = record
+    ValidFrom, ValidTo: TDateTime;
+    IntervalMs: Cardinal;
+    BatchAnchorMs, SlotMs, HostZoneRevision: Int64;
+  end;
+
+  TCronIntervalCapture = (cicIneligible, cicEligible, cicNeedsZone);
+
+  TCronStagedIntervalEligibility = record
+    Ready: Boolean; // Input was evaluated and Eligible holds its result
+    Input: TCronIntervalEligibilityInput;
+    Eligible: Boolean;
+  end;
+
   PCronDeferredZones = ^TCronDeferredZones;
   TCronDeferredZones = record
     Items: array[0..7] of ICronZoneRules;
@@ -1789,11 +1803,12 @@ type
     procedure ProbeSharedRecovery(const aCoordinator: IMaxCronRunCoordinator;
       const aCoordinatorGeneration: Int64);
     procedure ExecuteOnce(const aExecution: TCronExecution);
-    function IntervalTicketBaseEligibleLocked(const aSeq: UInt64;
-      out aNeedZoneCheck: Boolean; out aValidFrom, aValidTo: TDateTime;
-      out aIntervalMs: Cardinal; out aBatchAnchorMs, aSlotMs: Int64): Boolean;
+    function CaptureIntervalEligibilityLocked(const aSeq: UInt64;
+      out aInput: TCronIntervalEligibilityInput): TCronIntervalCapture;
     function IntervalTicketEligibleLocked(const aSeq: UInt64;
       const aHostZone: ICronZoneRules = nil): Boolean;
+    function StageIntervalEligibilityLocked(const aSeq: UInt64;
+      var aStage: TCronStagedIntervalEligibility; out aEligible: Boolean): Boolean;
     function CronTicketNeedsEligibilityCheckLocked(const aTicket: TCronDispatchTicket): Boolean;
     function TicketReservedLocked(const aTicket: TCronDispatchTicket): Boolean;
     function CanReplaceManualFollowerLocked: Boolean;
@@ -3421,6 +3436,54 @@ begin
   if Error <> nil then raise Error at Address;
 end;
 
+procedure CronIntervalSlotOf(const aEntry: TCronSettleEntry; out aBatchAnchorMs, aSlotMs: Int64); inline;
+begin
+  aBatchAnchorMs := aEntry.IntervalBatchAnchorMs;
+  aSlotMs := CronFloorDiv(aEntry.DueUtcUs, cCronUsPerMs);
+end;
+
+function CronSameIntervalEligibilityInput(const aLeft, aRight: TCronIntervalEligibilityInput): Boolean; inline;
+begin
+  Result := (aLeft.ValidFrom = aRight.ValidFrom) and (aLeft.ValidTo = aRight.ValidTo) and
+    (aLeft.IntervalMs = aRight.IntervalMs) and (aLeft.BatchAnchorMs = aRight.BatchAnchorMs) and
+    (aLeft.SlotMs = aRight.SlotMs) and (aLeft.HostZoneRevision = aRight.HostZoneRevision);
+end;
+
+function CronEvaluateIntervalEligibility(const aInput: TCronIntervalEligibilityInput): Boolean;
+var
+  lZone: ICronZoneRules;
+  lWindow: TCronIntervalWindow;
+  lError: TCronCleanupError;
+begin
+  Result := False;
+  lZone := nil;
+  lWindow := Default(TCronIntervalWindow);
+  lError := Default(TCronCleanupError);
+  try
+    lZone := CronSystemZoneRules;
+    lWindow := CronIntervalWindow(lZone, aInput.ValidFrom, aInput.ValidTo);
+    Result := CronIntervalSlotEligible(lWindow, aInput.BatchAnchorMs, aInput.SlotMs, aInput.IntervalMs);
+  except
+    lError.Capture;
+  end;
+  try
+    Finalize(lWindow.Zone);
+  except
+    lError.Capture;
+  end;
+  try
+    Finalize(lZone);
+  except
+    lError.Capture;
+  end;
+  lError.RaiseIfAny;
+end;
+
+function CronTicketNeedsIntervalCheck(const aTicket: TCronDispatchTicket): Boolean; inline;
+begin
+  Result := (aTicket.RunGeneration <> 0) and not aTicket.DetachedInterval;
+end;
+
 constructor TmaxCronEvent.Create;
 begin
   inherited;
@@ -3670,8 +3733,7 @@ begin
       Result := True;
     end;
     aInputs[i - aStartIndex].NeedsCheck := True;
-    aInputs[i - aStartIndex].BatchAnchorMs := lEntry.IntervalBatchAnchorMs;
-    aInputs[i - aStartIndex].SlotMs := CronFloorDiv(lEntry.DueUtcUs, cCronUsPerMs);
+    CronIntervalSlotOf(lEntry, aInputs[i - aStartIndex].BatchAnchorMs, aInputs[i - aStartIndex].SlotMs);
   end;
 end;
 
@@ -4281,10 +4343,7 @@ begin
       (lEntry.IntervalGeneration <> 0) and not lEntry.ExecutionStarted and not lEntry.Settled and
       (fAutomaticallyDisabled and (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry));
     if lInputs[i].NeedsCheck then
-    begin
-      lInputs[i].BatchAnchorMs := lEntry.IntervalBatchAnchorMs;
-      lInputs[i].SlotMs := CronFloorDiv(lEntry.DueUtcUs, cCronUsPerMs);
-    end;
+      CronIntervalSlotOf(lEntry, lInputs[i].BatchAnchorMs, lInputs[i].SlotMs);
   end;
   lZone := nil;
   lWindow := Default(TCronIntervalWindow);
@@ -4601,10 +4660,7 @@ function TmaxCronEvent.HasActivePendingFollowerLocked: Boolean;
 var
   i: Integer;
   lExec: TCronExecution;
-  lNeedZone: Boolean;
-  lValidFrom, lValidTo: TDateTime;
-  lIntervalMs: Cardinal;
-  lBatchAnchorMs, lSlotMs: Int64;
+  lInput: TCronIntervalEligibilityInput;
 begin
   Result := False;
   for i := fPendingExecutions.DeadPrefixCount to fPendingExecutions.Count - 1 do
@@ -4614,11 +4670,9 @@ begin
     begin
       if DetachedTicketEligibleLocked(lExec.fTicket.SettleSeq) and TicketReservedLocked(lExec.fTicket) then
         Exit(True);
-    end else if (lExec.fTicket.RunGeneration <> 0) and not lExec.fTicket.Recovery and
-      (lExec.fTicket.ManualSeq = 0) then
+    end else if CronTicketNeedsIntervalCheck(lExec.fTicket) then
     begin
-      if IntervalTicketBaseEligibleLocked(lExec.fTicket.SettleSeq, lNeedZone,
-        lValidFrom, lValidTo, lIntervalMs, lBatchAnchorMs, lSlotMs) and
+      if (CaptureIntervalEligibilityLocked(lExec.fTicket.SettleSeq, lInput) <> TCronIntervalCapture.cicIneligible) and
         TicketReservedLocked(lExec.fTicket) then
         Exit(True);
     end else if lExec.fTicket.Recovery then
@@ -13894,51 +13948,78 @@ begin
   end;
 end;
 
-function TmaxCronEvent.IntervalTicketBaseEligibleLocked(const aSeq: UInt64;
-  out aNeedZoneCheck: Boolean; out aValidFrom, aValidTo: TDateTime;
-  out aIntervalMs: Cardinal; out aBatchAnchorMs, aSlotMs: Int64): Boolean;
+function TmaxCronEvent.CaptureIntervalEligibilityLocked(const aSeq: UInt64;
+  out aInput: TCronIntervalEligibilityInput): TCronIntervalCapture;
 var
   lEntry: TCronSettleEntry;
 begin
-  Result := False;
-  aNeedZoneCheck := False;
-  aValidFrom := 0;
-  aValidTo := 0;
-  aIntervalMs := 0;
-  aBatchAnchorMs := 0;
-  aSlotMs := 0;
+  Result := TCronIntervalCapture.cicIneligible;
+  aInput := Default(TCronIntervalEligibilityInput);
   if (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
   lEntry := fSettleEntries[Integer(aSeq - fSettleHeadSeq)];
   if lEntry.Settled or fPendingDestroy or (fScheduleKind <> TCronScheduleKind.Interval) or
     (lEntry.IntervalGeneration <> fIntervalRunGeneration) or
     (not FEnabled and not (fAutomaticallyDisabled and (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry))) then Exit;
-  Result := True;
-  if (FValidFrom = 0) and (FValidTo = 0) then Exit;
-  aNeedZoneCheck := True;
-  aValidFrom := FValidFrom;
-  aValidTo := FValidTo;
-  aIntervalMs := fIntervalMs;
-  aBatchAnchorMs := lEntry.IntervalBatchAnchorMs;
-  aSlotMs := CronFloorDiv(lEntry.DueUtcUs, cCronUsPerMs);
+  if (FValidFrom = 0) and (FValidTo = 0) then
+    Exit(TCronIntervalCapture.cicEligible);
+  aInput.ValidFrom := FValidFrom;
+  aInput.ValidTo := FValidTo;
+  aInput.IntervalMs := fIntervalMs;
+  CronIntervalSlotOf(lEntry, aInput.BatchAnchorMs, aInput.SlotMs);
+  if fSharedState <> nil then
+    aInput.HostZoneRevision := fSharedState.GetCronHostZoneRevision
+  else
+    aInput.HostZoneRevision := 0;
+  Result := TCronIntervalCapture.cicNeedsZone;
 end;
 
 function TmaxCronEvent.IntervalTicketEligibleLocked(const aSeq: UInt64;
   const aHostZone: ICronZoneRules): Boolean;
 var
+  lCapture: TCronIntervalCapture;
+  lInput: TCronIntervalEligibilityInput;
   lWindow: TCronIntervalWindow;
-  lNeedZone: Boolean;
-  lValidFrom, lValidTo: TDateTime;
-  lIntervalMs: Cardinal;
-  lBatchAnchorMs, lSlotMs: Int64;
 begin
-  Result := IntervalTicketBaseEligibleLocked(aSeq, lNeedZone, lValidFrom, lValidTo,
-    lIntervalMs, lBatchAnchorMs, lSlotMs);
-  if not Result or not lNeedZone then Exit;
+  lCapture := CaptureIntervalEligibilityLocked(aSeq, lInput);
+  if lCapture = TCronIntervalCapture.cicIneligible then Exit(False);
+  if lCapture = TCronIntervalCapture.cicEligible then Exit(True);
   if aHostZone <> nil then
-    lWindow := CronIntervalWindow(aHostZone, lValidFrom, lValidTo)
+    lWindow := CronIntervalWindow(aHostZone, lInput.ValidFrom, lInput.ValidTo)
   else
-    lWindow := CronIntervalWindow(CronSystemZoneRules, lValidFrom, lValidTo);
-  Result := CronIntervalSlotEligible(lWindow, lBatchAnchorMs, lSlotMs, lIntervalMs);
+    lWindow := CronIntervalWindow(CronSystemZoneRules, lInput.ValidFrom, lInput.ValidTo);
+  Result := CronIntervalSlotEligible(lWindow, lInput.BatchAnchorMs, lInput.SlotMs, lInput.IntervalMs);
+end;
+
+function TmaxCronEvent.StageIntervalEligibilityLocked(const aSeq: UInt64;
+  var aStage: TCronStagedIntervalEligibility; out aEligible: Boolean): Boolean;
+var
+  lCapture: TCronIntervalCapture;
+  lInput: TCronIntervalEligibilityInput;
+  lEligible: Boolean;
+begin
+  aEligible := False;
+  lCapture := CaptureIntervalEligibilityLocked(aSeq, lInput);
+  if lCapture = TCronIntervalCapture.cicIneligible then Exit(True);
+  if lCapture = TCronIntervalCapture.cicEligible then
+  begin
+    aEligible := True;
+    Exit(True);
+  end;
+  if aStage.Ready and CronSameIntervalEligibilityInput(aStage.Input, lInput) then
+  begin
+    aEligible := aStage.Eligible;
+    Exit(True);
+  end;
+  fLock.Release;
+  try
+    lEligible := CronEvaluateIntervalEligibility(lInput);
+  finally
+    fLock.Acquire;
+  end;
+  aStage.Input := lInput;
+  aStage.Eligible := lEligible;
+  aStage.Ready := True;
+  Result := False;
 end;
 
 function TmaxCronEvent.CronTicketNeedsEligibilityCheckLocked(const aTicket: TCronDispatchTicket): Boolean;
@@ -14043,62 +14124,27 @@ end;
 function TmaxCronEvent.TryReserveExecution(var aTicket: TCronDispatchTicket;
   const aReplace: TCronDispatchTicket): Boolean;
 var
-  lBaseOk, lNeedZone, lHasZone, lZoneEligible: Boolean;
-  lValidFrom, lValidTo, lSnapValidFrom, lSnapValidTo: TDateTime;
-  lIntervalMs, lSnapIntervalMs: Cardinal;
-  lAnchorMs, lSlotMs, lSnapAnchorMs, lSnapSlotMs, lCurHostZoneRev, lSnapHostZoneRev: Int64;
-  lWindow: TCronIntervalWindow;
+  lStage: TCronStagedIntervalEligibility;
+  lEligible: Boolean;
   lDeferredZones: TCronDeferredZones;
 begin
-  lHasZone := False;
-  lZoneEligible := False;
-  lSnapValidFrom := 0;
-  lSnapValidTo := 0;
-  lSnapIntervalMs := 0;
-  lSnapAnchorMs := 0;
-  lSnapSlotMs := 0;
-  lSnapHostZoneRev := 0;
+  lStage := Default(TCronStagedIntervalEligibility);
   lDeferredZones := Default(TCronDeferredZones);
-  repeat
-    fLock.Acquire;
-    try
-      if not aTicket.Recovery and (aTicket.ManualSeq = 0) and not aTicket.DetachedInterval and
-        (aTicket.RunGeneration <> 0) then
+  fLock.Acquire;
+  try
+    repeat
+      if CronTicketNeedsIntervalCheck(aTicket) then
       begin
-        lBaseOk := IntervalTicketBaseEligibleLocked(aTicket.SettleSeq, lNeedZone,
-          lValidFrom, lValidTo, lIntervalMs, lAnchorMs, lSlotMs);
-        if not lBaseOk then
-          Exit(TryReserveExecutionLocked(aTicket, aReplace, @lDeferredZones, True, False));
-        if not lNeedZone then
-          Exit(TryReserveExecutionLocked(aTicket, aReplace, @lDeferredZones, True, True));
-        if fSharedState <> nil then
-          lCurHostZoneRev := fSharedState.GetCronHostZoneRevision
-        else
-          lCurHostZoneRev := 0;
-        if lHasZone and (lValidFrom = lSnapValidFrom) and (lValidTo = lSnapValidTo) and
-          (lIntervalMs = lSnapIntervalMs) and (lAnchorMs = lSnapAnchorMs) and (lSlotMs = lSnapSlotMs) and
-          (lCurHostZoneRev = lSnapHostZoneRev) then
-          Exit(TryReserveExecutionLocked(aTicket, aReplace, @lDeferredZones, True, lZoneEligible));
-        lSnapValidFrom := lValidFrom;
-        lSnapValidTo := lValidTo;
-        lSnapIntervalMs := lIntervalMs;
-        lSnapAnchorMs := lAnchorMs;
-        lSnapSlotMs := lSlotMs;
-        lSnapHostZoneRev := lCurHostZoneRev;
+        if not StageIntervalEligibilityLocked(aTicket.SettleSeq, lStage, lEligible) then
+          Continue;
+        Exit(TryReserveExecutionLocked(aTicket, aReplace, @lDeferredZones, True, lEligible));
       end else
         Exit(TryReserveExecutionLocked(aTicket, aReplace, @lDeferredZones));
-    finally
-      fLock.Release;
-      lDeferredZones.ReleaseAll;
-    end;
-    lWindow := CronIntervalWindow(CronSystemZoneRules, lSnapValidFrom, lSnapValidTo);
-    try
-      lZoneEligible := CronIntervalSlotEligible(lWindow, lSnapAnchorMs, lSnapSlotMs, lSnapIntervalMs);
-    finally
-      Finalize(lWindow.Zone);
-    end;
-    lHasZone := True;
-  until False;
+    until False;
+  finally
+    fLock.Release;
+    lDeferredZones.ReleaseAll;
+  end;
 end;
 
 procedure TmaxCronEvent.RevokeTicketLocked(const aSeq: UInt64; const aSettle: Boolean);
@@ -14517,13 +14563,9 @@ var
   lHead: TCronExecutionState;
   lReplacement: TCronDispatchTicket;
   lCronElig: TCronStagedTicketEligibility;
+  lIntervalStage: TCronStagedIntervalEligibility;
   lHeadLive, lNeedHeadLive, lSlotFree, lRevokedDetachedHead: Boolean;
-  lNeedIntervalZone, lHasIntervalZone, lIntervalZoneEligible, lHasIntervalEligible, lIntervalEligible: Boolean;
-  lIntervalBaseOk, lIntervalNeedZone: Boolean;
-  lCheckValidFrom, lCheckValidTo, lSnapValidFrom, lSnapValidTo: TDateTime;
-  lCheckIntervalMs, lSnapIntervalMs: Cardinal;
-  lCheckAnchorMs, lCheckSlotMs, lSnapAnchorMs, lSnapSlotMs, lCurHostZoneRev, lSnapHostZoneRev: Int64;
-  lIntervalWindow: TCronIntervalWindow;
+  lHasIntervalEligible, lIntervalEligible: Boolean;
   lDeferredZones: TCronDeferredZones;
   lHeadOwner: Pointer;
   {$IFDEF MAXCRON_TESTS}
@@ -14551,26 +14593,18 @@ begin
       Result := AdmitHead(lExecution, lHead, False);
     end else begin
       lCronElig := Default(TCronStagedTicketEligibility);
+      lIntervalStage := Default(TCronStagedIntervalEligibility);
       lHeadLive := False;
       lHeadOwner := nil;
       lDeferredZones := Default(TCronDeferredZones);
-      lHasIntervalZone := False;
-      lIntervalZoneEligible := False;
-      lSnapValidFrom := 0;
-      lSnapValidTo := 0;
-      lSnapIntervalMs := 0;
-      lSnapAnchorMs := 0;
-      lSnapSlotMs := 0;
-      lSnapHostZoneRev := 0;
       {$IFDEF MAXCRON_TESTS}
       lFiredSlotHook := False;
       lFiredPendingHook := False;
       {$ENDIF}
       try
         repeat
-          lNeedHeadLive := False;
-          lNeedIntervalZone := False;
           {$IFDEF MAXCRON_TESTS}
+          lNeedHeadLive := False;
           lNeedSlotHooks := False;
           lNeedPendingHook := False;
           {$ENDIF}
@@ -14590,44 +14624,12 @@ begin
             lHasIntervalEligible := False;
             lIntervalEligible := False;
             if (lSlotFree or (aOverlapMode <> TmaxCronOverlapMode.omSkipIfRunning)) and
-              not aTicket.Recovery and (aTicket.ManualSeq = 0) and not aTicket.DetachedInterval and
-              (aTicket.RunGeneration <> 0) then
+              CronTicketNeedsIntervalCheck(aTicket) then
             begin
-              lIntervalBaseOk := IntervalTicketBaseEligibleLocked(aTicket.SettleSeq, lIntervalNeedZone,
-                lCheckValidFrom, lCheckValidTo, lCheckIntervalMs, lCheckAnchorMs, lCheckSlotMs);
-              if not lIntervalBaseOk then
-              begin
-                lHasIntervalEligible := True;
-                lIntervalEligible := False;
-              end else if not lIntervalNeedZone then
-              begin
-                lHasIntervalEligible := True;
-                lIntervalEligible := True;
-              end else begin
-                if fSharedState <> nil then
-                  lCurHostZoneRev := fSharedState.GetCronHostZoneRevision
-                else
-                  lCurHostZoneRev := 0;
-                if not lHasIntervalZone or (lCheckValidFrom <> lSnapValidFrom) or
-                  (lCheckValidTo <> lSnapValidTo) or (lCheckIntervalMs <> lSnapIntervalMs) or
-                  (lCheckAnchorMs <> lSnapAnchorMs) or (lCheckSlotMs <> lSnapSlotMs) or
-                  (lCurHostZoneRev <> lSnapHostZoneRev) then
-                begin
-                  lSnapValidFrom := lCheckValidFrom;
-                  lSnapValidTo := lCheckValidTo;
-                  lSnapIntervalMs := lCheckIntervalMs;
-                  lSnapAnchorMs := lCheckAnchorMs;
-                  lSnapSlotMs := lCheckSlotMs;
-                  lSnapHostZoneRev := lCurHostZoneRev;
-                  lNeedIntervalZone := True;
-                end else begin
-                  lHasIntervalEligible := True;
-                  lIntervalEligible := lIntervalZoneEligible;
-                end;
-              end;
+              if not StageIntervalEligibilityLocked(aTicket.SettleSeq, lIntervalStage, lIntervalEligible) then
+                Continue;
+              lHasIntervalEligible := True;
             end;
-            if not lNeedIntervalZone then
-            begin
             if lSlotFree then
             begin
               // Stage head admission hooks and live pin outside fLock so fRunning is
@@ -14750,23 +14752,11 @@ begin
                 end;
               end;
             end;
-            end;
           finally
             fLock.Release;
           end;
           lDeferredZones.ReleaseAll;
 
-          if lNeedIntervalZone then
-          begin
-            lIntervalWindow := CronIntervalWindow(CronSystemZoneRules, lSnapValidFrom, lSnapValidTo);
-            try
-              lIntervalZoneEligible := CronIntervalSlotEligible(
-                lIntervalWindow, lSnapAnchorMs, lSnapSlotMs, lSnapIntervalMs);
-            finally
-              Finalize(lIntervalWindow.Zone);
-            end;
-            lHasIntervalZone := True;
-          end;
           {$IFDEF MAXCRON_TESTS}
           if lNeedSlotHooks and Assigned(gMaxCronAdmissionHook) then
           begin
@@ -15372,92 +15362,23 @@ var
   function CommitLocalStart: Boolean;
   var
     lLimit: LongWord;
-    lNeedsCharge, lRecheckCron: Boolean;
-    lIntervalBaseOk, lIntervalNeedZone, lHasIntervalZone, lIntervalZoneEligible, lIntervalEligible: Boolean;
-    lNeedIntervalZone: Boolean;
-    lCheckValidFrom, lCheckValidTo, lSnapValidFrom, lSnapValidTo: TDateTime;
-    lCheckIntervalMs, lSnapIntervalMs: Cardinal;
-    lCheckAnchorMs, lCheckSlotMs, lSnapAnchorMs, lSnapSlotMs, lCurHostZoneRev, lSnapHostZoneRev: Int64;
-    lZone: ICronZoneRules;
-    lIntervalWindow: TCronIntervalWindow;
+    lNeedsCharge, lRecheckCron, lIntervalEligible: Boolean;
     lCronElig: TCronStagedTicketEligibility;
-    lError: TCronCleanupError;
+    lIntervalStage: TCronStagedIntervalEligibility;
   begin
     lCronElig := Default(TCronStagedTicketEligibility);
-    lHasIntervalZone := False;
-    lIntervalZoneEligible := False;
+    lIntervalStage := Default(TCronStagedIntervalEligibility);
     lIntervalEligible := True;
-    lSnapValidFrom := 0;
-    lSnapValidTo := 0;
-    lSnapIntervalMs := 0;
-    lSnapAnchorMs := 0;
-    lSnapSlotMs := 0;
-    lSnapHostZoneRev := 0;
     fLock.Acquire;
     try
       repeat
         lRecheckCron := CronTicketNeedsEligibilityCheckLocked(aExecution.fTicket);
         if lRecheckCron and not StageCronTicketEligibleLocked(aExecution.fTicket, lCronElig) then
           Continue;
-        lNeedIntervalZone := False;
-        if (aExecution.fTicket.RunGeneration <> 0) and not aExecution.fTicket.DetachedInterval then
-        begin
-          lIntervalBaseOk := IntervalTicketBaseEligibleLocked(aExecution.fTicket.SettleSeq, lIntervalNeedZone,
-            lCheckValidFrom, lCheckValidTo, lCheckIntervalMs, lCheckAnchorMs, lCheckSlotMs);
-          if not lIntervalBaseOk then
-            lIntervalEligible := False
-          else if not lIntervalNeedZone then
-            lIntervalEligible := True
-          else begin
-            if fSharedState <> nil then
-              lCurHostZoneRev := fSharedState.GetCronHostZoneRevision
-            else
-              lCurHostZoneRev := 0;
-            if not lHasIntervalZone or (lCheckValidFrom <> lSnapValidFrom) or
-              (lCheckValidTo <> lSnapValidTo) or (lCheckIntervalMs <> lSnapIntervalMs) or
-              (lCheckAnchorMs <> lSnapAnchorMs) or (lCheckSlotMs <> lSnapSlotMs) or
-              (lCurHostZoneRev <> lSnapHostZoneRev) then
-            begin
-              lSnapValidFrom := lCheckValidFrom;
-              lSnapValidTo := lCheckValidTo;
-              lSnapIntervalMs := lCheckIntervalMs;
-              lSnapAnchorMs := lCheckAnchorMs;
-              lSnapSlotMs := lCheckSlotMs;
-              lSnapHostZoneRev := lCurHostZoneRev;
-              lNeedIntervalZone := True;
-            end else
-              lIntervalEligible := lIntervalZoneEligible;
-          end;
-        end;
-        if not lNeedIntervalZone then Break;
-        lZone := nil;
-        lIntervalWindow := Default(TCronIntervalWindow);
-        lError := Default(TCronCleanupError);
-        fLock.Release;
-        try
-          try
-            lZone := CronSystemZoneRules;
-            lIntervalWindow := CronIntervalWindow(lZone, lSnapValidFrom, lSnapValidTo);
-            lIntervalZoneEligible := CronIntervalSlotEligible(
-              lIntervalWindow, lSnapAnchorMs, lSnapSlotMs, lSnapIntervalMs);
-          except
-            lError.Capture;
-          end;
-          try
-            Finalize(lIntervalWindow.Zone);
-          except
-            lError.Capture;
-          end;
-          try
-            Finalize(lZone);
-          except
-            lError.Capture;
-          end;
-        finally
-          fLock.Acquire;
-        end;
-        lError.RaiseIfAny;
-        lHasIntervalZone := True;
+        if CronTicketNeedsIntervalCheck(aExecution.fTicket) and
+          not StageIntervalEligibilityLocked(aExecution.fTicket.SettleSeq, lIntervalStage, lIntervalEligible) then
+          Continue;
+        Break;
       until False;
       // Admission and permit acquisition can both precede a schedule edit.
       if aExecution.fTicket.DetachedInterval and
