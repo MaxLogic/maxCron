@@ -4628,12 +4628,13 @@ begin
         'Scenario Q2 prior-plan cron callback left before live capped tick finished');
       Assert.AreEqual(0, TInterlocked.CompareExchange(lQ2HeadHoldTimedOut, 0, 0),
         'Scenario Q2 prior-plan cron callback hold timed out before release');
-      lQ2HeadHold.SetEvent;
       Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
         'Scenario Q2 live capped interval should not fire beyond limit 1');
       Assert.IsFalse(lEvent.Enabled, 'Scenario Q2 live capped interval should retire at limit 1');
       Assert.AreEqual(0, TInterlocked.CompareExchange(lFollowerCalls, 0, 0),
         'Scenario Q2 restored capped interval executed an extra callback past limit 1');
+      // Release only after the retirement checks, so they observe the callback still open.
+      lQ2HeadHold.SetEvent;
       Assert.IsTrue(lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario Q2 source shutdown');
       Assert.AreEqual(0, TInterlocked.CompareExchange(lQ2HeadHoldTimedOut, 0, 0),
         'Scenario Q2 prior-plan cron callback hold timed out before release');
