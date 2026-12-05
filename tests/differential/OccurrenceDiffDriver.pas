@@ -185,23 +185,24 @@ var
   lIndex: Integer;
   lActionResult: string;
 begin
-  lOccurrence := CurrentMaxCronOccurrenceForTests(lUtc, lDue);
-  TryGetCurrentCronRun(lRun);
-  fCallbacks := fCallbacks + '{' + TextField(Sender.Name) + Number(Ord(lOccurrence)) +
-    Number(lUtc) + Number(lDue) + Number(Ord(lRun.Kind)) + Number(lRun.Attempt) + '}';
-  if lOccurrence and (lRun.Kind = rkScheduled) and (Sender.Name = fObservation.EventName) then
-  begin
-    lLast := Length(fObservation.Delivered);
-    SetLength(fObservation.Delivered, lLast + 1);
-    fObservation.Delivered[lLast] := lUtc div cCronUsPerMs;
-  end;
-  lIndex := StrToInt(Copy(Sender.Name, 2, MaxInt));
-  lArm := fArms[lIndex];
-  if lArm.Remaining = 0 then
-    Exit;
-  Dec(fArms[lIndex].Remaining);
-  fCallbacks := fCallbacks + 'arm=' + Number(Ord(lArm.Behavior));
+  // The scheduler swallows callback exceptions: trace every one, also from the reads below.
   try
+    lOccurrence := CurrentMaxCronOccurrenceForTests(lUtc, lDue);
+    TryGetCurrentCronRun(lRun);
+    fCallbacks := fCallbacks + '{' + TextField(Sender.Name) + Number(Ord(lOccurrence)) +
+      Number(lUtc) + Number(lDue) + Number(Ord(lRun.Kind)) + Number(lRun.Attempt) + '}';
+    if lOccurrence and (lRun.Kind = rkScheduled) and (Sender.Name = fObservation.EventName) then
+    begin
+      lLast := Length(fObservation.Delivered);
+      SetLength(fObservation.Delivered, lLast + 1);
+      fObservation.Delivered[lLast] := lUtc div cCronUsPerMs;
+    end;
+    lIndex := StrToInt(Copy(Sender.Name, 2, MaxInt));
+    lArm := fArms[lIndex];
+    if lArm.Remaining = 0 then
+      Exit;
+    Dec(fArms[lIndex].Remaining);
+    fCallbacks := fCallbacks + 'arm=' + Number(Ord(lArm.Behavior));
     case lArm.Behavior of
       cbNormal: Exit;
       cbRaise: raise Exception.Create('Armed callback failure');
@@ -213,18 +214,27 @@ begin
       cbPlan: Sender.EventPlan := EventPlanAt(3);
       cbSave: lActionResult := 'Save=' + Number(fCron.SaveScheduleState);
     end;
+    // RunNow can append a nested callback before returning to this call.
+    fCallbacks := fCallbacks + lActionResult;
   except
     TraceException(ExceptObject);
     raise;
   end;
-  // RunNow can append a nested callback before returning to this call.
-  fCallbacks := fCallbacks + lActionResult;
 end;
 
 procedure TScenarioDriver.DeadLetter(Sender: IMaxCronEvent; const aErrorText: string;
   const aAttemptCount: Integer);
+var
+  lName: string;
 begin
-  fCallbacks := fCallbacks + 'dead-letter,' + TextField(Sender.Name) + TextField(aErrorText) +
+  // A failing Name getter must not hide the delivery: the scheduler swallows handler exceptions.
+  try
+    lName := Sender.Name;
+  except
+    on E: Exception do
+      lName := '<' + E.ClassName + ': ' + E.Message + '>';
+  end;
+  fCallbacks := fCallbacks + 'dead-letter,' + TextField(lName) + TextField(aErrorText) +
     Number(aAttemptCount);
 end;
 
