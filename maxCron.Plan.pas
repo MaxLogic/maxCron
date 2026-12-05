@@ -4142,7 +4142,8 @@ var
 begin
   Result := True;
   // Every year matches and the date is at least a day inside 1900..3000: skip the calendar decode.
-  if (NextDate >= 2.0) and (NextDate < cLastSearchDay) and Fullrange then
+  // FValidTo guards a part of another kind installed through the Year property.
+  if (NextDate >= 2.0) and (NextDate < cLastSearchDay) and (FValidTo >= 3000) and Fullrange then
     Exit;
   v := YearOf(NextDate);
   if v > FValidTo then

@@ -11489,14 +11489,18 @@ begin
     end;
   finally
     lPlan := lProxy.DetachReusableScheduler(lRevision);
-    lProxy.Free;
-    lEvent.fLock.Acquire;
     try
-      lEvent.ReturnSearchPlanLocked(lPlan, lRevision);
+      // Releasing the captured zone can raise; the plan is returned or freed regardless.
+      lProxy.Free;
     finally
-      lEvent.fLock.Release;
+      lEvent.fLock.Acquire;
+      try
+        lEvent.ReturnSearchPlanLocked(lPlan, lRevision);
+      finally
+        lEvent.fLock.Release;
+      end;
+      lPlan.Free;
     end;
-    lPlan.Free;
   end;
 end;
 
