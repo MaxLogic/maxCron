@@ -2465,6 +2465,7 @@ end;
 
 const
   cScenarioLCallbackTimeoutMs = 20000;
+  cScenarioCallbackHoldTimeoutMs = 20000;
   cScenarioLZoneWitnessTimeoutMs = 12000;
   cScenarioLProbePeriodMs = Int64(7) * 86400000;
 
@@ -2523,8 +2524,10 @@ var
   lSavedCount: Integer;
   lOverlapMode: TmaxCronOverlapMode;
   lWorker, lWorker2: TThread;
-  lHeadHold, lHeadEntered, lWorker2Done: TEvent;
+  lHeadHold, lHeadEntered, lHeadReturning, lWorker2Done: TEvent;
   lL9HeadReturning, lL2HeadEntered, lL2HeadHold, lL2HeadReturning: TEvent;
+  lQ2HeadEntered, lQ2HeadHold, lQ2HeadReturning: TEvent;
+  lHeadHoldTimedOut, lQ2HeadHoldTimedOut: Integer;
   lL2FallbackUtcMs: Int64;
   lFollowerArmed, lFollowerRaised, lFollowerCalls, lZoneDestroyCount: Integer;
   lSlotLockFree, lGateLockFree, lPendingLockFree, lGateHit, lSlotHit, lPendingHit, lManualOk: Boolean;
@@ -2776,8 +2779,10 @@ begin
     lPendingLockFree := False;
     lManualOk := False;
     lHeadMode := False;
+    lHeadHoldTimedOut := 0;
     lHeadHold := TEvent.Create(nil, True, False, '');
     lHeadEntered := TEvent.Create(nil, True, False, '');
+    lHeadReturning := TEvent.Create(nil, True, False, '');
     lCron := TmaxCron.Create(ctPortable);
     lStoreObj := TDispatchMemoryStore.Create;
     lStore := lStoreObj;
@@ -2804,7 +2809,12 @@ begin
               if lHeadMode then
               begin
                 lHeadEntered.SetEvent;
-                lHeadHold.WaitFor(5000);
+                try
+                  if lHeadHold.WaitFor(cScenarioCallbackHoldTimeoutMs) <> TWaitResult.wrSignaled then
+                    TInterlocked.Increment(lHeadHoldTimedOut);
+                finally
+                  lHeadReturning.SetEvent;
+                end;
               end;
             end;
         end) = 1, 'Scenario J restore failed');
@@ -2845,7 +2855,7 @@ begin
             lThread.FreeOnTerminate := False;
             try
               lThread.Start;
-              Assert.AreEqual(TWaitResult.wrSignaled, lProbeDone.WaitFor(3000),
+              Assert.AreEqual(TWaitResult.wrSignaled, lProbeDone.WaitFor(cScenarioLZoneWitnessTimeoutMs),
                 'Scenario J non-blocking lock witness timed out');
               lThread.WaitFor;
             finally
@@ -2882,27 +2892,34 @@ begin
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
-      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(cScenarioCallbackHoldTimeoutMs),
         'Scenario J background head did not enter callback');
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
       SetMaxCronAdmissionHook(nil);
+      Assert.AreEqual(TWaitResult.wrTimeout, lHeadReturning.WaitFor(0),
+        'Scenario J background head callback left before follower enqueue finished');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario J background head callback hold timed out before release');
       lHeadHold.SetEvent;
       Assert.IsTrue(lPendingHit, 'Scenario J should observe cCronBeforePendingPublishForTests');
       Assert.IsTrue(lPendingLockFree,
         'Scenario J cCronBeforePendingPublishForTests ran while fLock was held');
-      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario J shutdown');
+      Assert.IsTrue(lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario J shutdown');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario J background head callback hold timed out before release');
     finally
       SetMaxCronAdmissionHook(nil);
       lHeadHold.SetEvent;
       lCron.ScheduleStore := nil;
-      lCron.Shutdown(5000, spWait);
+      lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait);
       lCron.Free;
       lEvent := nil;
       lStore := nil;
       lHeadHold.Free;
       lHeadEntered.Free;
+      lHeadReturning.Free;
     end;
 
     // Scenario K: SaveScheduleState must resolve interval zone eligibility outside
@@ -3688,8 +3705,10 @@ begin
     lMonoUs := 10000000;
     lCalls := 0;
     lShiftZoneOnUtc := False;
+    lHeadHoldTimedOut := 0;
     lHeadHold := TEvent.Create(nil, True, False, '');
     lHeadEntered := TEvent.Create(nil, True, False, '');
+    lHeadReturning := TEvent.Create(nil, True, False, '');
     SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
       CreateCronZone('scenario-m UTC+0', TCronFixedZoneSource.Create(0))));
     SetMaxCronUtcClockHook(
@@ -3715,7 +3734,12 @@ begin
         procedure(aSender: IMaxCronEvent)
         begin
           lHeadEntered.SetEvent;
-          lHeadHold.WaitFor(5000);
+          try
+            if lHeadHold.WaitFor(cScenarioCallbackHoldTimeoutMs) <> TWaitResult.wrSignaled then
+              TInterlocked.Increment(lHeadHoldTimedOut);
+          finally
+            lHeadReturning.SetEvent;
+          end;
         end, ivFixedRate);
       lEvent.ValidFrom := CronInstantUsToDateTime(lBaseUtcUs);
       lEvent.InvokeMode := imThread;
@@ -3724,12 +3748,16 @@ begin
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
-      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(cScenarioCallbackHoldTimeoutMs),
         'Scenario M in-flight callback did not start');
 
       // Trigger the host-zone shift inside SaveScheduleState's clock capture.
       lShiftZoneOnUtc := True;
       lCron.SaveScheduleState;
+      Assert.AreEqual(TWaitResult.wrTimeout, lHeadReturning.WaitFor(0),
+        'Scenario M in-flight callback left before SaveScheduleState finished');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario M in-flight callback hold timed out before release');
       lHeadHold.SetEvent;
       Assert.IsFalse(lShiftZoneOnUtc, 'Scenario M host-zone shift hook did not fire during save clock capture');
       Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario M saved row count');
@@ -3755,21 +3783,24 @@ begin
       lRestoredCron.TickAtUtcUs(lUtcUs);
       Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
         'Scenario M restored event in shifted UTC-2 zone must replay the in-flight occurrence');
-      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario M source shutdown');
-      Assert.IsTrue(lRestoredCron.Shutdown(5000, spWait), 'Scenario M restored shutdown');
+      Assert.IsTrue(lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario M source shutdown');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario M in-flight callback hold timed out before release');
+      Assert.IsTrue(lRestoredCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario M restored shutdown');
     finally
       lShiftZoneOnUtc := False;
       lHeadHold.SetEvent;
       lCron.ScheduleStore := nil;
       lRestoredCron.ScheduleStore := nil;
-      lCron.Shutdown(5000, spWait);
-      lRestoredCron.Shutdown(5000, spWait);
+      lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait);
+      lRestoredCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait);
       lCron.Free;
       lRestoredCron.Free;
       lEvent := nil;
       lStore := nil;
       lHeadHold.Free;
       lHeadEntered.Free;
+      lHeadReturning.Free;
     end;
 
     // Scenario N: under omSkipIfRunning, every owed detached occurrence replays without
@@ -3779,8 +3810,10 @@ begin
     lMonoUs := 10000000;
     lCalls := 0;
     lEvent := nil;
+    lHeadHoldTimedOut := 0;
     lHeadHold := TEvent.Create(nil, True, False, '');
     lHeadEntered := TEvent.Create(nil, True, False, '');
+    lHeadReturning := TEvent.Create(nil, True, False, '');
     lOrdinaryDone := TEvent.Create(nil, True, False, '');
     SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
       CreateCronZone('scenario-n UTC', TCronFixedZoneSource.Create(0))));
@@ -3818,7 +3851,12 @@ begin
               begin
                 if lIndex = 2 then
                   lHeadEntered.SetEvent;
-                lHeadHold.WaitFor(5000);
+                try
+                  if lHeadHold.WaitFor(cScenarioCallbackHoldTimeoutMs) <> TWaitResult.wrSignaled then
+                    TInterlocked.Increment(lHeadHoldTimedOut);
+                finally
+                  lHeadReturning.SetEvent;
+                end;
               end else
                 lOrdinaryDone.SetEvent;
             end;
@@ -3826,14 +3864,18 @@ begin
 
       // First tick replays both detached occurrences without skipping each other.
       lCron.TickAtUtcUs(lUtcUs);
-      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(cScenarioCallbackHoldTimeoutMs),
         'Scenario N both detached occurrences should replay concurrently under omSkipIfRunning');
 
-      // While detached replay is still running, both ordinary due and RunNow must skip.
+      // While detached replay is still running, both RunNow and ordinary due must skip.
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
-      lCron.TickAtUtcUs(lUtcUs);
       lManualOk := lEvent.RunNow;
+      lCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(TWaitResult.wrTimeout, lHeadReturning.WaitFor(0),
+        'Scenario N detached replay callback left before skip checks finished');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario N detached replay callback hold timed out before release');
       Assert.IsFalse(lManualOk, 'Scenario N RunNow must skip while detached replay is active under omSkipIfRunning');
       Assert.AreEqual(2, TInterlocked.CompareExchange(lCalls, 0, 0),
         'Scenario N ordinary replacement due overlapped active detached replay under omSkipIfRunning');
@@ -3847,7 +3889,7 @@ begin
         if (Length(lStoreObj.Saved) = 1) and (Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs) = 0) then
           Break;
         Sleep(1);
-      until (TThread.GetTickCount64 - lWaitStart) > 5000;
+      until (TThread.GetTickCount64 - lWaitStart) > cScenarioCallbackHoldTimeoutMs;
       Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario N post-drain saved row count');
       Assert.AreEqual(0, Integer(Length(lStoreObj.Saved[0].DetachedIntervalDueUtcMs)),
         'Scenario N detached replay did not settle');
@@ -3856,13 +3898,13 @@ begin
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
-      Assert.AreEqual(TWaitResult.wrSignaled, lOrdinaryDone.WaitFor(5000),
+      Assert.AreEqual(TWaitResult.wrSignaled, lOrdinaryDone.WaitFor(cScenarioCallbackHoldTimeoutMs),
         'Scenario N ordinary due did not run after detached replay completed');
       Assert.AreEqual(3, TInterlocked.CompareExchange(lCalls, 0, 0),
         'Scenario N call count after ordinary due');
       lWaitStart := TThread.GetTickCount64;
       while (GetMaxCronCompletedThroughForTests(lEvent) < lUtcUs) and
-        ((TThread.GetTickCount64 - lWaitStart) <= 5000) do
+        ((TThread.GetTickCount64 - lWaitStart) <= cScenarioCallbackHoldTimeoutMs) do
         Sleep(1);
       Assert.IsTrue(GetMaxCronCompletedThroughForTests(lEvent) >= lUtcUs,
         'Scenario N ordinary due did not settle');
@@ -3870,21 +3912,24 @@ begin
       lOrdinaryDone.ResetEvent;
       lManualOk := lEvent.RunNow;
       Assert.IsTrue(lManualOk, 'Scenario N RunNow should run after detached and ordinary runs complete');
-      Assert.AreEqual(TWaitResult.wrSignaled, lOrdinaryDone.WaitFor(5000),
+      Assert.AreEqual(TWaitResult.wrSignaled, lOrdinaryDone.WaitFor(cScenarioCallbackHoldTimeoutMs),
         'Scenario N RunNow callback did not complete');
       Assert.AreEqual(4, TInterlocked.CompareExchange(lCalls, 0, 0),
         'Scenario N final call count');
-      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario N shutdown');
+      Assert.IsTrue(lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario N shutdown');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario N detached replay callback hold timed out before release');
     finally
       lHeadHold.SetEvent;
       lCron.ScheduleStore := nil;
-      lCron.Shutdown(5000, spWait);
+      lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait);
       lCron.Free;
       lEvent := nil;
       lStore := nil;
       lOrdinaryDone.Free;
       lHeadHold.Free;
       lHeadEntered.Free;
+      lHeadReturning.Free;
     end;
 
     // Scenario O: reasserting Enabled := True on an already-enabled event must never
@@ -3894,8 +3939,10 @@ begin
     lMonoUs := 10000000;
     lCalls := 0;
     lEvent := nil;
+    lHeadHoldTimedOut := 0;
     lHeadHold := TEvent.Create(nil, True, False, '');
     lHeadEntered := TEvent.Create(nil, True, False, '');
+    lHeadReturning := TEvent.Create(nil, True, False, '');
     SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
       CreateCronZone('scenario-o UTC', TCronFixedZoneSource.Create(0))));
     SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
@@ -3925,18 +3972,29 @@ begin
           aTarget.OnScheduleProc :=
             procedure(aSender: IMaxCronEvent)
             begin
-              TInterlocked.Increment(lCalls);
-              lHeadEntered.SetEvent;
-              lHeadHold.WaitFor(5000);
+              if TInterlocked.Increment(lCalls) = 1 then
+              begin
+                lHeadEntered.SetEvent;
+                try
+                  if lHeadHold.WaitFor(cScenarioCallbackHoldTimeoutMs) <> TWaitResult.wrSignaled then
+                    TInterlocked.Increment(lHeadHoldTimedOut);
+                finally
+                  lHeadReturning.SetEvent;
+                end;
+              end;
             end;
         end), 'Scenario O1 restore failed');
       lCron.TickAtUtcUs(lUtcUs);
-      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(cScenarioCallbackHoldTimeoutMs),
         'Scenario O1 detached callback did not start');
       // Advance 4s without reaching the 10s ordinary deadline, then reassert Enabled := True.
       Inc(lUtcUs, 4 * cCronUsPerSecond);
       Inc(lMonoUs, 4 * cCronUsPerSecond);
       lEvent.Enabled := True;
+      Assert.AreEqual(TWaitResult.wrTimeout, lHeadReturning.WaitFor(0),
+        'Scenario O1 detached callback left before Enabled := True finished');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario O1 detached callback hold timed out before release');
       Assert.AreEqual(UInt64(6), lEvent.NumOfExecutionsPerformed,
         'Scenario O1 Enabled := True must not reset NumOfExecutionsPerformed');
       Assert.IsTrue(GetMaxCronCompletedThroughForTests(lEvent) = lBaseUtcUs,
@@ -3946,7 +4004,9 @@ begin
       Inc(lUtcUs, 6 * cCronUsPerSecond);
       Inc(lMonoUs, 6 * cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
-      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario O1 shutdown');
+      Assert.IsTrue(lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario O1 shutdown');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario O1 detached callback hold timed out before release');
       Assert.AreEqual(2, TInterlocked.CompareExchange(lCalls, 0, 0),
         'Scenario O1 original ordinary deadline should fire at +10s');
 
@@ -4313,12 +4373,13 @@ begin
     finally
       lHeadHold.SetEvent;
       lCron.ScheduleStore := nil;
-      lCron.Shutdown(5000, spWait);
+      lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait);
       lCron.Free;
       lEvent := nil;
       lStore := nil;
       lHeadHold.Free;
       lHeadEntered.Free;
+      lHeadReturning.Free;
     end;
 
     // Scenario P: if a merge restore binder enables an interval and zone preparation then
@@ -4406,8 +4467,14 @@ begin
     lMonoUs := 10000000;
     lCalls := 0;
     lEvent := nil;
+    lHeadHoldTimedOut := 0;
+    lQ2HeadHoldTimedOut := 0;
     lHeadHold := TEvent.Create(nil, True, False, '');
     lHeadEntered := TEvent.Create(nil, True, False, '');
+    lHeadReturning := TEvent.Create(nil, True, False, '');
+    lQ2HeadEntered := TEvent.Create(nil, True, False, '');
+    lQ2HeadHold := TEvent.Create(nil, True, False, '');
+    lQ2HeadReturning := TEvent.Create(nil, True, False, '');
     SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
       CreateCronZone('scenario-q UTC', TCronFixedZoneSource.Create(0))));
     lCron := TmaxCron.Create(ctPortable);
@@ -4424,7 +4491,12 @@ begin
           if TInterlocked.Increment(lCalls) = 1 then
           begin
             lHeadEntered.SetEvent;
-            lHeadHold.WaitFor(5000);
+            try
+              if lHeadHold.WaitFor(cScenarioCallbackHoldTimeoutMs) <> TWaitResult.wrSignaled then
+                TInterlocked.Increment(lHeadHoldTimedOut);
+            finally
+              lHeadReturning.SetEvent;
+            end;
           end;
         end);
       lEvent.TimeZoneId := 'UTC';
@@ -4435,7 +4507,7 @@ begin
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
-      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(cScenarioCallbackHoldTimeoutMs),
         'Scenario Q cron callback did not start');
       // 2. Replace the plan with an interval that expires after one slot, while cron is still running.
       lEvent.InvokeMode := imMainThread;
@@ -4448,6 +4520,11 @@ begin
       Assert.IsFalse(lEvent.Enabled, 'Scenario Q replacement interval should have expired');
       // 4. Save while the old cron callback is still running.
       lCron.SaveScheduleState;
+      Assert.AreEqual(TWaitResult.wrTimeout, lHeadReturning.WaitFor(0),
+        'Scenario Q prior-plan cron callback left before SaveScheduleState finished');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario Q prior-plan cron callback hold timed out before release');
+      lHeadHold.SetEvent;
       Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario Q saved row count');
       Assert.IsFalse(lStoreObj.Saved[0].Enabled,
         'Scenario Q prior-plan cron callback re-enabled expired replacement interval on save');
@@ -4474,9 +4551,10 @@ begin
       lRestoredCron.TickAtUtcUs(lUtcUs);
       Assert.AreEqual(0, TInterlocked.CompareExchange(lCalls, 0, 0),
         'Scenario Q restored expired interval must not run');
-      lHeadHold.SetEvent;
-      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario Q source shutdown');
-      Assert.IsTrue(lRestoredCron.Shutdown(5000, spWait), 'Scenario Q restored shutdown');
+      Assert.IsTrue(lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario Q source shutdown');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario Q prior-plan cron callback hold timed out before release');
+      Assert.IsTrue(lRestoredCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario Q restored shutdown');
 
       // Scenario Q2: capped still-enabled variant of Q. Start and hold a cron callback,
       // replace its plan with "@every 1s limit 1", and save before the first interval
@@ -4494,15 +4572,18 @@ begin
       lMonoUs := 10000000;
       lCalls := 0;
       lEvent := nil;
-      lHeadHold.ResetEvent;
-      lHeadEntered.ResetEvent;
       lEvent := lCron.Add('cron-replaced-by-capped-interval', '* * * * * * * 0',
         procedure(aSender: IMaxCronEvent)
         begin
           if TInterlocked.Increment(lCalls) = 1 then
           begin
-            lHeadEntered.SetEvent;
-            lHeadHold.WaitFor(5000);
+            lQ2HeadEntered.SetEvent;
+            try
+              if lQ2HeadHold.WaitFor(cScenarioCallbackHoldTimeoutMs) <> TWaitResult.wrSignaled then
+                TInterlocked.Increment(lQ2HeadHoldTimedOut);
+            finally
+              lQ2HeadReturning.SetEvent;
+            end;
           end;
         end);
       lEvent.TimeZoneId := 'UTC';
@@ -4512,13 +4593,17 @@ begin
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
-      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+      Assert.AreEqual(TWaitResult.wrSignaled, lQ2HeadEntered.WaitFor(cScenarioCallbackHoldTimeoutMs),
         'Scenario Q2 cron callback did not start');
       lEvent.InvokeMode := imMainThread;
       lEvent.EventPlan := '@every 1s limit 1';
       Assert.IsTrue(lEvent.Enabled, 'Scenario Q2 replacement interval should still be enabled before deadline');
       // Save while the prior cron callback is open and before the first interval deadline.
       lCron.SaveScheduleState;
+      Assert.AreEqual(TWaitResult.wrTimeout, lQ2HeadReturning.WaitFor(0),
+        'Scenario Q2 prior-plan cron callback left before SaveScheduleState finished');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lQ2HeadHoldTimedOut, 0, 0),
+        'Scenario Q2 prior-plan cron callback hold timed out before release');
       Assert.AreEqual(1, Integer(Length(lStoreObj.Saved)), 'Scenario Q2 saved row count');
       Assert.AreEqual(UInt64(1), lStoreObj.Saved[0].NumOfExecutionsPerformed,
         'Scenario Q2 saved row dropped prior-plan cron execution charge');
@@ -4539,26 +4624,37 @@ begin
       Inc(lMonoUs, 3 * cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
       lRestoredCron.TickAtUtcUs(lUtcUs);
+      Assert.AreEqual(TWaitResult.wrTimeout, lQ2HeadReturning.WaitFor(0),
+        'Scenario Q2 prior-plan cron callback left before live capped tick finished');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lQ2HeadHoldTimedOut, 0, 0),
+        'Scenario Q2 prior-plan cron callback hold timed out before release');
+      lQ2HeadHold.SetEvent;
       Assert.AreEqual(1, TInterlocked.CompareExchange(lCalls, 0, 0),
         'Scenario Q2 live capped interval should not fire beyond limit 1');
       Assert.IsFalse(lEvent.Enabled, 'Scenario Q2 live capped interval should retire at limit 1');
       Assert.AreEqual(0, TInterlocked.CompareExchange(lFollowerCalls, 0, 0),
         'Scenario Q2 restored capped interval executed an extra callback past limit 1');
-      lHeadHold.SetEvent;
-      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario Q2 source shutdown');
-      Assert.IsTrue(lRestoredCron.Shutdown(5000, spWait), 'Scenario Q2 restored shutdown');
+      Assert.IsTrue(lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario Q2 source shutdown');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lQ2HeadHoldTimedOut, 0, 0),
+        'Scenario Q2 prior-plan cron callback hold timed out before release');
+      Assert.IsTrue(lRestoredCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario Q2 restored shutdown');
     finally
       lHeadHold.SetEvent;
+      lQ2HeadHold.SetEvent;
       lCron.ScheduleStore := nil;
       lRestoredCron.ScheduleStore := nil;
-      lCron.Shutdown(5000, spWait);
-      lRestoredCron.Shutdown(5000, spWait);
+      lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait);
+      lRestoredCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait);
       lCron.Free;
       lRestoredCron.Free;
       lEvent := nil;
       lStore := nil;
       lHeadHold.Free;
       lHeadEntered.Free;
+      lHeadReturning.Free;
+      lQ2HeadEntered.Free;
+      lQ2HeadHold.Free;
+      lQ2HeadReturning.Free;
     end;
 
     // Scenario R1: event removal (Delete, Clear, replacement RestoreScheduleState) must
@@ -4813,8 +4909,10 @@ begin
     lZoneProbeArmed := False;
     lZoneProbeHit := False;
     lZoneSawLockFree := True;
+    lHeadHoldTimedOut := 0;
     lHeadHold := TEvent.Create(nil, True, False, '');
     lHeadEntered := TEvent.Create(nil, True, False, '');
+    lHeadReturning := TEvent.Create(nil, True, False, '');
     lCron := TmaxCron.Create(ctPortable);
     try
       // S1a: queue a LOCAL cron callback from a worker thread, bump CronEligibilityRevision
@@ -4902,7 +5000,7 @@ begin
         'Scenario S1a Sunday occurrence (2036-06-01) should be suppressed after WeekdaysOnly := True');
 
       // S1b: omSerializeCoalesce follower replacement with invalidated CronEligibilityRevision.
-      lCron.Shutdown(5000, spWait);
+      lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait);
       lCron.Free;
       lCron := TmaxCron.Create(ctPortable);
       lUtcUs := lBaseUtcUs;
@@ -4913,8 +5011,10 @@ begin
       lZoneProbeArmed := False;
       lZoneProbeHit := False;
       lZoneSawLockFree := True;
+      lHeadHoldTimedOut := 0;
       lHeadHold.ResetEvent;
       lHeadEntered.ResetEvent;
+      lHeadReturning.ResetEvent;
       SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
         CreateCronZone('s1b-init UTC', TCronFixedZoneSource.Create(0))));
       lEvent := lCron.Add('coalesce-replace-cron-elig', '* * * * * * * 0',
@@ -4923,7 +5023,12 @@ begin
           if TInterlocked.Increment(lCalls) = 1 then
           begin
             lHeadEntered.SetEvent;
-            lHeadHold.WaitFor(5000);
+            try
+              if lHeadHold.WaitFor(cScenarioCallbackHoldTimeoutMs) <> TWaitResult.wrSignaled then
+                TInterlocked.Increment(lHeadHoldTimedOut);
+            finally
+              lHeadReturning.SetEvent;
+            end;
           end;
         end);
       lEvent.InvokeMode := imThread;
@@ -4933,7 +5038,7 @@ begin
       Inc(lUtcUs, cCronUsPerSecond);
       Inc(lMonoUs, cCronUsPerSecond);
       lCron.TickAtUtcUs(lUtcUs);
-      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(5000),
+      Assert.AreEqual(TWaitResult.wrSignaled, lHeadEntered.WaitFor(cScenarioCallbackHoldTimeoutMs),
         'Scenario S1b head callback did not start');
       // 2. Enqueue first pending follower.
       Inc(lUtcUs, cCronUsPerSecond);
@@ -4948,42 +5053,15 @@ begin
             (TInterlocked.Increment(lHookHits) = 1) then
           begin
             lEvent.WeekdaysOnly := True;
-            SetCronSystemTimeZoneForTests(TZoneLockProbeTimeZone.Create(
-              procedure
-              var
-                lThread: TThread;
-                lDone: TEvent;
-                lFreeNow: Boolean;
-              begin
-                if not lZoneProbeArmed or (lEvent = nil) then Exit;
-                lZoneProbeHit := True;
-                lFreeNow := False;
-                lDone := TEvent.Create(nil, True, False, '');
-                try
-                  lThread := TThread.CreateAnonymousThread(
-                    procedure
-                    begin
-                      try
-                        lFreeNow := MaxCronEventLockAvailableForTests(lEvent);
-                      finally
-                        lDone.SetEvent;
-                      end;
-                    end);
-                  lThread.FreeOnTerminate := False;
-                  try
-                    lThread.Start;
-                    Assert.AreEqual(TWaitResult.wrSignaled, lDone.WaitFor(3000),
-                      'Scenario S1b lock witness timed out');
-                    lThread.WaitFor;
-                  finally
-                    lThread.Free;
-                  end;
-                finally
-                  lDone.Free;
-                end;
-                if not lFreeNow then
-                  lZoneSawLockFree := False;
-              end));
+            SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+              CreateCronZone('scenario-s1b probe', TProbingFixedRuleSource.Create(0, cScenarioLProbePeriodMs,
+                procedure(aUtcMs: Int64)
+                begin
+                  if not lZoneProbeArmed or (lEvent = nil) then Exit;
+                  lZoneProbeHit := True;
+                  if not ScenarioLEventLockAvailable(lEvent, 'Scenario S1b lock witness timed out') then
+                    lZoneSawLockFree := False;
+                end))));
             lZoneProbeArmed := True;
           end;
         end);
@@ -4995,19 +5073,26 @@ begin
         lZoneProbeArmed := False;
         SetMaxCronAdmissionHook(nil);
       end;
+      Assert.AreEqual(TWaitResult.wrTimeout, lHeadReturning.WaitFor(0),
+        'Scenario S1b head callback left before coalesce replacement finished');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario S1b head callback hold timed out before release');
+      lHeadHold.SetEvent;
       Assert.IsTrue(lZoneProbeHit, 'Scenario S1b coalesce replacement did not invoke probe zone');
       Assert.IsTrue(lZoneSawLockFree, 'Scenario S1b coalesce replacement called zone provider under fLock');
-      lHeadHold.SetEvent;
-      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Scenario S1b shutdown');
+      Assert.IsTrue(lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait), 'Scenario S1b shutdown');
+      Assert.AreEqual(0, TInterlocked.CompareExchange(lHeadHoldTimedOut, 0, 0),
+        'Scenario S1b head callback hold timed out before release');
     finally
       lZoneProbeArmed := False;
       SetMaxCronAdmissionHook(nil);
       lHeadHold.SetEvent;
-      lCron.Shutdown(5000, spWait);
+      lCron.Shutdown(cScenarioCallbackHoldTimeoutMs, spWait);
       lCron.Free;
       lEvent := nil;
       lHeadHold.Free;
       lHeadEntered.Free;
+      lHeadReturning.Free;
     end;
 
     // Scenario S2: mid-checkTimer staged search edits (verified AFTER TickDueEventsHeap
