@@ -14,3 +14,14 @@ differing operation with its seed and complete scenario. Pass
 Use `-Platform Win64 -SeedFrom 123 -Count 1` to replay a seed or
 `-Profile long` for 50,000 generated scenarios. Set `-RunRoot` and
 `-BuildRoot` to override the external artifact roots.
+
+The default profile runs H1–H10 and seeds 1–3,000. The script prints oracle
+findings when a detached-only journal prediction differs from callback
+delivery after a tick and pump. The hook can see the saved rows and completed
+callbacks. Pending, replaced, and rolled-back admissions have no per-ticket
+test export at the base, so the trace marks interrupted checks inconclusive.
+
+Run `-Platform Win64 -Mutant All` to qualify the ten scratch mutants.
+The suite passes when M1–M8 and M10 differ and M9 is identical. A single
+`-Mutant M1` run exits nonzero on the first difference. The mutant runner
+requires each old substring to match exactly once.

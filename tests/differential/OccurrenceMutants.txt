@@ -1,0 +1,69 @@
+@@ M1
+lTransfer := lReplaceFront and lFront.Reserved;
+@@ replacement
+lTransfer := False;
+@@ end
+@@ M2
+    if lRunningHead and (lHeadInlineId <> 0) and (lEntry.BatchInlineId = lHeadInlineId) then
+    begin
+      // This inline batch cannot reach lEntry until its inline head returns and runs
+      // ApplyTerminal: promote the front follower (if any) to an async/queued head, or
+      // release the slot when the follower queue is empty.
+      lHeadInlineId := 0;
+      if lQueue.Count > 0 then
+        lQueue.Dequeue
+      else
+        lRunningHead := False;
+    end;
+@@ replacement
+    // Mutant: skip simulated inline-head completion.
+@@ end
+@@ M3
+            lRevokedDetachedHead := (aOverlapMode = TmaxCronOverlapMode.omSkipIfRunning) and
+              IsSerializedHeadRevokedDetachedLocked and not HasActivePendingFollowerLocked;
+@@ replacement
+            lRevokedDetachedHead := False;
+@@ end
+@@ M4
+    (EffectiveDueCountLocked >= lLimit) then
+@@ replacement
+    (EffectiveDueCountLocked > lLimit) then
+@@ end
+@@ M5
+    if lEntry.ThroughAtSettle and (aCompletionUtcUs <> Low(Int64)) then
+    begin
+      if aCompletionUtcUs <> 0 then lEntry.ThroughUs := aCompletionUtcUs
+      else lEntry.ThroughUs := UtcNowUs;
+    end;
+@@ replacement
+    // Mutant: preserve the old checkpoint.
+@@ end
+@@ M6
+                    if fPendingExecutions.Count > 1 then
+                      fPendingExecutions.RotateFrontToBack;
+@@ replacement
+                    // Mutant: replace the old front without rotating.
+@@ end
+@@ M7
+      Dec(fDetachedUnreservedCount);
+      if fDetachedUnreservedCount = 0 then
+@@ replacement
+      // Mutant: omit the accounting decrement.
+      if fDetachedUnreservedCount = 0 then
+@@ end
+@@ M8
+    if (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry) and lEligible then
+@@ replacement
+    if lEntry.ExecutionReserved and lEligible then
+@@ end
+@@ M9
+  lRunningHead := (TInterlocked.CompareExchange(fRunning, 0, 0) <> 0) or (lQueue.Count > 0);
+@@ replacement
+  lRunningHead := TInterlocked.CompareExchange(fRunning, 0, 0) <> 0;
+@@ end
+@@ M10
+      if (aExecution.fTicket.RunGeneration <> 0) and not lIntervalEligible then
+@@ replacement
+      lIntervalEligible := True;
+      if (aExecution.fTicket.RunGeneration <> 0) and not lIntervalEligible then
+@@ end

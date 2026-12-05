@@ -13,6 +13,9 @@ param(
     [string] $Base,
     [switch] $ReferenceOnly,
     [switch] $Repeat,
+    [ValidateSet('All', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10')]
+    [string] $Mutant,
+    [string] $MutantFile = (Join-Path $PSScriptRoot 'OccurrenceMutants.txt'),
     [string] $RunRoot = 'F:\dev-artifacts\runs\maxCron',
     [string] $BuildRoot = 'F:\dev-artifacts\builds\maxCron-differential',
     [string] $DelphiRoot = 'C:\Program Files (x86)\Embarcadero\Studio\23.0',
@@ -21,7 +24,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
-$program = Join-Path $PSScriptRoot 'OccurrenceDifferential.dpr'
 $runId = 'diff-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
 $run = [IO.Directory]::CreateDirectory((Join-Path $RunRoot $runId)).FullName
 $build = [IO.Directory]::CreateDirectory((Join-Path $BuildRoot $runId)).FullName
@@ -29,7 +31,7 @@ Write-Information -InformationAction Continue -MessageData "Proof $run"
 Write-Information -InformationAction Continue -MessageData "Build $build"
 
 function Invoke-DiffProcess {
-    param([string] $Exe, [string[]] $Arguments, [string] $WorkingDirectory, [string] $Label)
+    param([string] $Exe, [string[]] $Arguments, [string] $WorkingDirectory, [string] $Label, [string] $HeapLog)
     $info = [Diagnostics.ProcessStartInfo]::new($Exe)
     $info.WorkingDirectory = $WorkingDirectory
     $info.UseShellExecute = $false
@@ -37,6 +39,7 @@ function Invoke-DiffProcess {
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $info.Environment['MAXLOGIC_MADEXCEPT_AI'] = '1'
+    if ($HeapLog) { $info.Environment['HEAPTRC'] = "log=$HeapLog" }
     foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $proc = [Diagnostics.Process]::Start($info)
@@ -66,34 +69,37 @@ function Export-DiffTree {
     $submodule = Join-Path $repository 'lib/MaxLogicFoundation'
     $sourceZip = Join-Path $run "$Name-source.zip"
     $libraryZip = Join-Path $run "$Name-library.zip"
-    $null = Invoke-DiffProcess git @('archive', '--format=zip', "-o$sourceZip", $baseCommit) $repository "$Name-archive"
-    $null = Invoke-DiffProcess git @('archive', '--format=zip', "-o$libraryZip", $libraryCommit) $submodule "$Name-library"
+    $null = Invoke-DiffProcess -Exe git -Arguments @('archive', '--format=zip', "-o$sourceZip", $baseCommit) -WorkingDirectory $repository -Label "$Name-archive"
+    $null = Invoke-DiffProcess -Exe git -Arguments @('archive', '--format=zip', "-o$libraryZip", $libraryCommit) -WorkingDirectory $submodule -Label "$Name-library"
     [IO.Compression.ZipFile]::ExtractToDirectory($sourceZip, $dest)
     [IO.Compression.ZipFile]::ExtractToDirectory($libraryZip, $foundation)
     return $dest
 }
 
 function Build-DiffProgram {
-    param([string] $SourceRoot, [string] $Target, [string] $Side, [string] $Delphi, [string] $Fpc)
+    param([string] $SourceRoot, [string] $Target, [string] $Side, [string] $Delphi, [string] $Fpc, [switch] $Candidate)
     $out = [IO.Directory]::CreateDirectory((Join-Path $build "diff-$Side-$Target")).FullName
+    foreach ($sourceFile in @('OccurrenceDifferential.dpr', 'OccurrenceDiffDriver.pas', 'OccurrenceDiffScenarios.pas')) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $sourceFile) -Destination $out
+    }
     $library = Join-Path $SourceRoot 'lib/MaxLogicFoundation'
     if ($Target -eq 'FpcWin64') {
         $bin = Join-Path $Fpc 'bin/x86_64-win64'
         $exe = Join-Path $bin 'fpc.exe'
         $rtl = Join-Path $Fpc 'units/x86_64-win64/*'
         $argsForCompiler = @('-n', "@$bin/fpc.cfg", "-FD$bin", "-Fu$rtl", "-Fu$SourceRoot",
-            "-Fu$library", "-Fi$SourceRoot", '-B', '-O2', '-gl', '-Sew', '-vm4104,4105', '-dMAXCRON_TESTS',
+            "-Fu$library", "-Fi$SourceRoot", '-B', '-O2', '-gl', '-gh', '-Sew', '-vm4104,4105', '-dMAXCRON_TESTS',
             "-FU$out", "-FE$out")
-        if ($Side -eq 'cand') { $argsForCompiler += '-dDIFF_CANDIDATE' }
+        if ($Candidate) { $argsForCompiler += '-dDIFF_CANDIDATE' }
     } else {
         $exe = Join-Path $Delphi ('bin/dcc' + $Target.Substring(3) + '.exe')
         $paths = $SourceRoot, $library, (Join-Path $Delphi "lib/$Target/release") -join ';'
         $defines = 'RELEASE;MAXCRON_TESTS;CONSOLE'
-        if ($Side -eq 'cand') { $defines += ';DIFF_CANDIDATE' }
+        if ($Candidate) { $defines += ';DIFF_CANDIDATE' }
         $argsForCompiler = @('-B', '-Q', "-D$defines", '-$D0', '-$L-', "-U$paths", "-I$paths", "-E$out",
             "-N0$out", '-NSSystem;Xml;Data;Winapi;System.Win;Vcl')
     }
-    $compilerOutput = Invoke-DiffProcess $exe ($argsForCompiler + $program) $out "build-$Side-$Target"
+    $compilerOutput = Invoke-DiffProcess -Exe $exe -Arguments ($argsForCompiler + 'OccurrenceDifferential.dpr') -WorkingDirectory $out -Label "build-$Side-$Target"
     if ($compilerOutput -match '(?im)\bWarning:') { throw "Warnings in build-$Side-$Target.log" }
     return (Join-Path $out 'OccurrenceDifferential.exe')
 }
@@ -103,12 +109,18 @@ function Write-DiffTrace {
     $name = "$Side-$Target"
     $trace = Join-Path $run "$name.trace"
     $options = $ScenarioOptions + @('--trace', $trace)
-    $output = Invoke-DiffProcess $Exe $options (Split-Path -Parent $Exe) "run-$name"
+    $heapLog = ''
+    if ($Target -eq 'FpcWin64') { $heapLog = Join-Path $run "$name.heaptrc.log" }
+    $output = Invoke-DiffProcess -Exe $Exe -Arguments $options -WorkingDirectory (Split-Path -Parent $Exe) -Label "run-$name" -HeapLog $heapLog
+    if ($heapLog -and (-not (Test-Path -LiteralPath $heapLog) -or
+        -not ([IO.File]::ReadAllText($heapLog) -match '(?m)^0 unfreed memory blocks\b'))) {
+        throw "$name did not report zero unfreed blocks. See $heapLog"
+    }
     Write-Information -InformationAction Continue -MessageData $output.Trim()
     return $trace
 }
 
-function Test-TraceBytes {
+function Test-TraceIdentity {
     param([string] $Reference, [string] $Candidate)
     $left = [IO.BinaryReader]::new([IO.File]::OpenRead($Reference))
     try {
@@ -130,7 +142,7 @@ function Test-TraceBytes {
 
 function Compare-DiffTrace {
     param([string] $Reference, [string] $Candidate)
-    if (Test-TraceBytes -Reference $Reference -Candidate $Candidate) {
+    if (Test-TraceIdentity -Reference $Reference -Candidate $Candidate) {
         $expected = (Get-FileHash -LiteralPath $Reference -Algorithm SHA256).Hash
         Write-Information -InformationAction Continue -MessageData "IDENTICAL $Reference $Candidate $expected"
         return
@@ -148,7 +160,10 @@ function Compare-DiffTrace {
                     $line = $a
                     if ($null -eq $line) { $line = $b }
                     $fields = $line -split '\|', 3
-                    throw "Difference at seed $($fields[0]), step $($fields[1])`nReference: $a`nCandidate: $b`nOperations: $operations"
+                    return [pscustomobject]@{
+                        Seed = $fields[0]; Step = $fields[1]; Reference = $a
+                        Candidate = $b; Operations = $operations
+                    }
                 }
             }
             throw 'Trace bytes differ although decoded lines match'
@@ -160,29 +175,94 @@ function Compare-DiffTrace {
     }
 }
 
+function Format-DiffMismatch {
+    param([pscustomobject] $Difference)
+    return "Difference at seed $($Difference.Seed), step $($Difference.Step)`nReference: $($Difference.Reference)`nCandidate: $($Difference.Candidate)`nOperations: $($Difference.Operations)"
+}
+
+function Install-DiffMutant {
+    param([string] $SourceRoot, [string] $Id, [string] $Definitions)
+    $text = [IO.File]::ReadAllText($Definitions).Replace("`r`n", "`n")
+    $pattern = '(?ms)^@@ ' + $Id + '\n(.*?)\n@@ replacement\n(.*?)\n@@ end(?=\n|\z)'
+    $entries = [regex]::Matches($text, $pattern)
+    if ($entries.Count -ne 1) { throw "$Id definition must occur exactly once (found $($entries.Count))" }
+    $file = Join-Path $SourceRoot 'maxCron.pas'
+    $source = [IO.File]::ReadAllText($file)
+    $old = $entries[0].Groups[1].Value
+    $replacement = $entries[0].Groups[2].Value
+    if ($source.Contains("`r`n")) {
+        $old = $old.Replace("`n", "`r`n")
+        $replacement = $replacement.Replace("`n", "`r`n")
+    }
+    if ($old.Length -eq 0 -or $old -ceq $replacement) { throw "$Id has an empty or unchanged old substring" }
+    $first = $source.IndexOf($old, [StringComparison]::Ordinal)
+    if ($first -lt 0 -or $source.IndexOf($old, $first + 1, [StringComparison]::Ordinal) -ge 0) {
+        throw "$Id old substring must match exactly once in $file"
+    }
+    $original = [IO.File]::ReadAllBytes($file)
+    $hasBom = $original.Length -ge 3 -and $original[0] -eq 239 -and $original[1] -eq 187 -and $original[2] -eq 191
+    [IO.File]::WriteAllText($file, $source.Remove($first, $old.Length).Insert($first, $replacement),
+        [Text.UTF8Encoding]::new($hasBom))
+}
+
+if ($ReferenceOnly -and $Mutant) { throw '-ReferenceOnly and -Mutant select different comparison inputs' }
 if (-not $Base) {
-    $branchName = (Invoke-DiffProcess git @('branch', '--show-current') $repository 'branch').Trim()
-    $baseTip = (Invoke-DiffProcess git @('reflog', 'show', '--format=%H', "refs/heads/$branchName") $repository 'branch-reflog').Trim()
-    $Base = ($baseTip -split '\r?\n')[-1]
+    $branchName = (Invoke-DiffProcess -Exe git -Arguments @('branch', '--show-current') -WorkingDirectory $repository -Label 'branch').Trim()
+    $history = Invoke-DiffProcess -Exe git -Arguments @('reflog', 'show', '--format=%H%x09%gs', "refs/heads/$branchName") -WorkingDirectory $repository -Label 'branch-reflog'
+    $creation = $history -split '\r?\n' | Where-Object { $_ -match '^[0-9a-f]+\s+branch: Created from ' } |
+        Select-Object -Last 1
+    if ($creation) { $Base = ($creation -split '\s+', 2)[0] }
     if (-not $Base) { throw 'Pass -Base with the commit from which the lane was created' }
 }
-$baseCommit = (Invoke-DiffProcess git @('rev-parse', '--verify', "$Base^{commit}") $repository 'base').Trim()
-$libraryCommit = (Invoke-DiffProcess git @('rev-parse', "$($baseCommit):lib/MaxLogicFoundation") $repository 'submodule').Trim()
-$referenceRoot = Export-DiffTree 'ref'
+$baseCommit = (Invoke-DiffProcess -Exe git -Arguments @('rev-parse', '--verify', "$Base^{commit}") -WorkingDirectory $repository -Label 'base').Trim()
+$libraryCommit = (Invoke-DiffProcess -Exe git -Arguments @('rev-parse', "$($baseCommit):lib/MaxLogicFoundation") -WorkingDirectory $repository -Label 'submodule').Trim()
+$referenceRoot = Export-DiffTree -Name 'ref'
 $candidateRoot = $repository
-if ($ReferenceOnly) { $candidateRoot = Export-DiffTree 'ref2' }
+if ($ReferenceOnly) { $candidateRoot = Export-DiffTree -Name 'ref2' }
 $scenarioOptions = @('--profile', $ScenarioProfile, '--seed-from', "$SeedFrom")
 if ($Count -gt 0) { $scenarioOptions += @('--count', "$Count") }
+$mutantRoots = [ordered]@{}
+if ($Mutant) {
+    $ids = @($Mutant)
+    if ($Mutant -eq 'All') { $ids = @(1..10 | ForEach-Object { "M$_" }) }
+    foreach ($id in $ids) {
+        $mutantRoots[$id] = Export-DiffTree -Name $id
+        Install-DiffMutant -SourceRoot $mutantRoots[$id] -Id $id -Definitions $MutantFile
+    }
+}
+$survivors = @()
 foreach ($target in $Platform) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $referenceExe = Build-DiffProgram -SourceRoot $referenceRoot -Target $target -Side 'ref' -Delphi $DelphiRoot -Fpc $FpcRoot
-    $candidateExe = Build-DiffProgram -SourceRoot $candidateRoot -Target $target -Side 'cand' -Delphi $DelphiRoot -Fpc $FpcRoot
     $referenceTrace = Write-DiffTrace -Exe $referenceExe -Target $target -Side 'ref' -ScenarioOptions $scenarioOptions
-    $candidateTrace = Write-DiffTrace -Exe $candidateExe -Target $target -Side 'cand' -ScenarioOptions $scenarioOptions
-    Compare-DiffTrace $referenceTrace $candidateTrace
     if ($Repeat) {
         $repeatTrace = Write-DiffTrace -Exe $referenceExe -Target $target -Side 'repeat' -ScenarioOptions $scenarioOptions
-        Compare-DiffTrace $referenceTrace $repeatTrace
+        $difference = Compare-DiffTrace -Reference $referenceTrace -Candidate $repeatTrace
+        if ($difference) { throw (Format-DiffMismatch -Difference $difference) }
+    }
+    if ($Mutant) {
+        foreach ($id in $mutantRoots.Keys) {
+            $mutatedExe = Build-DiffProgram -SourceRoot $mutantRoots[$id] -Target $target -Side $id -Delphi $DelphiRoot -Fpc $FpcRoot
+            $mutatedTrace = Write-DiffTrace -Exe $mutatedExe -Target $target -Side $id -ScenarioOptions $scenarioOptions
+            $difference = Compare-DiffTrace -Reference $referenceTrace -Candidate $mutatedTrace
+            @{ id = $id; target = $target; detected = ($null -ne $difference); firstDifference = $difference } |
+                ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run "$id-$target-result.json")
+            if ($difference) {
+                $detail = Format-DiffMismatch -Difference $difference
+                Write-Information -InformationAction Continue -MessageData "$id detected on $target.`n$detail"
+                if ($id -eq 'M9') { throw "NEEDS DECISION: M9 was detected on $target at seed $($difference.Seed)." }
+                if ($Mutant -ne 'All') { throw "$id detected on $target at seed $($difference.Seed)." }
+            } else {
+                Write-Information -InformationAction Continue -MessageData "$id undetected on $target"
+                if ($id -ne 'M9') { $survivors += "$id on $target" }
+            }
+        }
+    } else {
+        $candidateExe = Build-DiffProgram -SourceRoot $candidateRoot -Target $target -Side 'cand' -Delphi $DelphiRoot -Fpc $FpcRoot -Candidate:(-not $ReferenceOnly)
+        $candidateTrace = Write-DiffTrace -Exe $candidateExe -Target $target -Side 'cand' -ScenarioOptions $scenarioOptions
+        $difference = Compare-DiffTrace -Reference $referenceTrace -Candidate $candidateTrace
+        if ($difference) { throw (Format-DiffMismatch -Difference $difference) }
     }
     Write-Information -InformationAction Continue -MessageData "$target completed in $($timer.Elapsed.TotalSeconds) seconds"
 }
+if ($survivors.Count -gt 0) { throw "Expected detectable mutants survived: $($survivors -join ', ')" }

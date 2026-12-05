@@ -21,6 +21,7 @@ procedure Run;
 var
   lProfile, lTracePath: string;
   lSeed, lFirst, lCount: Int64;
+  i: Integer;
   lTrace: TFileStream;
 begin
   lProfile := Argument('--profile', 'default');
@@ -32,18 +33,26 @@ begin
     raise Exception.Create('Unknown profile ' + lProfile);
   lFirst := StrToInt64(Argument('--seed-from', '1'));
   lCount := StrToInt64(Argument('--count', IntToStr(lCount)));
+  if Argument('--check-pump-bound', '') <> '' then
+  begin
+    CheckPumpBound(Argument('--check-pump-bound', ''));
+    raise Exception.Create('Pump bound self-check unexpectedly returned');
+  end;
   lTracePath := Argument('--trace', '');
   if (lFirst < 1) or (lCount < 1) or (lFirst > High(Int64) - lCount) or (lTracePath = '') then
     raise Exception.Create('Expected a positive seed range and --trace <path>');
   Writeln('Profile ', lProfile, ', seeds ', lFirst, '..', lFirst + lCount - 1);
-  lTrace := TFileStream.Create(lTracePath, fmCreate);
+  TFileStream.Create(lTracePath, fmCreate).Free;
+  lTrace := TFileStream.Create(lTracePath, fmOpenWrite or fmShareDenyWrite);
   try
+    for i := 1 to cHistoricalCount do
+      TraceScenario(lTrace, 'H' + IntToStr(i), HistoricalScenario(i));
     for lSeed := lFirst to lFirst + lCount - 1 do
       TraceScenario(lTrace, IntToStr(lSeed), GenerateScenario(UInt64(lSeed)));
   finally
     lTrace.Free;
   end;
-  Writeln('PASS ', lCount, ' generated scenarios');
+  Writeln('PASS ', cHistoricalCount, ' historical and ', lCount, ' generated scenarios');
 end;
 
 begin
