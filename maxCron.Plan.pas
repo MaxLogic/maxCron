@@ -189,6 +189,10 @@ type
       out aDay: Word): Boolean;
     function DaysInField(const aYear, aMonth: Word): TMonthDays;
     function PushSpecialDay(var aDate: TDateTime): Boolean;
+    function PushSpecialDayFrom(var aDate: TDateTime; const y, m, d: Word;
+      const aDays: TMonthDays): Boolean;
+    function PushDayOfMonthFrom(var aDate: TDateTime; const y, m, d, aNextDay: Word): Boolean;
+    function PushDayOfWeekFrom(var aDate: TDateTime; const aDow, aNextDow: Word): Boolean;
     function DescribeDomItem(const aItem: TDomItem; const aInList: Boolean;
       const aTable: TCronLanguageTable): string;
     function DescribeFirstDomItem(const aTable: TCronLanguageTable): string;
@@ -265,8 +269,6 @@ type
     {$ENDIF}
 
     function GetParts(PartKind: TPartKind): TCronPart;
-    function DomMatchesDate(const aDate: TDateTime): Boolean;
-    function DowMatchesDate(const aDate: TDateTime): Boolean;
     procedure SetDayOfTheMonth(const Value: TCronPart);
     procedure SetDayOfTheWeek(const Value: TCronPart);
     procedure SetHour(const Value: TCronPart);
@@ -2616,10 +2618,11 @@ end;
 
 function TCronSchedulePlan.PushDomDow(var NextDate: TDateTime): boolean;
 var
-  lDomOk: Boolean;
-  lDowOk: Boolean;
-  lDomCandidate: TDateTime;
-  lDowCandidate: TDateTime;
+  y, m, d: Word;
+  lDow, lNextDom, lNextDow: Word;
+  lDomOk, lDowOk: Boolean;
+  lDomDays, lDowDays: TCronPart.TMonthDays;
+  lDomCandidate, lDowCandidate: TDateTime;
 begin
   // If either part is full range, "OR" reduces to the other constraint.
   if not UsesDayOr then
@@ -2630,18 +2633,49 @@ begin
     Exit;
   end;
 
-  // OR mode and both are restricted: accept if either matches.
-  lDomOk := DomMatchesDate(NextDate);
-  lDowOk := DowMatchesDate(NextDate);
+  DecodeDateFully(NextDate, y, m, d, lDow);
+  // DecodeDateFully numbers Sunday as 1, or returns zero for an invalid day in Delphi.
+  if lDow = 0 then
+    lDow := DayOfTheWeek(NextDate) mod 7
+  else
+    Dec(lDow);
+
+  lDomDays := [];
+  lNextDom := d;
+  if FDayOfTheMonth.HasSpecial then
+  begin
+    lDomDays := FDayOfTheMonth.DaysInField(y, m);
+    lDomOk := d in lDomDays;
+  end else begin
+    lNextDom := FDayOfTheMonth.NextVal(d);
+    lDomOk := lNextDom = d;
+  end;
+
+  lDowDays := [];
+  lNextDow := lDow;
+  if FDayOfTheWeek.HasSpecial then
+  begin
+    lDowDays := FDayOfTheWeek.DaysInField(y, m);
+    lDowOk := d in lDowDays;
+  end else begin
+    lNextDow := FDayOfTheWeek.NextVal(lDow);
+    lDowOk := lNextDow = lDow;
+  end;
+
   if lDomOk or lDowOk then
     Exit(True);
 
-  // Otherwise, advance to the earliest next date that satisfies DOM or DOW.
+  // Advance both candidates with the same decoded fields and matching results.
   lDomCandidate := NextDate;
   lDowCandidate := NextDate;
-
-  FDayOfTheMonth.PushDayOfMonth(lDomCandidate);
-  FDayOfTheWeek.PushDayOfWeek(lDowCandidate);
+  if FDayOfTheMonth.HasSpecial then
+    FDayOfTheMonth.PushSpecialDayFrom(lDomCandidate, y, m, d, lDomDays)
+  else
+    FDayOfTheMonth.PushDayOfMonthFrom(lDomCandidate, y, m, d, lNextDom);
+  if FDayOfTheWeek.HasSpecial then
+    FDayOfTheWeek.PushSpecialDayFrom(lDowCandidate, y, m, d, lDowDays)
+  else
+    FDayOfTheWeek.PushDayOfWeekFrom(lDowCandidate, lDow, lNextDow);
 
   if lDomCandidate <= lDowCandidate then
     NextDate := lDomCandidate
@@ -2670,38 +2704,6 @@ begin
     // ckyear:
     Result := FYear;
   end;
-end;
-
-function TCronSchedulePlan.DomMatchesDate(const aDate: TDateTime): Boolean;
-var
-  lDay, lYear, lMonth: Word;
-begin
-  if FDayOfTheMonth.Fullrange then
-    Exit(True);
-  if FDayOfTheMonth.HasSpecial then
-  begin
-    DecodeDate(aDate, lYear, lMonth, lDay);
-    Exit(lDay in FDayOfTheMonth.DaysInField(lYear, lMonth));
-  end;
-
-  lDay := DayOf(aDate);
-  Result := FDayOfTheMonth.NextVal(lDay) = lDay;
-end;
-
-function TCronSchedulePlan.DowMatchesDate(const aDate: TDateTime): Boolean;
-var
-  lDow, lYear, lMonth, lDay: Word;
-begin
-  if FDayOfTheWeek.Fullrange then
-    Exit(True);
-  if FDayOfTheWeek.HasSpecial then
-  begin
-    DecodeDate(aDate, lYear, lMonth, lDay);
-    Exit(lDay in FDayOfTheWeek.DaysInField(lYear, lMonth));
-  end;
-
-  lDow := DayOfTheWeek(aDate) mod 7;
-  Result := FDayOfTheWeek.NextVal(lDow) = lDow;
 end;
 
 function TCronSchedulePlan.ParseSegment(const aSegment: string): TCronSchedulePlan;
@@ -3550,21 +3552,26 @@ end;
 
 function TCronPart.PushSpecialDay(var aDate: TDateTime): Boolean;
 var
-  lYear, lMonth, lDay: Word;
-  lDays: TMonthDays;
-  d: Integer;
+  y, m, d: Word;
 begin
-  DecodeDate(aDate, lYear, lMonth, lDay);
-  lDays := DaysInField(lYear, lMonth);
-  for d := lDay to 31 do
-    if d in lDays then
+  DecodeDate(aDate, y, m, d);
+  Result := PushSpecialDayFrom(aDate, y, m, d, DaysInField(y, m));
+end;
+
+function TCronPart.PushSpecialDayFrom(var aDate: TDateTime; const y, m, d: Word;
+  const aDays: TMonthDays): Boolean;
+var
+  i: Integer;
+begin
+  for i := d to 31 do
+    if i in aDays then
     begin
-      if d = lDay then
+      if i = d then
         Exit(True);
-      aDate := EncodeDate(lYear, lMonth, d);
+      aDate := EncodeDate(y, m, i);
       Exit(fPartKind = ckDayOfTheMonth);
     end;
-  aDate := IncMonth(EncodeDate(lYear, lMonth, 1));
+  aDate := IncMonth(EncodeDate(y, m, 1));
   Result := False;
 end;
 
@@ -3965,69 +3972,74 @@ end;
 
 function TCronPart.PushDayOfMonth(var NextDate: TDateTime): boolean;
 var
-  y, m, v, i: word;
+  y, m, d: Word;
 begin
-  Result := True;
   if fNoSpec then
     Exit(True);
 
   if HasSpecial then
     Exit(PushSpecialDay(NextDate));
 
-  if not Fullrange then
+  if Fullrange then
+    Exit(True);
+
+  DecodeDate(NextDate, y, m, d);
+  Result := PushDayOfMonthFrom(NextDate, y, m, d, NextVal(d));
+end;
+
+function TCronPart.PushDayOfMonthFrom(var aDate: TDateTime; const y, m, d, aNextDay: Word): Boolean;
+begin
+  Result := True;
+  if aNextDay < d then
   begin
-    DecodeDate(NextDate, y, m, v);
-    i := NextVal(v);
-    if i < v then
-    begin
-      NextDate := EncodeDateTime(y, m, i, 0, 0, 0, 0);
-      NextDate := IncMonth(NextDate);
-      Result := false;
-    end
-    else if i > v then
-    begin
-      if i <= DaysInAMonth(y, m) then
-        NextDate := EncodeDateTime(y, m, i, 0, 0, 0, 0)
-      else
-      begin
-        NextDate := EncodeDateTime(y, m, 1, 0, 0, 0, 0);
-        NextDate := IncMonth(NextDate);
-        Result := false;
-      end;
+    aDate := EncodeDateTime(y, m, aNextDay, 0, 0, 0, 0);
+    aDate := IncMonth(aDate);
+    Result := False;
+  end else if aNextDay > d then
+  begin
+    if aNextDay <= DaysInAMonth(y, m) then
+      aDate := EncodeDateTime(y, m, aNextDay, 0, 0, 0, 0)
+    else begin
+      aDate := EncodeDateTime(y, m, 1, 0, 0, 0, 0);
+      aDate := IncMonth(aDate);
+      Result := False;
     end;
   end;
 end;
 
 function TCronPart.PushDayOfWeek(var NextDate: TDateTime): boolean;
 var
-  v, i: word;
-  lStamp: TTimeStamp;
+  lDow: Word;
 begin
-  Result := True;
   if fNoSpec then
     Exit(True);
 
   if HasSpecial then
     Exit(PushSpecialDay(NextDate));
 
-  if not Fullrange then
-  begin
-    // Internal DOW: 0 = Sunday, 1 = Monday, ... 6 = Saturday.
-    v := DayOfTheWeek(NextDate) mod 7;
-    i := NextVal(v);
-    if i <> v then
-    begin
-      Result := false;
-      lStamp := DateTimeToTimeStamp(NextDate);
-      NextDate := lStamp.Date - DateDelta; // reset the normalized day to midnight
-      if i > v then
-        NextDate := NextDate + (i - v)
-      else
-        NextDate := NextDate + (7 - v) + i;
+  if Fullrange then
+    Exit(True);
 
-    end;
+  // Internal DOW: 0 = Sunday, 1 = Monday, ... 6 = Saturday.
+  lDow := DayOfTheWeek(NextDate) mod 7;
+  Result := PushDayOfWeekFrom(NextDate, lDow, NextVal(lDow));
+end;
 
-  end;
+function TCronPart.PushDayOfWeekFrom(var aDate: TDateTime; const aDow, aNextDow: Word): Boolean;
+var
+  lStamp: TTimeStamp;
+begin
+  Result := aNextDow = aDow;
+  if Result then
+    Exit;
+
+  // Keep the RTL-normalized midnight independent of the weekday (FPC truncates it).
+  lStamp := DateTimeToTimeStamp(aDate);
+  aDate := lStamp.Date - DateDelta;
+  if aNextDow > aDow then
+    aDate := aDate + (aNextDow - aDow)
+  else
+    aDate := aDate + (7 - aDow) + aNextDow;
 end;
 
 function TCronPart.PushHour(var NextDate: TDateTime): boolean;
