@@ -4696,7 +4696,7 @@ var
   lTicketIndex: NativeInt;
   lOldCount: Integer;
   lOldNextSeq, lBatchInlineId, lSnapScheduleGen, lSnapRunGen: UInt64;
-  lDueUs, lDueUtcUs, lIntervalUs, lAnchorMs, lLastDueIndex: Int64;
+  lDueUs, lDueUtcUs, lIntervalUs, lAnchorMs, lLastDueIndex, lReserve: Int64;
   lDeferredZones: TCronDeferredZones;
   lSnapDueUs, lSnapDueUtcUs, lCurHostZoneRev, lSnapHostZoneRev: Int64;
   lSnapValidFrom, lSnapValidTo: TDateTime;
@@ -4801,17 +4801,25 @@ begin
           lPick.Delivered := 0;
         end;
         lFires := Cardinal(lPick.Delivered);
+        // Reserve ticket/ledger storage for every append below (skip marker,
+        // tickets or settled marker, restart marker) before mutating any
+        // interval state, so an allocation failure leaves no partial commit.
+        lReserve := 0;
+        if lPick.SkipThroughIndex >= 0 then
+          Inc(lReserve);
         if lFires > 0 then
         begin
-          // Reserve ticket/ledger storage before mutating any interval state so an
-          // allocation failure leaves no orphaned tickets.
           if Assigned(lOnEvent) or Assigned(lOnProc) then
           begin
             SetLength(lTickets, lFires);
-            fSettleEntries.Reserve(Int64(fSettleEntries.Count) + Int64(lFires));
-          end else if fSettleEntries.Count > 0 then
-            fSettleEntries.Reserve(Int64(fSettleEntries.Count) + 1);
+            Inc(lReserve, Int64(lFires));
+          end else
+            Inc(lReserve);
         end;
+        if lPick.After = TCronIntervalAfter.ciaRestart then
+          Inc(lReserve);
+        if (lReserve > 0) and ((fSettleEntries.Count > 0) or (Length(lTickets) > 0)) then
+          fSettleEntries.Reserve(Int64(fSettleEntries.Count) + lReserve);
         if lPick.After in [TCronIntervalAfter.ciaRestart, TCronIntervalAfter.ciaAwait] then
           Inc(fIntervalRunGeneration);
 
