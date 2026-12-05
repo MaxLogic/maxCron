@@ -777,28 +777,34 @@ begin
             raise;
       end;
     end;
-  if aOnMain then
-    lFree()
-  else begin
-    lFreeDone := NewHandshake;
-    lFreeThread := nil;
-    try
-      lFreeThread := StartShutdownWorker(
-        procedure
-        begin
-          try
-            lFree();
-          finally
-            lFreeDone.SetEvent;
-          end;
-        end);
-      AwaitHandshake(lFreeDone, fCase + ' off-main Free returned or raised');
-      lFreeThread.WaitFor;
-      Assert.IsTrue(lFreeThread.FatalException = nil, fCase + ' unexpected Free error');
-    finally
-      lFreeThread.Free;
-      lFreeDone.Free;
+  try
+    if aOnMain then
+      lFree()
+    else begin
+      lFreeDone := NewHandshake;
+      lFreeThread := nil;
+      try
+        lFreeThread := StartShutdownWorker(
+          procedure
+          begin
+            try
+              lFree();
+            finally
+              lFreeDone.SetEvent;
+            end;
+          end);
+        AwaitHandshake(lFreeDone, fCase + ' off-main Free returned or raised');
+        lFreeThread.WaitFor;
+        Assert.IsTrue(lFreeThread.FatalException = nil, fCase + ' unexpected Free error');
+      finally
+        lFreeThread.Free;
+        lFreeDone.Free;
+      end;
     end;
+  finally
+    // lFree is captured, so it lives in this method's closure frame and refers to that frame.
+    // Clearing it breaks the cycle; otherwise the frame is never released.
+    lFree := nil;
   end;
   Result := lFreed;
   if lFreed then
@@ -1574,6 +1580,9 @@ begin
     lCron.Free;
     lTickDone.Free;
     lRunningEntered.Free;
+    // lSynchronize is captured, so it lives in this method's closure frame and refers to that
+    // frame. Clearing it after the scheduler is freed breaks the cycle.
+    lSynchronize := nil;
   end;
 end;
 
