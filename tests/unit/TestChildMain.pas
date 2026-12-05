@@ -534,6 +534,7 @@ var
   gAllocIssue: string;
   {$IFNDEF FPC}
   gAllocCapturedProc: TThreadProcedure;
+  gAllocPumpArmed: Boolean;
   {$ENDIF}
 
 threadvar
@@ -599,6 +600,43 @@ begin
     Exit(nil);
   Result := gAllocPrior.ReallocMem(aMemory, aSize);
 end;
+
+{$IFNDEF FPC}
+function WrapAllocPumpCallback(aProc: TThreadProcedure): TThreadProcedure;
+begin
+  Result :=
+    procedure
+    var
+      lWasObserving: Boolean;
+    begin
+      lWasObserving := gAllocObserve;
+      gAllocObserve := gAllocPumpArmed and (gAllocFailedAt = 0);
+      try
+        aProc();
+      finally
+        gAllocObserve := lWasObserving and (gAllocFailedAt = 0);
+      end;
+    end;
+end;
+
+procedure ObserveAllocPumpCallbacks(aThreadId: TThreadID; var aQueue, aForce: Boolean;
+  var aMethod: TThreadMethod; var aProc: TThreadProcedure);
+var
+  lWasObserving: Boolean;
+begin
+  if not (aQueue and aForce and Assigned(aProc) and (gAllocProducer or gAllocObserve)) then
+    Exit;
+  // Wrapping a successor is test setup. The ensuing ForceQueue allocations
+  // still run with observation enabled when called by the observed callback.
+  lWasObserving := gAllocObserve;
+  gAllocObserve := False;
+  try
+    aProc := WrapAllocPumpCallback(aProc);
+  finally
+    gAllocObserve := lWasObserving;
+  end;
+end;
+{$ENDIF}
 
 function AllocClockUtc: Int64;
 begin
@@ -1061,6 +1099,11 @@ begin
       {$ENDIF}
     end;
 
+    {$IFNDEF FPC}
+    if gAllocMode in [apmDetachedHandoff, apmDetachedCapped,
+      apmDetachedHandoffRace, apmFixedDelayComplete] then
+      TThread.OnSynchronize := ObserveAllocPumpCallbacks;
+    {$ENDIF}
     lWorker := TThread.CreateAnonymousThread(
       procedure
       begin
@@ -1165,8 +1208,12 @@ begin
         {$IFNDEF FPC}
         lPreviousAppException := ApplicationHandleException;
         ApplicationHandleException := nil;
-        {$ENDIF}
+        // A fault in CheckSynchronize's own list cleanup can leave Delphi's
+        // ThreadLock held. Count dispatch allocations from inside the callback.
+        gAllocPumpArmed := True;
+        {$ELSE}
         gAllocObserve := True;
+        {$ENDIF}
         try
           try
             while CheckSynchronize(0) do
@@ -1182,6 +1229,7 @@ begin
         finally
           gAllocObserve := False;
           {$IFNDEF FPC}
+          gAllocPumpArmed := False;
           ApplicationHandleException := lPreviousAppException;
           {$ENDIF}
         end;
