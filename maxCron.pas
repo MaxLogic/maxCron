@@ -1671,7 +1671,7 @@ type
     function ClassifySettleEntryLocked(const aIndex: Integer;
       const aPrecomputedEligible: TCronSaveEligibilityCache): Byte;
     procedure ClassifySettleEntriesLocked(const aPrecomputedEligible: TCronSaveEligibilityCache;
-      out aKinds: TArray<Byte>);
+      out aKinds: TArray<Byte>; out aDetachedCount, aCandidateCount: Integer);
     function HasDetachedPendingLocked: Boolean; inline;
     function HasEarlierDetachedPendingLocked(const aSeq: UInt64): Boolean;
     function HasRevocableDetachedIntervalLocked: Boolean;
@@ -1682,7 +1682,7 @@ type
     function RequeuePausedDetachedTicket(const aTicket: TCronDispatchTicket; const aWakeMonoUs: Int64): Boolean;
     procedure RevokeDetachedIntervalTicketsLocked;
     procedure CollectDetachedIntervalDueUtcMsLocked(const aKinds: TArray<Byte>;
-      out aDueUtcMs: TArray<Int64>);
+      const aDetachedCount, aCandidateCount: Integer; out aDueUtcMs: TArray<Int64>);
     function PersistenceCheckpointLocked(const aClockCoherent: Boolean;
       const aUtcUs, aMonoUs: Int64; const aKinds: TArray<Byte>;
       out aEarliestUtcUs: Int64; out aSkippedSettledStarts: UInt64;
@@ -4059,13 +4059,27 @@ begin
 end;
 
 procedure TmaxCronEvent.ClassifySettleEntriesLocked(const aPrecomputedEligible: TCronSaveEligibilityCache;
-  out aKinds: TArray<Byte>);
+  out aKinds: TArray<Byte>; out aDetachedCount, aCandidateCount: Integer);
 var
   i: Integer;
+  lKind: Byte;
+  lEntry: TCronSettleEntry;
 begin
+  aDetachedCount := 0;
+  aCandidateCount := 0;
   SetLength(aKinds, fSettleEntries.Count);
   for i := 0 to fSettleEntries.Count - 1 do
-    aKinds[i] := ClassifySettleEntryLocked(i, aPrecomputedEligible);
+  begin
+    lKind := ClassifySettleEntryLocked(i, aPrecomputedEligible);
+    aKinds[i] := lKind;
+    if lKind = cSettleEntryDetached then
+    begin
+      Inc(aDetachedCount);
+      lEntry := fSettleEntries[i];
+      if not lEntry.DetachedReplay and (lEntry.State = TCronOccurrenceState.ocsSelected) then
+        Inc(aCandidateCount);
+    end;
+  end;
 end;
 
 function TmaxCronEvent.HasDetachedPendingLocked: Boolean;
@@ -4215,27 +4229,22 @@ begin
 end;
 
 procedure TmaxCronEvent.CollectDetachedIntervalDueUtcMsLocked(const aKinds: TArray<Byte>;
-  out aDueUtcMs: TArray<Int64>);
+  const aDetachedCount, aCandidateCount: Integer; out aDueUtcMs: TArray<Int64>);
 var
   lCount, i, lReplacedIndex: Integer;
   lEntry: TCronSettleEntry;
-  lLimit, lUnreservedBudget: LongWord;
-  lSeq, lReplacedSeq, lHeadInlineId, lEffectiveDue: UInt64;
-  lUseLimit, lTransfer, lRunningHead, lSlotBusy, lRevokedDetachedHead, lReplaceFront: Boolean;
-  lHasActiveDetachedOverlap: Boolean;
+  lLimit: LongWord;
+  lDue, lSeq, lReplacedSeq: UInt64;
+  lTransfer: Boolean;
   lKeep: TArray<Boolean>;
   lQueue: TCronPendingSlotQueue;
   lFront, lSlot: TCronPendingSlot;
   lTicket: TCronDispatchTicket;
+  lView: TCronSlotView;
+  lAction: TCronAdmitAction;
 begin
   aDueUtcMs := nil;
-  lLimit := GetExecutionLimitLocked;
-  lUseLimit := (fScheduleKind = TCronScheduleKind.Interval) and (lLimit <> 0);
-  lEffectiveDue := EffectiveDueCountLocked;
-  if lUseLimit and (lEffectiveDue < lLimit) then
-    lUnreservedBudget := lLimit - lEffectiveDue
-  else
-    lUnreservedBudget := 0;
+  if aDetachedCount = 0 then Exit;
 
   SetLength(lKeep, fSettleEntries.Count);
   for i := 0 to fSettleEntries.Count - 1 do
@@ -4247,109 +4256,106 @@ begin
         lKeep[i] := True;
     end;
 
-  // Snapshot fPendingExecutions in FIFO order using value fields only; fPendingExecutions
-  // keeps owning every ICronExecution so no user reference is released under fLock.
-  lQueue := Default(TCronPendingSlotQueue);
-  lQueue.Reserve(fPendingExecutions.Count);
-  for i := 0 to fPendingExecutions.Count - 1 do
+  if aCandidateCount > 0 then
   begin
-    lTicket := fPendingExecutions.ItemObject(i).fTicket;
-    lSlot.Detached := lTicket.DetachedInterval;
-    lSlot.SettleSeq := lTicket.SettleSeq;
-    lSlot.Reserved := TicketReservedLocked(lTicket);
-    lQueue.Enqueue(lSlot);
-  end;
+    lLimit := GetExecutionLimitLocked;
+    if fScheduleKind <> TCronScheduleKind.Interval then
+      lLimit := 0;
+    lDue := EffectiveDueCountLocked;
 
-  // Only discount an inline head when the unreserved entry belongs to the exact same
-  // inline dispatch batch (which cannot advance to the next slot until its head returns).
-  // A RunNow or another batch's inline head still blocks this batch's live admissions.
-  lRevokedDetachedHead := IsSerializedHeadRevokedDetachedLocked and not HasActivePendingFollowerLocked;
-  lHasActiveDetachedOverlap := HasActiveDetachedOverlapLocked;
-  lRunningHead := (TInterlocked.CompareExchange(fRunning, 0, 0) <> 0) or (lQueue.Count > 0);
-  lHeadInlineId := fHeadInlineBatchId;
-
-  // Replay unreserved detached entries against the live slot and follower queue using each
-  // entry's batch-captured overlap and inline batch identity so head occupancy, follower
-  // insertion, coalescing, queue rotation, manual-follower credit transfer, and execution
-  // limits match DispatchScheduledCallbacks.
-  for i := 0 to fSettleEntries.Count - 1 do
-  begin
-    if aKinds[i] <> cSettleEntryDetached then Continue;
-    lEntry := fSettleEntries[i];
-    if lEntry.DetachedReplay or CronOccurrenceStarted(lEntry) or
-      (lEntry.State = TCronOccurrenceState.ocsReserved) then Continue;
-    lSeq := fSettleHeadSeq + UInt64(i);
-    if lEntry.BatchOverlap = TmaxCronOverlapMode.omAllowOverlap then
+    // Snapshot fPendingExecutions in FIFO order using value fields only; fPendingExecutions
+    // keeps owning every ICronExecution so no user reference is released under fLock.
+    lQueue := Default(TCronPendingSlotQueue);
+    lQueue.Reserve(fPendingExecutions.Count);
+    for i := 0 to fPendingExecutions.Count - 1 do
     begin
-      if lUseLimit and (lUnreservedBudget = 0) then Continue;
-      if lUseLimit then Dec(lUnreservedBudget);
-      lKeep[i] := True;
-      Continue;
-    end;
-    if lRunningHead and (lHeadInlineId <> 0) and (lEntry.BatchInlineId = lHeadInlineId) then
-    begin
-      // This inline batch cannot reach lEntry until its inline head returns and runs
-      // ApplyTerminal: promote the front follower (if any) to an async/queued head, or
-      // release the slot when the follower queue is empty.
-      lHeadInlineId := 0;
-      if lQueue.Count > 0 then
-        lQueue.Dequeue
-      else
-        lRunningHead := False;
-    end;
-    lSlotBusy := ((lQueue.Count > 0) or lRunningHead) and
-      not ((lEntry.BatchOverlap = TmaxCronOverlapMode.omSkipIfRunning) and lRevokedDetachedHead);
-    if lEntry.BatchOverlap = TmaxCronOverlapMode.omSkipIfRunning then
-      lSlotBusy := lSlotBusy or lHasActiveDetachedOverlap;
-    if not lSlotBusy then
-    begin
-      if lUseLimit and (lUnreservedBudget = 0) then Continue;
-      if lUseLimit then Dec(lUnreservedBudget);
-      lKeep[i] := True;
-      if lRevokedDetachedHead then
-      begin
-        lRevokedDetachedHead := False;
-        lQueue.Clear;
-        lRunningHead := False;
-        lHeadInlineId := 0;
-      end;
-      if lEntry.BatchInlineId = 0 then
-      begin
-        lRunningHead := True;
-        lHeadInlineId := 0;
-      end;
-    end else if lEntry.BatchOverlap = TmaxCronOverlapMode.omSkipIfRunning then
-    begin
-      Continue;
-    end else begin
-      lTransfer := False;
-      lReplaceFront := False;
-      if (lEntry.BatchOverlap = TmaxCronOverlapMode.omSerializeCoalesce) and (lQueue.Count > 0) then
-      begin
-        lFront := lQueue.Peek;
-        lReplaceFront := not lFront.Detached;
-        lTransfer := lReplaceFront and lFront.Reserved;
-      end;
-      if not lTransfer then
-      begin
-        if lUseLimit and (lUnreservedBudget = 0) then Continue;
-        if lUseLimit then Dec(lUnreservedBudget);
-      end;
-      if lReplaceFront then
-      begin
-        lReplacedSeq := lFront.SettleSeq;
-        if (lReplacedSeq <> 0) and (lReplacedSeq >= fSettleHeadSeq) and (lReplacedSeq < fSettleNextSeq) then
-        begin
-          lReplacedIndex := Integer(lReplacedSeq - fSettleHeadSeq);
-          lKeep[lReplacedIndex] := False;
-        end;
-        lQueue.Dequeue;
-      end;
-      lSlot.Detached := False;
-      lSlot.SettleSeq := lSeq;
-      lSlot.Reserved := True;
+      lTicket := fPendingExecutions.ItemObject(i).fTicket;
+      lSlot.Detached := lTicket.DetachedInterval;
+      lSlot.SettleSeq := lTicket.SettleSeq;
+      lSlot.Reserved := TicketReservedLocked(lTicket);
       lQueue.Enqueue(lSlot);
-      lKeep[i] := True;
+    end;
+    CaptureSlotViewLocked(True, lView);
+
+    // Replay unreserved detached entries against the captured slot view and follower snapshot
+    // through the shared admission decision and limit rule so head occupancy, follower
+    // insertion, coalescing, queue rotation, credit transfer, and execution limits match
+    // DispatchScheduledCallbacks.
+    for i := 0 to fSettleEntries.Count - 1 do
+    begin
+      if aKinds[i] <> cSettleEntryDetached then Continue;
+      lEntry := fSettleEntries[i];
+      if lEntry.DetachedReplay or (lEntry.State <> TCronOccurrenceState.ocsSelected) then Continue;
+      lSeq := fSettleHeadSeq + UInt64(i);
+      // Only discount an inline head when the unreserved entry belongs to the exact same
+      // inline dispatch batch (which cannot advance to the next slot until its head returns).
+      if lView.HeadBusy and (lView.HeadInlineBatchId <> 0) and
+        (lEntry.BatchInlineId = lView.HeadInlineBatchId) then
+      begin
+        // This inline batch cannot reach lEntry until its inline head returns and runs
+        // ApplyTerminal: promote the front follower (if any) to an async/queued head, or
+        // release the slot when the follower queue is empty.
+        lView.HeadInlineBatchId := 0;
+        if lQueue.Count > 0 then
+          lQueue.Dequeue
+        else
+          lView.HeadBusy := False;
+      end;
+      lView.FollowerCount := lQueue.Count;
+      if lQueue.Count > 0 then
+        lView.FrontDetached := lQueue.Peek.Detached
+      else
+        lView.FrontDetached := False;
+      lAction := CronDecideAdmission(lView, lEntry.BatchOverlap);
+      case lAction of
+        TCronAdmitAction.caaParallel:
+        begin
+          if not CronReserveWithinLimit(lLimit, lDue, False, False) then Continue;
+          Inc(lDue);
+          lKeep[i] := True;
+        end;
+        TCronAdmitAction.caaHead:
+        begin
+          if not CronReserveWithinLimit(lLimit, lDue, False, False) then Continue;
+          Inc(lDue);
+          lKeep[i] := True;
+          lQueue.Clear;
+          lView.RevokedDetachedHead := False;
+          lView.HeadInlineBatchId := 0;
+          lView.HeadBusy := lEntry.BatchInlineId = 0;
+        end;
+        TCronAdmitAction.caaSkip:
+          Continue;
+        TCronAdmitAction.caaReplaceFront:
+        begin
+          lFront := lQueue.Peek;
+          lTransfer := lFront.Reserved;
+          if not CronReserveWithinLimit(lLimit, lDue, False, lTransfer) then Continue;
+          if not lTransfer then Inc(lDue);
+          lReplacedSeq := lFront.SettleSeq;
+          if (lReplacedSeq <> 0) and (lReplacedSeq >= fSettleHeadSeq) and (lReplacedSeq < fSettleNextSeq) then
+          begin
+            lReplacedIndex := Integer(lReplacedSeq - fSettleHeadSeq);
+            lKeep[lReplacedIndex] := False;
+          end;
+          lQueue.Dequeue;
+          lSlot.Detached := False;
+          lSlot.SettleSeq := lSeq;
+          lSlot.Reserved := True;
+          lQueue.Enqueue(lSlot);
+          lKeep[i] := True;
+        end;
+        TCronAdmitAction.caaFollower:
+        begin
+          if not CronReserveWithinLimit(lLimit, lDue, False, False) then Continue;
+          Inc(lDue);
+          lSlot.Detached := False;
+          lSlot.SettleSeq := lSeq;
+          lSlot.Reserved := True;
+          lQueue.Enqueue(lSlot);
+          lKeep[i] := True;
+        end;
+      end;
     end;
   end;
 
@@ -10123,7 +10129,7 @@ var
   lCachedScheduleKind: TmaxCronEvent.TCronScheduleKind;
   lCachedValidFrom, lCachedValidTo: TDateTime;
   lCachedIntervalMs: Cardinal;
-  lStartIndex, lEligIdx: Integer;
+  lStartIndex, lEligIdx, lDetachedCount, lCandidateCount: Integer;
   lHasEligibleCache, lConfigChanged, lNeedEligibilityEval, lSkipEvent: Boolean;
   lEligibleInputs: TArray<TCronSaveEligibilityInput>;
   lEligibleCache: TCronSaveEligibilityCache;
@@ -10262,8 +10268,8 @@ begin
             end;
             lState.NextScheduleNeedsResolve := lCronEvent.fContinuationKind = TCronContinuationKind.cckActive;
             if lCronEvent.fContinuationKind = TCronContinuationKind.cckRearm then lState.NextSchedule := 0;
-            lCronEvent.ClassifySettleEntriesLocked(lEligibleCache, lEntryKinds);
-            lCronEvent.CollectDetachedIntervalDueUtcMsLocked(lEntryKinds, lDetachedDueUtcMs);
+            lCronEvent.ClassifySettleEntriesLocked(lEligibleCache, lEntryKinds, lDetachedCount, lCandidateCount);
+            lCronEvent.CollectDetachedIntervalDueUtcMsLocked(lEntryKinds, lDetachedCount, lCandidateCount, lDetachedDueUtcMs);
             if Length(lDetachedDueUtcMs) > 0 then
             begin
               lState.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
