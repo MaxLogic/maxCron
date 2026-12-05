@@ -90,6 +90,8 @@ type
     procedure SaveWideLegacyClockProperty(const aEngine: string);
     function MeasureSerializedRunNowSave(const aFollowers: Integer; const aDrainCallbacks: Boolean): Int64;
     function MeasureFixedRateUnsettledHeadTicks(const aTickCount: Integer): Int64;
+    procedure MeasureSaveEligibilityRetryWork(const aInitialTicks, aRetryAppends: Integer;
+      out aCounts: TMaxCronSaveEligibilityCountsForTests; out aRow: TMaxCronPersistedEvent);
   public
     [Test] procedure LedgerPrefixAndStaleTickets;
     [Test] procedure SavedDispatchWindow;
@@ -229,6 +231,7 @@ type
     [Test] procedure LiveSerializeCoalesceReplayZeroLeak;
     [Test] procedure RetainedHandlePreservesNextScheduleAfterDeleteAndFree;
     [Test] procedure HeapContinuationRebuildInterleaving;
+    [Test] procedure SaveEligibilityRetryScalingAndAlignment;
   end;
 
 implementation
@@ -316,6 +319,7 @@ procedure TTestRestartCatchUp.Finish;
 begin
   SetMaxCronBeforeDispatchHook(nil);
   SetMaxCronBeforeSaveEventHook(nil);
+  SetMaxCronSaveEligibilityEvalHook(nil);
   fEvent := nil;
   FreeAndNil(fCron);
   fStore := nil;
@@ -7751,6 +7755,319 @@ procedure TTestRestartCatchUp.HeapContinuationRebuildInterleaving;
 begin
   RunBoundedChild('heap-cont-dedup:0');
   RunBoundedChild('heap-cont-rebuild-fail:0');
+end;
+
+procedure WaitLiveExecutionsDrain(const aCron: TmaxCron; const aMessage: string);
+var
+  lWatch: TStopwatch;
+begin
+  lWatch := TStopwatch.StartNew;
+  while (GetMaxCronLiveExecutionsForTests(aCron) > 0) and (lWatch.ElapsedMilliseconds < 10000) do
+    TThread.Sleep(1);
+  Assert.AreEqual(0, GetMaxCronLiveExecutionsForTests(aCron), aMessage);
+end;
+
+procedure TTestRestartCatchUp.MeasureSaveEligibilityRetryWork(const aInitialTicks, aRetryAppends: Integer;
+  out aCounts: TMaxCronSaveEligibilityCountsForTests; out aRow: TMaxCronPersistedEvent);
+var
+  lPublisher: TThread;
+  lPublished: TEvent;
+  lCallbacks, i: Integer;
+begin
+  aCounts := Default(TMaxCronSaveEligibilityCountsForTests);
+  aRow := Default(TMaxCronPersistedEvent);
+  Start;
+  lPublished := TEvent.Create(nil, True, False, '');
+  lPublisher := nil;
+  try
+    fEvent.EventPlan := '@every 1s';
+    fEvent.InvokeMode := imMainThread;
+    fEvent.OverlapMode := omSerialize;
+    fEvent.ValidFrom := CronInstantUsToDateTime(fBase);
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + Int64(aInitialTicks + aRetryAppends + 10) * 1000000);
+    lCallbacks := 0;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lCallbacks);
+      end;
+    fEvent.Run;
+
+    // Queue the first occurrence on the main thread from a worker so it stays unsettled
+    // and keeps all subsequent fixed-rate tickets open in the settle ring.
+    Inc(fNow, 1000000);
+    Inc(fMono, 1000000);
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          fCron.TickAtUtcUs(fNow);
+        finally
+          lPublished.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'Initial bounded-interval tick completed');
+    Assert.AreEqual(0, lCallbacks, 'Head callback must stay queued and unsettled');
+
+    for i := 2 to aInitialTicks do
+      Advance(1000000);
+    Assert.AreEqual(0, lCallbacks, 'Initial ticks must stay queued behind unsettled head');
+
+    ResetMaxCronSaveEligibilityCountsForTests;
+    SetMaxCronSaveEligibilityEvalHook(
+      procedure(const aEvent: IMaxCronEvent; const aPass: Integer)
+      begin
+        if aPass < aRetryAppends then
+          Advance(1000000);
+      end);
+    try
+      aRow := Saved;
+    finally
+      SetMaxCronSaveEligibilityEvalHook(nil);
+    end;
+    aCounts := GetMaxCronSaveEligibilityCountsForTests;
+    Assert.AreEqual(fEvent.Name, aRow.Name, 'Save must complete and emit event row');
+    Assert.IsTrue(aRow.Enabled, 'Bounded interval with unfinished normal work stays enabled');
+    Assert.AreEqual<Int64>(fBase, CronDateTimeToInstantUs(aRow.CompletedThrough),
+      'Unsettled head at +1s keeps checkpoint at initial base');
+    Assert.AreEqual<Int64>(aRetryAppends + 1, aCounts.EvalPasses,
+      'Each retry append should trigger one incremental evaluation pass');
+
+    while lCallbacks < aInitialTicks + aRetryAppends do
+    begin
+      if not CheckSynchronize(50) then
+        Break;
+    end;
+    Assert.AreEqual(aInitialTicks + aRetryAppends, lCallbacks,
+      'All queued fixed-rate occurrences must drain cleanly');
+  finally
+    SetMaxCronSaveEligibilityEvalHook(nil);
+    if lPublisher <> nil then
+    begin
+      lPublisher.WaitFor;
+      lPublisher.Free;
+    end;
+    while CheckSynchronize(0) do
+    begin
+      // Drain any residual main-thread callbacks before Finish.
+    end;
+    Finish;
+    lPublished.Free;
+  end;
+end;
+
+procedure TTestRestartCatchUp.SaveEligibilityRetryScalingAndAlignment;
+const
+  cSmall = 16;
+  cLarge = 128;
+var
+  lSmallCounts, lLargeCounts, lCounts: TMaxCronSaveEligibilityCountsForTests;
+  lRow: TMaxCronPersistedEvent;
+  lEntered: array[1..5] of TEvent;
+  lRelease: array[1..5] of TEvent;
+  lFinished: array[1..5] of TEvent;
+  lBaseMs: Int64;
+  lPublisher: TThread;
+  lPublished: TEvent;
+  lCallbacks, i: Integer;
+begin
+  // Part 1: Linear scaling of lock-held scans and unlocked evaluations across K retries (M vs 8M).
+  MeasureSaveEligibilityRetryWork(cSmall, cSmall, lSmallCounts, lRow);
+  MeasureSaveEligibilityRetryWork(cLarge, cLarge, lLargeCounts, lRow);
+  Assert.IsTrue(lSmallCounts.EntriesScanned > 0, 'Small run must scan settle entries');
+  Assert.IsTrue(lSmallCounts.SlotsEvaluated > 0, 'Small run must evaluate eligibility slots');
+  Assert.IsTrue(lLargeCounts.EntriesScanned <= lSmallCounts.EntriesScanned * 12,
+    Format('Lock-held eligibility scans must grow linearly with 8x scale (small=%d, large=%d)',
+      [lSmallCounts.EntriesScanned, lLargeCounts.EntriesScanned]));
+  Assert.IsTrue(lLargeCounts.SlotsEvaluated <= lSmallCounts.SlotsEvaluated * 12,
+    Format('Unlocked eligibility evaluations must grow linearly with 8x scale (small=%d, large=%d)',
+      [lSmallCounts.SlotsEvaluated, lLargeCounts.SlotsEvaluated]));
+
+  // Part 2: Concurrent head advance + tail append + head-only advance keeps cache aligned
+  // to (seq - fSettleHeadSeq) and produces exact detached journal and checkpoint.
+  Start;
+  for i := 1 to 5 do
+  begin
+    lEntered[i] := TEvent.Create(nil, True, False, '');
+    lRelease[i] := TEvent.Create(nil, True, False, '');
+    lFinished[i] := TEvent.Create(nil, True, False, '');
+  end;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.InvokeMode := imThread;
+    fEvent.OverlapMode := omAllowOverlap;
+    fEvent.ValidFrom := CronInstantUsToDateTime(fBase);
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 5000000);
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      var
+        lUtcUs, lMonoUs: Int64;
+        lSlotIndex: Integer;
+      begin
+        Assert.IsTrue(CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs));
+        lSlotIndex := Integer((lUtcUs - fBase) div 1000000);
+        Assert.IsTrue((lSlotIndex >= 1) and (lSlotIndex <= 5), 'Unexpected slot index');
+        lEntered[lSlotIndex].SetEvent;
+        try
+          lRelease[lSlotIndex].WaitFor(10000);
+        finally
+          lFinished[lSlotIndex].SetEvent;
+        end;
+      end;
+    fEvent.Run;
+
+    for i := 1 to 3 do
+    begin
+      Advance(1000000);
+      Assert.IsTrue(lEntered[i].WaitFor(10000) = wrSignaled, 'Slot ' + IntToStr(i) + ' entered');
+    end;
+
+    ResetMaxCronSaveEligibilityCountsForTests;
+    SetMaxCronSaveEligibilityEvalHook(
+      procedure(const aEvent: IMaxCronEvent; const aPass: Integer)
+      begin
+        if aPass = 0 then
+        begin
+          // Drain head slot +1s (HeadSeq 1->2) and append tail slot +4s.
+          lRelease[1].SetEvent;
+          Assert.IsTrue(lFinished[1].WaitFor(10000) = wrSignaled, 'Slot 1 finished');
+          while GetMaxCronCompletedThroughForTests(fEvent) < fBase + 1000000 do
+            TThread.Yield;
+          Advance(1000000);
+          Assert.IsTrue(lEntered[4].WaitFor(10000) = wrSignaled, 'Slot 4 entered');
+        end else if aPass = 1 then
+        begin
+          // Drain head slot +2s (HeadSeq 2->3) and advance past ValidTo (+6s) to fire +5s and expire.
+          lRelease[2].SetEvent;
+          Assert.IsTrue(lFinished[2].WaitFor(10000) = wrSignaled, 'Slot 2 finished');
+          while GetMaxCronCompletedThroughForTests(fEvent) < fBase + 2000000 do
+            TThread.Yield;
+          Advance(2000000);
+          Assert.IsTrue(lEntered[5].WaitFor(10000) = wrSignaled, 'Slot 5 entered');
+        end else if aPass = 2 then
+        begin
+          // Drain head slot +3s with NO tail append (HeadSeq 3->4): must finish with 0 extra scans.
+          lRelease[3].SetEvent;
+          Assert.IsTrue(lFinished[3].WaitFor(10000) = wrSignaled, 'Slot 3 finished');
+          while GetMaxCronCompletedThroughForTests(fEvent) < fBase + 3000000 do
+            TThread.Yield;
+        end;
+      end);
+    try
+      lRow := Saved;
+    finally
+      SetMaxCronSaveEligibilityEvalHook(nil);
+    end;
+    lCounts := GetMaxCronSaveEligibilityCountsForTests;
+    for i := 1 to 5 do
+      lRelease[i].SetEvent;
+    WaitLiveExecutionsDrain(fCron, 'Part 2 live workers must drain');
+
+    Assert.AreEqual<Int64>(3, lCounts.EvalPasses, 'Head-only drain on final pass must not trigger another eval');
+    Assert.AreEqual<Int64>(5, lCounts.EntriesScanned, 'Only initial 3 + 2 appended tail entries scanned');
+    Assert.AreEqual<Int64>(5, lCounts.SlotsEvaluated, 'Only initial 3 + 2 appended tail slots evaluated');
+    Assert.IsFalse(lRow.Enabled, 'Auto-disabled interval with only detached work saves disabled');
+    Assert.AreEqual<Int64>(fBase + 3000000, CronDateTimeToInstantUs(lRow.CompletedThrough),
+      'Checkpoint reflects settled slots +1s..+3s');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots([lBaseMs + 4000, lBaseMs + 5000], lRow.DetachedIntervalDueUtcMs,
+      'Remaining aligned slots +4s and +5s journaled as detached');
+  finally
+    SetMaxCronSaveEligibilityEvalHook(nil);
+    for i := 1 to 5 do
+      lRelease[i].SetEvent;
+    WaitLiveExecutionsDrain(fCron, 'Part 2 cleanup drain');
+    Finish;
+    for i := 1 to 5 do
+    begin
+      lEntered[i].Free;
+      lRelease[i].Free;
+      lFinished[i].Free;
+    end;
+  end;
+
+  // Part 3: Editing ValidTo on an auto-disabled interval (same run generation, same ring bounds)
+  // restarts eligibility evaluation from scratch and reflects the updated validity bound.
+  Start;
+  lPublished := TEvent.Create(nil, True, False, '');
+  lPublisher := nil;
+  try
+    lBaseMs := fBase div cCronUsPerMs;
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    fEvent.EventPlan := '@every 1s';
+    fEvent.InvokeMode := imMainThread;
+    fEvent.OverlapMode := omSerialize;
+    fEvent.ValidFrom := CronInstantUsToDateTime(fBase);
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 3000000);
+    lCallbacks := 0;
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lCallbacks);
+      end;
+    fEvent.Run;
+
+    // Queue +1s from a worker thread, then expire at +3s so +1s, +2s, +3s sit unsettled.
+    Inc(fNow, 1000000);
+    Inc(fMono, 1000000);
+    lPublisher := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          fCron.TickAtUtcUs(fNow);
+        finally
+          lPublished.SetEvent;
+        end;
+      end);
+    lPublisher.FreeOnTerminate := False;
+    lPublisher.Start;
+    Assert.IsTrue(lPublished.WaitFor(10000) = wrSignaled, 'Part 3 initial tick completed');
+    Advance(3000000);
+    Assert.AreEqual(0, lCallbacks, 'Part 3 callbacks remain queued');
+
+    ResetMaxCronSaveEligibilityCountsForTests;
+    SetMaxCronSaveEligibilityEvalHook(
+      procedure(const aEvent: IMaxCronEvent; const aPass: Integer)
+      begin
+        if aPass = 0 then
+          // Widen ValidTo without changing run generation, head seq, or ring count.
+          fEvent.ValidTo := CronInstantUsToDateTime(fBase + 5000000);
+      end);
+    try
+      lRow := Saved;
+    finally
+      SetMaxCronSaveEligibilityEvalHook(nil);
+    end;
+    lCounts := GetMaxCronSaveEligibilityCountsForTests;
+    Assert.AreEqual<Int64>(2, lCounts.EvalPasses, 'ValidTo edit must trigger full re-evaluation pass');
+    Assert.AreEqual<Int64>(6, lCounts.EntriesScanned, 'Full rescan of all 3 entries after ValidTo change');
+    Assert.AreEqual<Int64>(6, lCounts.SlotsEvaluated, 'Full re-evaluation of all 3 slots after ValidTo change');
+    Assert.AreEqual(cMaxCronDetachedJournalVersion, lRow.DetachedIntervalJournalVersion);
+    AssertIntervalSlots([lBaseMs + 1000, lBaseMs + 2000, lBaseMs + 3000], lRow.DetachedIntervalDueUtcMs,
+      'Widened ValidTo preserves all 3 selected-before-expiry slots');
+
+    while CheckSynchronize(10) do
+    begin
+      // Drain queued callbacks.
+    end;
+  finally
+    SetMaxCronSaveEligibilityEvalHook(nil);
+    if lPublisher <> nil then
+    begin
+      lPublisher.WaitFor;
+      lPublisher.Free;
+    end;
+    while CheckSynchronize(0) do
+    begin
+      // Drain any residual callbacks.
+    end;
+    Finish;
+    lPublished.Free;
+  end;
 end;
 
 end.

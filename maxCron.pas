@@ -796,10 +796,14 @@ type
     Admitted, Completed, RolledBack, Discarded, LostClaims, StaleFinishes, Leaked,
       OrphanedFollowers: Integer;
   end;
+  TMaxCronSaveEligibilityCountsForTests = record
+    EntriesScanned, SlotsEvaluated, EvalPasses: Int64;
+  end;
   TmaxCronDestroyDrainHook = reference to procedure(const aPhase: Integer);
   TmaxCronAdmissionHook = reference to procedure(const aEvent: IMaxCronEvent; const aPoint: Integer);
   TmaxCronAfterResolveHostZoneHook = reference to procedure(const aCron: TmaxCron);
   TmaxCronRefreshWaitHook = reference to procedure(const aCron: TmaxCron; const aPhase: Integer);
+  TmaxCronSaveEligibilityEvalHook = reference to procedure(const aEvent: IMaxCronEvent; const aPass: Integer);
 
 const
   cCronBeforeExecutionForTests = 1;
@@ -834,6 +838,9 @@ function GetMaxCronHostZoneInfoForTests(const aCron: TmaxCron;
 procedure KeepMaxCronAsyncAliveForTests(const aCron: TmaxCron; const aReference: IInterface);
 procedure SetMaxCronDestroyDrainHook(const aHook: TmaxCronDestroyDrainHook);
 procedure SetMaxCronBeforeSaveEventHook(const aHook: TmaxCronBeforeSaveEventHook);
+procedure SetMaxCronSaveEligibilityEvalHook(const aHook: TmaxCronSaveEligibilityEvalHook);
+procedure ResetMaxCronSaveEligibilityCountsForTests;
+function GetMaxCronSaveEligibilityCountsForTests: TMaxCronSaveEligibilityCountsForTests;
 procedure SetMaxCronAfterResolveHostZoneHook(const aHook: TmaxCronAfterResolveHostZoneHook);
 procedure SetMaxCronRefreshWaitHook(const aHook: TmaxCronRefreshWaitHook);
 procedure SetMaxCronRefreshWaitTimeoutForTests(const aTimeoutMs: Cardinal);
@@ -938,8 +945,10 @@ var
   gMaxCronAdmissionHook: TmaxCronAdmissionHook = nil;
   gMaxCronDestroyDrainHook: TmaxCronDestroyDrainHook = nil;
   gMaxCronExecutionCountsForTests: TMaxCronExecutionCountsForTests;
+  gMaxCronSaveEligibilityCountsForTests: TMaxCronSaveEligibilityCountsForTests;
   gMaxCronBeforeDispatchHook: TmaxCronBeforeDispatchHook = nil;
   gMaxCronBeforeSaveEventHook: TmaxCronBeforeSaveEventHook = nil;
+  gMaxCronSaveEligibilityEvalHook: TmaxCronSaveEligibilityEvalHook = nil;
   gMaxCronAfterResolveHostZoneHook: TmaxCronAfterResolveHostZoneHook = nil;
   gMaxCronRefreshWaitHook: TmaxCronRefreshWaitHook = nil;
   gMaxCronRefreshWaitTimeoutMs: Cardinal = 50;
@@ -1002,6 +1011,25 @@ end;
 procedure SetMaxCronBeforeSaveEventHook(const aHook: TmaxCronBeforeSaveEventHook);
 begin
   gMaxCronBeforeSaveEventHook := aHook;
+end;
+
+procedure SetMaxCronSaveEligibilityEvalHook(const aHook: TmaxCronSaveEligibilityEvalHook);
+begin
+  gMaxCronSaveEligibilityEvalHook := aHook;
+end;
+
+procedure ResetMaxCronSaveEligibilityCountsForTests;
+begin
+  TInterlocked.Exchange(gMaxCronSaveEligibilityCountsForTests.EntriesScanned, 0);
+  TInterlocked.Exchange(gMaxCronSaveEligibilityCountsForTests.SlotsEvaluated, 0);
+  TInterlocked.Exchange(gMaxCronSaveEligibilityCountsForTests.EvalPasses, 0);
+end;
+
+function GetMaxCronSaveEligibilityCountsForTests: TMaxCronSaveEligibilityCountsForTests;
+begin
+  Result.EntriesScanned := TInterlocked.CompareExchange(gMaxCronSaveEligibilityCountsForTests.EntriesScanned, 0, 0);
+  Result.SlotsEvaluated := TInterlocked.CompareExchange(gMaxCronSaveEligibilityCountsForTests.SlotsEvaluated, 0, 0);
+  Result.EvalPasses := TInterlocked.CompareExchange(gMaxCronSaveEligibilityCountsForTests.EvalPasses, 0, 0);
 end;
 
 procedure SetMaxCronAfterResolveHostZoneHook(const aHook: TmaxCronAfterResolveHostZoneHook);
@@ -1276,6 +1304,28 @@ type
   TCronSaveEligibilityInput = record
     BatchAnchorMs, SlotMs: Int64;
     NeedsCheck: Boolean;
+  end;
+
+  // Ring buffer of precomputed interval eligibility results keyed by settle
+  // sequence [HeadSeq, EndSeq) so save retries drop drained head entries in O(1)
+  // and evaluate only newly appended tail entries.
+  TCronSaveEligibilityCache = record
+  private
+    fItems: TArray<Boolean>;
+    fHead, fCount: Integer;
+    fHeadSeq: UInt64;
+    function PhysicalIndex(const aIndex: Integer): Integer; inline;
+    procedure SetCapacity(const aCapacity: Integer);
+    function GetItem(const aIndex: Integer): Boolean; inline;
+  public
+    procedure Reset(const aHeadSeq: UInt64);
+    procedure AdvanceHead(const aNewHeadSeq: UInt64);
+    procedure Reserve(const aRequired: Int64);
+    procedure Append(const aValue: Boolean); inline;
+    function EndSeq: UInt64; inline;
+    property HeadSeq: UInt64 read fHeadSeq;
+    property Count: Integer read fCount;
+    property Items[const aIndex: Integer]: Boolean read GetItem; default;
   end;
 
   ICronSharedState = interface
@@ -1567,12 +1617,12 @@ type
       const aDetachedReplay: Boolean = False;
       const aBatchOverlap: TmaxCronOverlapMode = TmaxCronOverlapMode.omAllowOverlap;
       const aBatchInlineId: UInt64 = 0): UInt64;
-    function CollectSaveEligibilityInputsLocked(out aValidFrom, aValidTo: TDateTime;
-      out aIntervalMs: Cardinal; out aRunGen, aHeadSeq: UInt64; out aEntryCount: Integer;
+    function CollectSaveEligibilityInputsLocked(const aStartIndex: Integer;
+      out aValidFrom, aValidTo: TDateTime; out aIntervalMs: Cardinal; out aRunGen: UInt64;
       out aInputs: TArray<TCronSaveEligibilityInput>): Boolean;
     function ClassifySettleEntryLocked(const aIndex: Integer;
-      const aPrecomputedEligible: TArray<Boolean>): Byte;
-    procedure ClassifySettleEntriesLocked(const aPrecomputedEligible: TArray<Boolean>;
+      const aPrecomputedEligible: TCronSaveEligibilityCache): Byte;
+    procedure ClassifySettleEntriesLocked(const aPrecomputedEligible: TCronSaveEligibilityCache;
       out aKinds: TArray<Byte>);
     function HasDetachedPendingLocked: Boolean; inline;
     function HasEarlierDetachedPendingLocked(const aSeq: UInt64): Boolean;
@@ -2264,6 +2314,96 @@ begin
   fItems := nil;
   fHead := 0;
   fCount := 0;
+end;
+
+function TCronSaveEligibilityCache.PhysicalIndex(const aIndex: Integer): Integer;
+var
+  lToEnd: Integer;
+begin
+  lToEnd := Length(fItems) - fHead;
+  if aIndex < lToEnd then
+    Result := fHead + aIndex
+  else
+    Result := aIndex - lToEnd;
+end;
+
+procedure TCronSaveEligibilityCache.SetCapacity(const aCapacity: Integer);
+var
+  lItems: TArray<Boolean>;
+  lFirstCount, lWrappedCount: Integer;
+begin
+  Assert(aCapacity >= Length(fItems));
+  if aCapacity = Length(fItems) then Exit;
+  lItems := nil;
+  SetLength(lItems, aCapacity);
+  lFirstCount := Min(fCount, Length(fItems) - fHead);
+  lWrappedCount := fCount - lFirstCount;
+  if lFirstCount > 0 then
+    Move(fItems[fHead], lItems[0], NativeInt(lFirstCount) * SizeOf(Boolean));
+  if lWrappedCount > 0 then
+    Move(fItems[0], lItems[lFirstCount], NativeInt(lWrappedCount) * SizeOf(Boolean));
+  fItems := lItems;
+  fHead := 0;
+end;
+
+function TCronSaveEligibilityCache.GetItem(const aIndex: Integer): Boolean;
+begin
+  Assert((aIndex >= 0) and (aIndex < fCount));
+  Result := fItems[PhysicalIndex(aIndex)];
+end;
+
+procedure TCronSaveEligibilityCache.Reset(const aHeadSeq: UInt64);
+begin
+  fHead := 0;
+  fCount := 0;
+  fHeadSeq := aHeadSeq;
+end;
+
+procedure TCronSaveEligibilityCache.AdvanceHead(const aNewHeadSeq: UInt64);
+var
+  lDrop: UInt64;
+begin
+  if aNewHeadSeq <= fHeadSeq then Exit;
+  lDrop := aNewHeadSeq - fHeadSeq;
+  if lDrop >= UInt64(fCount) then
+  begin
+    fHead := 0;
+    fCount := 0;
+    fHeadSeq := aNewHeadSeq;
+    Exit;
+  end;
+  fHead := PhysicalIndex(Integer(lDrop));
+  Dec(fCount, Integer(lDrop));
+  fHeadSeq := aNewHeadSeq;
+end;
+
+procedure TCronSaveEligibilityCache.Reserve(const aRequired: Int64);
+var
+  lCur: Integer;
+  lGrow: Int64;
+begin
+  if aRequired > High(Integer) then OutOfMemoryError;
+  lCur := Length(fItems);
+  if aRequired <= lCur then Exit;
+  lGrow := Int64(lCur) + (Int64(lCur) div 2) + 4;
+  if aRequired > lGrow then
+    lGrow := aRequired;
+  if lGrow > High(Integer) then
+    lGrow := High(Integer);
+  SetCapacity(Integer(lGrow));
+end;
+
+procedure TCronSaveEligibilityCache.Append(const aValue: Boolean);
+begin
+  if fCount = Length(fItems) then
+    Reserve(Int64(fCount) + 1);
+  fItems[PhysicalIndex(fCount)] := aValue;
+  Inc(fCount);
+end;
+
+function TCronSaveEligibilityCache.EndSeq: UInt64;
+begin
+  Result := fHeadSeq + UInt64(fCount);
 end;
 
 function TCronExecutionQueue.PhysicalIndex(const aIndex: Integer): Integer;
@@ -3530,11 +3670,11 @@ const
   cSettleEntryDetached = 1;
   cSettleEntryExpiredIneligible = 2;
 
-function TmaxCronEvent.CollectSaveEligibilityInputsLocked(out aValidFrom, aValidTo: TDateTime;
-  out aIntervalMs: Cardinal; out aRunGen, aHeadSeq: UInt64; out aEntryCount: Integer;
+function TmaxCronEvent.CollectSaveEligibilityInputsLocked(const aStartIndex: Integer;
+  out aValidFrom, aValidTo: TDateTime; out aIntervalMs: Cardinal; out aRunGen: UInt64;
   out aInputs: TArray<TCronSaveEligibilityInput>): Boolean;
 var
-  i: Integer;
+  i, lEntryCount, lTailCount: Integer;
   lEntry: TCronSettleEntry;
 begin
   Result := False;
@@ -3542,29 +3682,32 @@ begin
   aValidTo := FValidTo;
   aIntervalMs := fIntervalMs;
   aRunGen := fIntervalRunGeneration;
-  aHeadSeq := fSettleHeadSeq;
-  aEntryCount := fSettleEntries.Count;
+  lEntryCount := fSettleEntries.Count;
   aInputs := nil;
   if (fScheduleKind <> TCronScheduleKind.Interval) or
-    ((aValidFrom = 0) and (aValidTo = 0)) or (aEntryCount = 0) then Exit;
-  for i := 0 to aEntryCount - 1 do
+    ((aValidFrom = 0) and (aValidTo = 0)) or (aStartIndex >= lEntryCount) then Exit;
+  lTailCount := lEntryCount - aStartIndex;
+  for i := aStartIndex to lEntryCount - 1 do
   begin
+    {$IFDEF MAXCRON_TESTS}
+    TInterlocked.Increment(gMaxCronSaveEligibilityCountsForTests.EntriesScanned);
+    {$ENDIF}
     lEntry := fSettleEntries[i];
     if lEntry.Settled or lEntry.DetachedReplay or (lEntry.IntervalGeneration = 0) or
       (lEntry.IntervalGeneration <> aRunGen) then Continue;
     if not Result then
     begin
-      SetLength(aInputs, aEntryCount);
+      SetLength(aInputs, lTailCount);
       Result := True;
     end;
-    aInputs[i].NeedsCheck := True;
-    aInputs[i].BatchAnchorMs := lEntry.IntervalBatchAnchorMs;
-    aInputs[i].SlotMs := CronFloorDiv(lEntry.DueUtcUs, cCronUsPerMs);
+    aInputs[i - aStartIndex].NeedsCheck := True;
+    aInputs[i - aStartIndex].BatchAnchorMs := lEntry.IntervalBatchAnchorMs;
+    aInputs[i - aStartIndex].SlotMs := CronFloorDiv(lEntry.DueUtcUs, cCronUsPerMs);
   end;
 end;
 
 function TmaxCronEvent.ClassifySettleEntryLocked(const aIndex: Integer;
-  const aPrecomputedEligible: TArray<Boolean>): Byte;
+  const aPrecomputedEligible: TCronSaveEligibilityCache): Byte;
 var
   lEntry: TCronSettleEntry;
   lEligible: Boolean;
@@ -3586,7 +3729,7 @@ begin
     lEligible := False
   else if (FValidFrom = 0) and (FValidTo = 0) then
     lEligible := True
-  else if aIndex < Length(aPrecomputedEligible) then
+  else if aIndex < aPrecomputedEligible.Count then
     lEligible := aPrecomputedEligible[aIndex]
   else
     lEligible := False;
@@ -3604,7 +3747,7 @@ begin
   Result := cSettleEntryNormal;
 end;
 
-procedure TmaxCronEvent.ClassifySettleEntriesLocked(const aPrecomputedEligible: TArray<Boolean>;
+procedure TmaxCronEvent.ClassifySettleEntriesLocked(const aPrecomputedEligible: TCronSaveEligibilityCache;
   out aKinds: TArray<Byte>);
 var
   i: Integer;
@@ -9697,14 +9840,18 @@ var
   lDetachedDueUtcMs: TArray<Int64>;
   lEntryKinds: TArray<Byte>;
   lHostZone: ICronZoneRules;
+  lCachedScheduleKind: TmaxCronEvent.TCronScheduleKind;
   lCachedValidFrom, lCachedValidTo: TDateTime;
   lCachedIntervalMs: Cardinal;
-  lCachedRunGen, lCachedHeadSeq: UInt64;
-  lCachedEntryCount, lEligIdx: Integer;
-  lHasEligibleCache, lNeedEligibilityEval, lSkipEvent: Boolean;
+  lCachedRunGen: UInt64;
+  lStartIndex, lEligIdx: Integer;
+  lHasEligibleCache, lConfigChanged, lNeedEligibilityEval, lSkipEvent: Boolean;
   lEligibleInputs: TArray<TCronSaveEligibilityInput>;
-  lEligibleResults: TArray<Boolean>;
+  lEligibleCache: TCronSaveEligibilityCache;
   lWindow: TCronIntervalWindow;
+  {$IFDEF MAXCRON_TESTS}
+  lEvalPass: Integer;
+  {$ENDIF}
 begin
   Result := 0;
   lStore := GetScheduleStore;
@@ -9713,6 +9860,7 @@ begin
 
   lSnapshot := Snapshot;
   SetLength(lStates, Length(lSnapshot));
+  lEligibleCache := Default(TCronSaveEligibilityCache);
   // P6-02b: one capture attempt sequence per save, shared by every event.
   // Capture one host-zone snapshot after clock sampling and reuse it across wall
   // projection, eligibility checks, and absent-checkpoint fallback conversion.
@@ -9734,39 +9882,52 @@ begin
     if TryGetCronEvent(lEvent, lCronEvent) then
     begin
       lHasEligibleCache := False;
+      lCachedScheduleKind := TmaxCronEvent.TCronScheduleKind.Cron;
       lCachedValidFrom := 0;
       lCachedValidTo := 0;
       lCachedIntervalMs := 0;
       lCachedRunGen := 0;
-      lCachedHeadSeq := 0;
-      lCachedEntryCount := 0;
       lEligibleInputs := nil;
-      lEligibleResults := nil;
+      lEligibleCache.Reset(0);
       lSkipEvent := False;
       lNeedFallbackWall := False;
       lFallbackUtcUs := 0;
+      {$IFDEF MAXCRON_TESTS}
+      lEvalPass := 0;
+      {$ENDIF}
       repeat
         lNeedEligibilityEval := False;
         lCronEvent.fLock.Acquire;
         try
-          if not lHasEligibleCache or
+          lConfigChanged := not lHasEligibleCache or
+            (lCachedScheduleKind <> lCronEvent.fScheduleKind) or
             (lCachedValidFrom <> lCronEvent.FValidFrom) or
             (lCachedValidTo <> lCronEvent.FValidTo) or
             (lCachedIntervalMs <> lCronEvent.fIntervalMs) or
-            (lCachedRunGen <> lCronEvent.fIntervalRunGeneration) or
-            (lCachedHeadSeq <> lCronEvent.fSettleHeadSeq) or
-            (lCachedEntryCount <> lCronEvent.fSettleEntries.Count) then
+            (lCachedRunGen <> lCronEvent.fIntervalRunGeneration);
+          if lConfigChanged then
           begin
-            if lCronEvent.CollectSaveEligibilityInputsLocked(
+            lCachedScheduleKind := lCronEvent.fScheduleKind;
+            lEligibleCache.Reset(lCronEvent.fSettleHeadSeq);
+            lStartIndex := 0;
+          end else begin
+            if (lCronEvent.fSettleHeadSeq < lEligibleCache.HeadSeq) or
+              (lEligibleCache.EndSeq > lCronEvent.fSettleHeadSeq + UInt64(lCronEvent.fSettleEntries.Count)) then
+              lEligibleCache.Reset(lCronEvent.fSettleHeadSeq)
+            else
+              lEligibleCache.AdvanceHead(lCronEvent.fSettleHeadSeq);
+            lStartIndex := lEligibleCache.Count;
+          end;
+          if lConfigChanged or (lStartIndex < lCronEvent.fSettleEntries.Count) then
+          begin
+            if lCronEvent.CollectSaveEligibilityInputsLocked(lStartIndex,
               lCachedValidFrom, lCachedValidTo, lCachedIntervalMs, lCachedRunGen,
-              lCachedHeadSeq, lCachedEntryCount, lEligibleInputs) then
+              lEligibleInputs) then
             begin
               lNeedEligibilityEval := True;
               lHasEligibleCache := False;
-            end else begin
+            end else
               lHasEligibleCache := True;
-              lEligibleResults := nil;
-            end;
           end;
           if not lNeedEligibilityEval then
           begin
@@ -9824,7 +9985,7 @@ begin
             end;
             lState.NextScheduleNeedsResolve := lCronEvent.fContinuationKind = TCronContinuationKind.cckActive;
             if lCronEvent.fContinuationKind = TCronContinuationKind.cckRearm then lState.NextSchedule := 0;
-            lCronEvent.ClassifySettleEntriesLocked(lEligibleResults, lEntryKinds);
+            lCronEvent.ClassifySettleEntriesLocked(lEligibleCache, lEntryKinds);
             lCronEvent.CollectDetachedIntervalDueUtcMsLocked(lEntryKinds, lDetachedDueUtcMs);
             if Length(lDetachedDueUtcMs) > 0 then
             begin
@@ -9867,16 +10028,32 @@ begin
         if lNeedEligibilityEval then
         begin
           // Resolve zone periods completely outside lCronEvent.fLock.
+          {$IFDEF MAXCRON_TESTS}
+          TInterlocked.Increment(gMaxCronSaveEligibilityCountsForTests.EvalPasses);
+          {$ENDIF}
           lWindow := CronIntervalWindow(lHostZone, lCachedValidFrom, lCachedValidTo);
-          SetLength(lEligibleResults, Length(lEligibleInputs));
-          for lEligIdx := 0 to High(lEligibleInputs) do
-            if lEligibleInputs[lEligIdx].NeedsCheck then
-              lEligibleResults[lEligIdx] := CronIntervalSlotEligible(lWindow,
-                lEligibleInputs[lEligIdx].BatchAnchorMs,
-                lEligibleInputs[lEligIdx].SlotMs,
-                lCachedIntervalMs)
-            else
-              lEligibleResults[lEligIdx] := False;
+          try
+            lEligibleCache.Reserve(Int64(lEligibleCache.Count) + Length(lEligibleInputs));
+            for lEligIdx := 0 to High(lEligibleInputs) do
+              if lEligibleInputs[lEligIdx].NeedsCheck then
+              begin
+                {$IFDEF MAXCRON_TESTS}
+                TInterlocked.Increment(gMaxCronSaveEligibilityCountsForTests.SlotsEvaluated);
+                {$ENDIF}
+                lEligibleCache.Append(CronIntervalSlotEligible(lWindow,
+                  lEligibleInputs[lEligIdx].BatchAnchorMs,
+                  lEligibleInputs[lEligIdx].SlotMs,
+                  lCachedIntervalMs));
+              end else
+                lEligibleCache.Append(False);
+          finally
+            Finalize(lWindow.Zone);
+          end;
+          {$IFDEF MAXCRON_TESTS}
+          if Assigned(gMaxCronSaveEligibilityEvalHook) then
+            gMaxCronSaveEligibilityEvalHook(lEvent, lEvalPass);
+          Inc(lEvalPass);
+          {$ENDIF}
           lHasEligibleCache := True;
         end;
       until not lNeedEligibilityEval;
