@@ -1619,6 +1619,7 @@ type
     fDueHostZone: ICronZoneRules;
     {$IFDEF MAXCRON_TESTS}
     fNamedSearchAttempts, fNamedSearchCalls, fNamedFastSearchAttempts: Integer;
+    fDiscardedDetachedFollowerCount: Integer;
     {$ENDIF}
     fTimeZoneId: string;
     fTimeZoneKind: TCronTimeZoneKind;
@@ -1865,6 +1866,9 @@ type
     procedure ReleaseReservation(const aTicket: TCronDispatchTicket);
     function TakePendingChainLocked: ICronExecution;
     function TakeOrphansChainLocked: ICronExecution;
+    {$IFDEF MAXCRON_TESTS}
+    procedure RecordDiscardedDetachedFollowersLocked(const aOrphans: ICronExecution);
+    {$ENDIF}
     function AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
       const aHoldsSlot: Boolean): TCronAdmission;
     function DispatchScheduledCallbacks(const aInvokeMode: TmaxCronInvokeMode;
@@ -3174,6 +3178,7 @@ const
   cErrUncheckpointed = 'I2: fUncheckpointedExecutions=%s expected %s';
   cErrCursorNonZero = 'I3: fFirstDetachedUnreservedSeq=%s expected 0 when count is 0';
   cErrCursorRange = 'I3: fFirstDetachedUnreservedSeq=%s must be in 1..%s';
+  cErrDiscardedDetachedFollower = 'I6: head takeover discarded %d active detached follower(s)';
 var
   lEvent: TmaxCronEvent;
   lEntry: TCronSettleEntry;
@@ -3280,6 +3285,11 @@ begin
           lFailU64B := lLowestUnreservedSeq;
         end;
       end;
+      if (lFailKind = 0) and (lEvent.fDiscardedDetachedFollowerCount <> 0) then
+      begin
+        lFailKind := 10;
+        lFailInt1 := lEvent.fDiscardedDetachedFollowerCount;
+      end;
     end;
   finally
     lEvent.fLock.Release;
@@ -3296,6 +3306,7 @@ begin
     7: aMessage := Format(cErrUncheckpointed, [UIntToStr(lFailU64A), UIntToStr(lFailU64B)]);
     8: aMessage := Format(cErrCursorNonZero, [UIntToStr(lFailU64A)]);
     9: aMessage := Format(cErrCursorRange, [UIntToStr(lFailU64A), UIntToStr(lFailU64B)]);
+    10: aMessage := Format(cErrDiscardedDetachedFollower, [lFailInt1]);
   end;
 end;
 {$ENDIF}
@@ -4967,6 +4978,10 @@ begin
   aView.HeadInlineBatchId := fHeadInlineBatchId;
   if aSkipFacts then
   begin
+    // Gating RevokedDetachedHead on not HasActivePendingFollowerLocked ensures head
+    // takeover never discards an active detached replay follower; MAXCRON_TESTS builds
+    // check this assumption via RecordDiscardedDetachedFollowersLocked and
+    // CheckMaxCronOccurrenceLedgerForTests.
     aView.RevokedDetachedHead := IsSerializedHeadRevokedDetachedLocked and not HasActivePendingFollowerLocked;
     aView.ActiveDetachedOverlap := HasActiveDetachedOverlapLocked;
   end else begin
@@ -14759,6 +14774,25 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF MAXCRON_TESTS}
+procedure TmaxCronEvent.RecordDiscardedDetachedFollowersLocked(const aOrphans: ICronExecution);
+var
+  lCur: TCronExecution;
+begin
+  if aOrphans = nil then Exit;
+  lCur := aOrphans.AsObject;
+  while lCur <> nil do
+  begin
+    if lCur.fTicket.DetachedInterval and DetachedTicketEligibleLocked(lCur.fTicket.SettleSeq) then
+      Inc(fDiscardedDetachedFollowerCount);
+    if lCur.fNextDrain <> nil then
+      lCur := lCur.fNextDrain.AsObject
+    else
+      lCur := nil;
+  end;
+end;
+{$ENDIF}
+
 function TmaxCronEvent.AdmitHead(const aExecution: TCronExecution; const aState: TCronExecutionState;
   const aHoldsSlot: Boolean): TCronAdmission;
 var
@@ -14946,10 +14980,17 @@ begin
                     // Preempt the revoked unstarted detached head by replacing fSerializedHead;
                     // its late ApplyTerminal checks fEvent.fSerializedHead = Self under fLock
                     // and will not touch fRunning or the new head's followers.
+                    // CaptureSlotViewLocked gates lRevokedDetachedHead on not HasActivePendingFollowerLocked
+                    // so no active detached replay follower can be discarded here (verified in MAXCRON_TESTS
+                    // via RecordDiscardedDetachedFollowersLocked and CheckMaxCronOccurrenceLedgerForTests).
                     if fPendingExecutions.Count > 0 then
                       lOrphans := TakePendingChainLocked;
                   end else if fPendingExecutions.Count > 0 then
                     lOrphans := TakeOrphansChainLocked;
+                  {$IFDEF MAXCRON_TESTS}
+                  if lOrphans <> nil then
+                    RecordDiscardedDetachedFollowersLocked(lOrphans);
+                  {$ENDIF}
                   fSerializedHead := lExecution;
                   lExecution.fHoldsSlot := True;
                   lExecution.fLive := lHeadLive;
@@ -15077,6 +15118,8 @@ begin
   try
     if lOrphans <> nil then
     try
+      // Takeover orphans must not contain active detached replay followers (enforced by
+      // CaptureSlotViewLocked and checked in MAXCRON_TESTS via CheckMaxCronOccurrenceLedgerForTests).
       DrainExecutionChain(lOrphans, TCronExecutionState.cesDiscarded);
     except
       try

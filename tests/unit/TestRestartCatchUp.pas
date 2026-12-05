@@ -94,6 +94,9 @@ type
       out aCounts: TMaxCronSaveEligibilityCountsForTests; out aRow: TMaxCronPersistedEvent);
     procedure MeasureFixedDelaySaveEligibilityRetryWork(const aInitialCycles, aRetryCycles: Integer;
       out aCounts: TMaxCronSaveEligibilityCountsForTests; out aRow, aFreshRow: TMaxCronPersistedEvent);
+    function StartWorkerTickAt(const aTarget: TmaxCron; const aUtcUs: Int64): TThread;
+    procedure RestoreCronLimitAndRun(const aCronPlan: string; const aReplaceInBinder: Boolean;
+      out aRestoredCount: Integer; out aFinalPerformed: UInt64; out aFinalEnabled: Boolean);
   public
     [Test] procedure LedgerPrefixAndStaleTickets;
     [Test] procedure SavedDispatchWindow;
@@ -238,6 +241,9 @@ type
     [Test] procedure StageIntervalEligibilityRevalidationAndCleanup;
     [Test] procedure OccurrenceLedgerInvariantsAcrossTransitions;
     [Test] procedure AdmissionDecisionAndReserveLimitTable;
+    [Test] procedure ExecutionLimitPreservedAcrossPlanReplaceAndRestart;
+    [Test] procedure HeadTakeoverPreservesActiveDetachedFollowerAndIgnoresNonDetached;
+    [Test] procedure PausedDetachedJournalRestoreReplaysOnResume;
   end;
 
 implementation
@@ -9674,6 +9680,606 @@ begin
     end;
   end;
   Assert.AreEqual(76, lCheckedLimits, 'Expected full CronReserveWithinLimit boundary table');
+end;
+
+function TTestRestartCatchUp.StartWorkerTickAt(const aTarget: TmaxCron; const aUtcUs: Int64): TThread;
+var
+  lDone: TEvent;
+begin
+  lDone := TEvent.Create(nil, True, False, '');
+  try
+    Result := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          aTarget.TickAtUtcUs(aUtcUs);
+        finally
+          lDone.SetEvent;
+        end;
+      end);
+    Result.FreeOnTerminate := False;
+    Result.Start;
+    // Wait on TEvent instead of TThread.WaitFor so CheckSynchronize is not pumped yet.
+    Assert.IsTrue(lDone.WaitFor(5000) = TWaitResult.wrSignaled, 'worker tick finished');
+  finally
+    lDone.Free;
+  end;
+end;
+
+procedure TTestRestartCatchUp.RestoreCronLimitAndRun(const aCronPlan: string;
+  const aReplaceInBinder: Boolean; out aRestoredCount: Integer; out aFinalPerformed: UInt64;
+  out aFinalEnabled: Boolean);
+var
+  lCron2: TmaxCron;
+  lRestored: IMaxCronEvent;
+  lCount, lStep: Integer;
+begin
+  lCount := 0;
+  lRestored := nil;
+  lCron2 := TmaxCron.Create(ctPortable);
+  try
+    lCron2.ScheduleStore := fStore;
+    lCron2.DefaultMisfirePolicy := mpCatchUpAll;
+    lCron2.DefaultMisfireCatchUpLimit := 10;
+    Assert.AreEqual<Integer>(1, lCron2.RestoreScheduleState(True,
+      procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+      begin
+        lRestored := aEvent;
+        if aReplaceInBinder then
+          aEvent.EventPlan := aCronPlan;
+        aEvent.OnScheduleProc :=
+          procedure(aSender: IMaxCronEvent)
+          begin
+            Inc(lCount);
+          end;
+      end));
+    lCron2.TickAtUtcUs(fNow);
+    while CheckSynchronize(0) do ;
+    for lStep := 1 to 6 do
+    begin
+      Inc(fNow, cCronUsPerSecond);
+      Inc(fMono, cCronUsPerSecond);
+      lCron2.TickAtUtcUs(fNow);
+      while CheckSynchronize(0) do ;
+    end;
+    aFinalPerformed := lRestored.NumOfExecutionsPerformed;
+    aFinalEnabled := lRestored.Enabled;
+    Assert.IsTrue(lCron2.Shutdown(5000, spWait));
+  finally
+    lRestored := nil;
+    FreeAndNil(lCron2);
+  end;
+  aRestoredCount := lCount;
+end;
+
+procedure TTestRestartCatchUp.ExecutionLimitPreservedAcrossPlanReplaceAndRestart;
+const
+  cLimit = 3;
+  cCronPlanLimit3 = '* * * * * * * 3';
+var
+  lStates: TArray<TMaxCronPersistedEvent>;
+  lRow: TMaxCronPersistedEvent;
+  lWorker: TThread;
+  lBeforeCount, lAfterCount, i: Integer;
+  lPerformed: UInt64;
+  lEnabled: Boolean;
+begin
+  // State 1: worker tick queues #3 (ocsReserved head) behind 2 completed runs (limit 3),
+  // then plan is replaced by cron limit 3 before pump, saved, and restored.
+  Start;
+  try
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    lBeforeCount := 0;
+    fEvent.OverlapMode := omSerialize;
+    fEvent.MisfirePolicy := mpDefault;
+    fEvent.EventPlan := '@every 1s limit 3';
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lBeforeCount);
+      end;
+    fEvent.Run;
+
+    Advance(cCronUsPerSecond);
+    while CheckSynchronize(0) do ;
+    Advance(cCronUsPerSecond);
+    while CheckSynchronize(0) do ;
+    Assert.AreEqual(2, lBeforeCount, 'State 1: two callbacks completed before queue');
+
+    // Queue #3 (ocsReserved) while #4 is rejected by limit 3.
+    Inc(fNow, 2 * cCronUsPerSecond);
+    Inc(fMono, 2 * cCronUsPerSecond);
+    lWorker := StartWorkerTickAt(fCron, fNow);
+    try
+      fEvent.EventPlan := cCronPlanLimit3;
+      Assert.AreEqual<Integer>(1, fCron.SaveScheduleState);
+      Assert.IsTrue(fStore.TryLoad(lStates));
+      lRow := lStates[0];
+      Assert.AreEqual<Integer>(0, Length(lRow.DetachedIntervalDueUtcMs),
+        'State 1: SetEventPlan revoked unstarted interval rows');
+      Assert.AreEqual<UInt64>(2, lRow.NumOfExecutionsPerformed, 'State 1: saved count');
+    finally
+      lWorker.WaitFor;
+      FreeAndNil(lWorker);
+    end;
+    while CheckSynchronize(0) do ;
+    Assert.AreEqual(2, lBeforeCount, 'State 1: revoked queued head did not run');
+
+    RestoreCronLimitAndRun(cCronPlanLimit3, False, lAfterCount, lPerformed, lEnabled);
+    Assert.IsTrue(lBeforeCount + lAfterCount <= cLimit,
+      Format('State 1 overrun: before=%d after=%d limit=%d', [lBeforeCount, lAfterCount, cLimit]));
+    Assert.AreEqual<UInt64>(cLimit, lPerformed, 'State 1: restored performed hits limit');
+    Assert.IsFalse(lEnabled, 'State 1: restored event auto-disabled at limit');
+  finally
+    Finish;
+  end;
+
+  // State 2: worker tick queues #2 (ocsReserved head) + #3 (ocsReserved follower) behind 1 completed run,
+  // then plan is replaced by cron limit 3 before pump, saved, and restored.
+  Start;
+  try
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    lBeforeCount := 0;
+    fEvent.OverlapMode := omSerialize;
+    fEvent.MisfirePolicy := mpDefault;
+    fEvent.EventPlan := '@every 1s limit 3';
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lBeforeCount);
+      end;
+    fEvent.Run;
+
+    Advance(cCronUsPerSecond);
+    while CheckSynchronize(0) do ;
+    Assert.AreEqual(1, lBeforeCount, 'State 2: one callback completed');
+
+    Inc(fNow, 3 * cCronUsPerSecond);
+    Inc(fMono, 3 * cCronUsPerSecond);
+    lWorker := StartWorkerTickAt(fCron, fNow);
+    try
+      fEvent.EventPlan := cCronPlanLimit3;
+      Assert.AreEqual<Integer>(1, fCron.SaveScheduleState);
+      Assert.IsTrue(fStore.TryLoad(lStates));
+      lRow := lStates[0];
+      Assert.AreEqual<Integer>(0, Length(lRow.DetachedIntervalDueUtcMs),
+        'State 2: SetEventPlan revoked queued head and follower');
+      Assert.AreEqual<UInt64>(1, lRow.NumOfExecutionsPerformed, 'State 2: saved count');
+    finally
+      lWorker.WaitFor;
+      FreeAndNil(lWorker);
+    end;
+    while CheckSynchronize(0) do ;
+    Assert.AreEqual(1, lBeforeCount, 'State 2: revoked queue did not run');
+
+    RestoreCronLimitAndRun(cCronPlanLimit3, False, lAfterCount, lPerformed, lEnabled);
+    Assert.IsTrue(lBeforeCount + lAfterCount <= cLimit,
+      Format('State 2 overrun: before=%d after=%d limit=%d', [lBeforeCount, lAfterCount, cLimit]));
+    Assert.AreEqual<UInt64>(cLimit, lPerformed, 'State 2: restored performed hits limit');
+    Assert.IsFalse(lEnabled, 'State 2: restored event auto-disabled at limit');
+  finally
+    Finish;
+  end;
+
+  // State 3: inline batch selects #2 (running ocsStarted), #3 and #4 (ocsSelected behind it);
+  // inside callback #2 replace plan with cron limit 3 and save.
+  Start;
+  try
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    lBeforeCount := 0;
+    fEvent.OverlapMode := omSerialize;
+    fEvent.MisfirePolicy := mpDefault;
+    fEvent.EventPlan := '@every 1s limit 3';
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lBeforeCount);
+        if lBeforeCount = 2 then
+        begin
+          aSender.EventPlan := cCronPlanLimit3;
+          fCron.SaveScheduleState;
+        end;
+      end;
+    fEvent.Run;
+
+    Advance(cCronUsPerSecond);
+    while CheckSynchronize(0) do ;
+    Assert.AreEqual(1, lBeforeCount, 'State 3: first callback completed');
+
+    Advance(3 * cCronUsPerSecond);
+    while CheckSynchronize(0) do ;
+    Assert.AreEqual(2, lBeforeCount, 'State 3: unstarted #3/#4 in inline batch were revoked by SetEventPlan');
+    Assert.IsTrue(fStore.TryLoad(lStates));
+    lRow := lStates[0];
+    Assert.AreEqual<Integer>(1, Length(lRow.DetachedIntervalDueUtcMs),
+      'State 3: only in-flight callback #2 is journaled; unstarted #3/#4 were dropped');
+    Assert.AreEqual<UInt64>(1, lRow.NumOfExecutionsPerformed,
+      'State 3: save inside callback #2 excludes in-flight #2');
+
+    RestoreCronLimitAndRun(cCronPlanLimit3, False, lAfterCount, lPerformed, lEnabled);
+    // At-least-once replay of in-flight #2 plus one cron occurrence #3 reaches limit 3.
+    Assert.AreEqual(2, lAfterCount, 'State 3: replay of in-flight #2 + one cron occurrence #3');
+    Assert.AreEqual<UInt64>(cLimit, lPerformed, 'State 3: restored performed stops at limit 3');
+    Assert.IsFalse(lEnabled, 'State 3: restored event auto-disabled at limit');
+  finally
+    Finish;
+  end;
+
+  // State 4: ValidTo expiry auto-disables interval with SelectedBeforeExpiry rows (#2 running, #3 selected);
+  // inside callback #2 replace plan with cron limit 3 and save.
+  Start;
+  try
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    lBeforeCount := 0;
+    fEvent.OverlapMode := omSerialize;
+    fEvent.MisfirePolicy := mpDefault;
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 3500 * cCronUsPerMs);
+    fEvent.EventPlan := '@every 1s limit 3';
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lBeforeCount);
+        if lBeforeCount = 2 then
+        begin
+          aSender.EventPlan := cCronPlanLimit3;
+          fCron.SaveScheduleState;
+        end;
+      end;
+    fEvent.Run;
+
+    Advance(cCronUsPerSecond);
+    while CheckSynchronize(0) do ;
+    Assert.AreEqual(1, lBeforeCount, 'State 4: first callback completed');
+
+    Advance(3 * cCronUsPerSecond);
+    while CheckSynchronize(0) do ;
+    Assert.AreEqual(2, lBeforeCount, 'State 4: SelectedBeforeExpiry #3 was revoked by SetEventPlan');
+    Assert.IsTrue(fStore.TryLoad(lStates));
+    lRow := lStates[0];
+    Assert.AreEqual<Integer>(1, Length(lRow.DetachedIntervalDueUtcMs),
+      'State 4: only in-flight callback #2 is journaled');
+    Assert.AreEqual<UInt64>(1, lRow.NumOfExecutionsPerformed, 'State 4: saved count');
+
+    RestoreCronLimitAndRun(cCronPlanLimit3, False, lAfterCount, lPerformed, lEnabled);
+    // ValidTo is already past, so only the replayed in-flight #2 runs; performed stays <= limit 3.
+    Assert.IsTrue(lPerformed <= cLimit, 'State 4: restored performed <= limit');
+    Assert.AreEqual<Integer>(1, lAfterCount, 'State 4: only in-flight #2 replayed after ValidTo');
+  finally
+    Finish;
+  end;
+
+  // State 5: save while still interval (with ValidTo expiry producing detached rows) and replace
+  // with cron limit 3 in the restore binder -> interval limit 3 is already enforced on save.
+  Start;
+  try
+    fCron.DefaultMisfirePolicy := mpCatchUpAll;
+    fCron.DefaultMisfireCatchUpLimit := 10;
+    lBeforeCount := 0;
+    fEvent.OverlapMode := omSerialize;
+    fEvent.MisfirePolicy := mpDefault;
+    fEvent.ValidTo := CronInstantUsToDateTime(fBase + 4500 * cCronUsPerMs);
+    fEvent.EventPlan := '@every 1s limit 3';
+    fEvent.OnScheduleProc :=
+      procedure(aSender: IMaxCronEvent)
+      begin
+        Inc(lBeforeCount);
+      end;
+    fEvent.Run;
+
+    for i := 1 to 2 do
+    begin
+      Advance(cCronUsPerSecond);
+      while CheckSynchronize(0) do ;
+    end;
+    Assert.AreEqual(2, lBeforeCount, 'State 5: two callbacks completed');
+
+    // Worker tick selects #3 and #4 while expiring at ValidTo; only #3 fits limit 3.
+    Inc(fNow, 3 * cCronUsPerSecond);
+    Inc(fMono, 3 * cCronUsPerSecond);
+    lWorker := StartWorkerTickAt(fCron, fNow);
+    try
+      Assert.AreEqual<Integer>(1, fCron.SaveScheduleState);
+      Assert.IsTrue(fStore.TryLoad(lStates));
+      lRow := lStates[0];
+      Assert.AreEqual<Integer>(1, Length(lRow.DetachedIntervalDueUtcMs),
+        'State 5: save enforces interval limit 3 and journals only #3');
+      Assert.AreEqual<UInt64>(2, lRow.NumOfExecutionsPerformed, 'State 5: saved count');
+    finally
+      lWorker.WaitFor;
+      FreeAndNil(lWorker);
+    end;
+    while CheckSynchronize(0) do ;
+
+    RestoreCronLimitAndRun(cCronPlanLimit3, True, lAfterCount, lPerformed, lEnabled);
+    Assert.AreEqual(1, lAfterCount, 'State 5: only the one journaled occurrence replayed');
+    Assert.AreEqual<UInt64>(cLimit, lPerformed, 'State 5: restored performed hits limit 3');
+  finally
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.HeadTakeoverPreservesActiveDetachedFollowerAndIgnoresNonDetached;
+var
+  lRow: TMaxCronPersistedEvent;
+  lEvent: IMaxCronEvent;
+  lWorker1, lWorker2: TThread;
+  lSeen: TList<Int64>;
+  lMsg: string;
+  lRunNowOk: Boolean;
+begin
+  // Case 1: revoked detached head with an active detached replay follower behind it.
+  // CaptureSlotViewLocked must keep RevokedDetachedHead = False so omSkipIfRunning does
+  // not take over the head and discard the active detached follower.
+  Start;
+  lSeen := TList<Int64>.Create;
+  try
+    lRow := Default(TMaxCronPersistedEvent);
+    lRow.Name := 'restart';
+    lRow.EventPlan := '@every 10s';
+    lRow.Dialect := cdMaxCron;
+    lRow.Enabled := True;
+    lRow.InvokeMode := imMainThread;
+    lRow.OverlapMode := omSerialize;
+    lRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lRow.DetachedIntervalDueUtcMs := [
+      (fBase + 1000 * cCronUsPerMs) div cCronUsPerMs,
+      (fBase + 2000 * cCronUsPerMs) div cCronUsPerMs];
+    fStore.Save([lRow]);
+
+    lEvent := nil;
+    Assert.AreEqual<Integer>(1, fCron.RestoreScheduleState(True,
+      TmaxCronRestoreBinder(
+        procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+        begin
+          lEvent := aEvent;
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            var
+              lUtcUs, lMonoUs: Int64;
+            begin
+              if CurrentMaxCronOccurrenceForTests(lUtcUs, lMonoUs) then
+                lSeen.Add(lUtcUs)
+              else
+                lSeen.Add(0);
+            end;
+        end)));
+
+    // Worker tick queues detached #1 (SettleSeq=1) as fSerializedHead and detached #2
+    // (SettleSeq=2) as an active detached follower in fPendingExecutions (both unpumped).
+    lWorker1 := StartWorkerTickAt(fCron, fNow);
+    try
+      // Settle only head #1 so IsSerializedHeadRevokedDetachedLocked is True while
+      // detached follower #2 remains eligible and reserved (HasActivePendingFollowerLocked).
+      SettleMaxCronTicketForTests(lEvent, 1);
+      lEvent.OverlapMode := omSkipIfRunning;
+      lRunNowOk := lEvent.RunNow;
+      Assert.IsTrue(CheckMaxCronOccurrenceLedgerForTests(lEvent, lMsg),
+        'Case 1 ledger check after skip-mode attempt: ' + lMsg);
+      Assert.IsFalse(lRunNowOk,
+        'Case 1: skip-mode RunNow must not take over revoked head while active detached follower is queued');
+    finally
+      lWorker1.WaitFor;
+      FreeAndNil(lWorker1);
+    end;
+    while CheckSynchronize(0) do ;
+
+    Assert.IsTrue(CheckMaxCronOccurrenceLedgerForTests(lEvent, lMsg),
+      'Case 1 ledger check after drain: ' + lMsg);
+    Assert.AreEqual<Integer>(1, Integer(lSeen.Count), 'Case 1: active detached follower #2 must be delivered');
+    Assert.AreEqual(fBase + 2000 * cCronUsPerMs, lSeen[0],
+      'Case 1: delivered occurrence must be detached #2');
+  finally
+    lEvent := nil;
+    lSeen.Free;
+    Finish;
+  end;
+
+  // Case 2: non-detached follower discarded by head takeover must NOT report a violation.
+  Start;
+  lSeen := TList<Int64>.Create;
+  try
+    lRow := Default(TMaxCronPersistedEvent);
+    lRow.Name := 'restart';
+    lRow.EventPlan := '@every 1s';
+    lRow.Dialect := cdMaxCron;
+    lRow.Enabled := True;
+    lRow.InvokeMode := imMainThread;
+    lRow.OverlapMode := omSerialize;
+    lRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lRow.DetachedIntervalDueUtcMs := [(fBase + 500 * cCronUsPerMs) div cCronUsPerMs];
+    fStore.Save([lRow]);
+
+    lEvent := nil;
+    Assert.AreEqual<Integer>(1, fCron.RestoreScheduleState(True,
+      TmaxCronRestoreBinder(
+        procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+        begin
+          lEvent := aEvent;
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              lSeen.Add(1);
+            end;
+        end)));
+
+    // Worker tick 1 queues detached #1 as head (unpumped).
+    lWorker1 := StartWorkerTickAt(fCron, fNow);
+    try
+      // Worker tick 2 queues a regular (non-detached) interval occurrence as follower.
+      Inc(fNow, cCronUsPerSecond);
+      Inc(fMono, cCronUsPerSecond);
+      lWorker2 := StartWorkerTickAt(fCron, fNow);
+      try
+        // Disable revokes both detached head #1 and non-detached follower #2.
+        lEvent.Enabled := False;
+        lEvent.OverlapMode := omSkipIfRunning;
+        lEvent.Enabled := True;
+        // Head takeover discards the revoked non-detached follower via TakePendingChainLocked.
+        lRunNowOk := lEvent.RunNow;
+        Assert.IsTrue(lRunNowOk, 'Case 2: takeover with only inactive non-detached follower succeeds');
+        Assert.IsTrue(CheckMaxCronOccurrenceLedgerForTests(lEvent, lMsg),
+          'Case 2: non-detached follower discarded by takeover must not violate check: ' + lMsg);
+      finally
+        lWorker2.WaitFor;
+        FreeAndNil(lWorker2);
+      end;
+    finally
+      lWorker1.WaitFor;
+      FreeAndNil(lWorker1);
+    end;
+    while CheckSynchronize(0) do ;
+    Assert.IsTrue(CheckMaxCronOccurrenceLedgerForTests(lEvent, lMsg),
+      'Case 2 ledger check after drain: ' + lMsg);
+    Assert.AreEqual<Integer>(1, Integer(lSeen.Count), 'Case 2: only the takeover RunNow callback ran');
+  finally
+    lEvent := nil;
+    lSeen.Free;
+    Finish;
+  end;
+
+  // Case 3: already-revoked detached follower discarded by head takeover must NOT report a violation.
+  Start;
+  lSeen := TList<Int64>.Create;
+  try
+    lRow := Default(TMaxCronPersistedEvent);
+    lRow.Name := 'restart';
+    lRow.EventPlan := '@every 10s';
+    lRow.Dialect := cdMaxCron;
+    lRow.Enabled := True;
+    lRow.InvokeMode := imMainThread;
+    lRow.OverlapMode := omSerialize;
+    lRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    lRow.DetachedIntervalDueUtcMs := [
+      (fBase + 1000 * cCronUsPerMs) div cCronUsPerMs,
+      (fBase + 2000 * cCronUsPerMs) div cCronUsPerMs];
+    fStore.Save([lRow]);
+
+    lEvent := nil;
+    Assert.AreEqual<Integer>(1, fCron.RestoreScheduleState(True,
+      TmaxCronRestoreBinder(
+        procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+        begin
+          lEvent := aEvent;
+          aEvent.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              lSeen.Add(1);
+            end;
+        end)));
+
+    // Worker tick queues detached #1 as head and detached #2 as detached follower (both unpumped).
+    lWorker1 := StartWorkerTickAt(fCron, fNow);
+    try
+      // Disable revokes both detached #1 and detached #2 (ocsDropped).
+      lEvent.Enabled := False;
+      lEvent.OverlapMode := omSkipIfRunning;
+      lEvent.Enabled := True;
+      lRunNowOk := lEvent.RunNow;
+      Assert.IsTrue(lRunNowOk, 'Case 3: takeover with already-revoked detached follower succeeds');
+      Assert.IsTrue(CheckMaxCronOccurrenceLedgerForTests(lEvent, lMsg),
+        'Case 3: already-revoked detached follower must not trigger violation: ' + lMsg);
+    finally
+      lWorker1.WaitFor;
+      FreeAndNil(lWorker1);
+    end;
+    while CheckSynchronize(0) do ;
+    Assert.IsTrue(CheckMaxCronOccurrenceLedgerForTests(lEvent, lMsg),
+      'Case 3 ledger check after drain: ' + lMsg);
+    Assert.AreEqual<Integer>(1, Integer(lSeen.Count), 'Case 3: only the takeover RunNow callback ran');
+  finally
+    lEvent := nil;
+    lSeen.Free;
+    Finish;
+  end;
+end;
+
+procedure TTestRestartCatchUp.PausedDetachedJournalRestoreReplaysOnResume;
+var
+  lRow: TMaxCronPersistedEvent;
+  lEvent: IMaxCronEvent;
+  lCount, lCase: Integer;
+begin
+  // Case 0: disabled + paused row with DetachedIntervalDueUtcMs stays pending while paused,
+  // then replays on the next tick after Resume even though the event stays disabled.
+  // Cases 1..3: Stop, Enabled := False, or replacing EventPlan before Resume revokes it.
+  for lCase := 0 to 3 do
+  begin
+    Start;
+    try
+      lRow := Default(TMaxCronPersistedEvent);
+      lRow.Name := 'restart';
+      lRow.EventPlan := '@every 1s';
+      lRow.Dialect := cdMaxCron;
+      lRow.Enabled := False;
+      lRow.Paused := True;
+      lRow.PausedRemainingMs := 500;
+      lRow.InvokeMode := imMainThread;
+      lRow.OverlapMode := omSerialize;
+      lRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+      lRow.DetachedIntervalDueUtcMs := [(fBase + 1000 * cCronUsPerMs) div cCronUsPerMs];
+      fStore.Save([lRow]);
+
+      lCount := 0;
+      lEvent := nil;
+      Assert.AreEqual<Integer>(1, fCron.RestoreScheduleState(True,
+        TmaxCronRestoreBinder(
+          procedure(const aEvent: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+          begin
+            lEvent := aEvent;
+            aEvent.OnScheduleProc :=
+              procedure(aSender: IMaxCronEvent)
+              begin
+                Inc(lCount);
+              end;
+          end)));
+
+      Assert.IsTrue(lEvent.Paused, 'restored event is paused');
+      Assert.IsFalse(lEvent.Enabled, 'restored event stays disabled');
+      Advance(2 * cCronUsPerSecond);
+      while CheckSynchronize(0) do ;
+      Assert.AreEqual(0, lCount, 'journaled detached occurrence does not run while paused');
+
+      case lCase of
+        0:
+        begin
+          Assert.IsTrue(lEvent.Resume, 'Resume clears pause on disabled event');
+          Assert.IsFalse(lEvent.Enabled, 'Resume keeps disabled event disabled');
+          Advance(cCronUsPerSecond);
+          while CheckSynchronize(0) do ;
+          Assert.AreEqual(1, lCount, 'Resume replays pending detached occurrence on next tick');
+        end;
+        1:
+        begin
+          lEvent.Stop;
+          Advance(cCronUsPerSecond);
+          while CheckSynchronize(0) do ;
+          Assert.AreEqual(0, lCount, 'Stop revokes pending detached occurrence');
+        end;
+        2:
+        begin
+          lEvent.Enabled := False;
+          Advance(cCronUsPerSecond);
+          while CheckSynchronize(0) do ;
+          Assert.AreEqual(0, lCount, 'Enabled := False revokes pending detached occurrence');
+        end;
+        3:
+        begin
+          lEvent.EventPlan := '@every 2s';
+          Assert.IsTrue(lEvent.Resume, 'Resume after plan change');
+          Advance(cCronUsPerSecond);
+          while CheckSynchronize(0) do ;
+          Assert.AreEqual(0, lCount, 'EventPlan replacement revokes pending detached occurrence');
+        end;
+      end;
+    finally
+      lEvent := nil;
+      Finish;
+    end;
+  end;
 end;
 
 end.

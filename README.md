@@ -1294,7 +1294,13 @@ remaining countdown can exceed one interval. Both restore modes keep the
 pause flag and countdown, including for a disabled event. For an enabled
 event, `Resume` starts the countdown or skips missed cron dues. On a disabled
 event, `Resume` clears the pause and the event stays disabled. Restore of a
-paused event skips unfinished scheduled work from before the save.
+paused event skips unfinished scheduled work from before the save. Detached
+interval occurrences persisted in `DetachedIntervalDueUtcMs` (for example, an
+occurrence already in flight or selected just before `Pause` on an automatically
+disabled interval schedule) are an exception: restore keeps them pending while
+the event stays paused, and a later `Resume` replays them on the next tick even
+on a disabled event unless `Stop`, `Enabled := False`, or a plan change revokes
+them first.
 
 A manual run that has started contributes to the saved execution count, even
 if it is still running. Manual runs leave the scheduled checkpoint alone and
