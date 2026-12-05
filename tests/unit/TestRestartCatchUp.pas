@@ -236,6 +236,7 @@ type
     [Test] procedure SaveEligibilityRetryScalingAndAlignment;
     [Test] procedure FixedDelaySaveEligibilityRetryScaling;
     [Test] procedure StageIntervalEligibilityRevalidationAndCleanup;
+    [Test] procedure OccurrenceLedgerInvariantsAcrossTransitions;
   end;
 
 implementation
@@ -8937,6 +8938,378 @@ begin
     SetMaxCronUtcClockHook(nil);
     SetMaxCronMonotonicClockHook(nil);
     SetCronSystemTimeZoneForTests(nil);
+  end;
+end;
+
+procedure AssertOccurrenceLedgerValid(const aEvent: IMaxCronEvent; const aStep: string);
+var
+  lMsg: string;
+begin
+  Assert.IsTrue(CheckMaxCronOccurrenceLedgerForTests(aEvent, lMsg),
+    'Ledger invariant failed at ' + aStep + ': ' + lMsg);
+end;
+
+procedure TTestRestartCatchUp.OccurrenceLedgerInvariantsAcrossTransitions;
+var
+  lCron, lCron2: TmaxCron;
+  lEvent, lEvent2: IMaxCronEvent;
+  lStore: TRestartStore;
+  lStoreRef: IMaxCronScheduleStore;
+  lRow, lBadRow: TMaxCronPersistedEvent;
+  lBaseUtcUs, lUtcUs, lMonoUs: Int64;
+  lSeq1, lSeq2: UInt64;
+  lCalls, lSawSelectHook, lSawDispatchHook: Integer;
+  lRaised, lFailDispatch: Boolean;
+  lWorker: TThread;
+  lDone: TEvent;
+  lWorkerErr: string;
+  lBinder: TmaxCronRestoreBinder;
+begin
+  lBaseUtcUs := CronDateTimeToInstantUs(EncodeDate(2036, 7, 1)) + Int64(12) * 3600 * cCronUsPerSecond;
+  lUtcUs := lBaseUtcUs;
+  lMonoUs := 20000000;
+  SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
+  SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
+  try
+    // Scenario 1: Empty ledger boundary, T1 ((new) -> Selected), T3 ((new) -> Dropped marker),
+    // T9 (Selected -> Dropped via SettleTicket preserving ThroughAtSettle), T11 (prefix drain),
+    // and T12 (ResetSettleLedgerLocked).
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lEvent := lCron.AddInterval('ledger-t1-t3-t11-t12', 1000,
+        procedure(aSender: IMaxCronEvent)
+        begin
+        end, ivFixedDelay);
+      AssertOccurrenceLedgerValid(lEvent, 'boundary-empty');
+
+      MarkMaxCronSettledForTests(lEvent, lBaseUtcUs);
+      AssertOccurrenceLedgerValid(lEvent, 'T3-empty-marker');
+      Assert.AreEqual(Int64(lBaseUtcUs), GetMaxCronCompletedThroughForTests(lEvent),
+        'T3 on empty ledger advances CompletedThrough');
+
+      lSeq1 := OpenMaxCronSettleTicketForTests(lEvent, lBaseUtcUs + cCronUsPerSecond, True);
+      AssertOccurrenceLedgerValid(lEvent, 'T1-open-selected');
+
+      MarkMaxCronSettledForTests(lEvent, lBaseUtcUs + 2 * cCronUsPerSecond);
+      AssertOccurrenceLedgerValid(lEvent, 'T3-nonempty-marker');
+
+      lUtcUs := lBaseUtcUs + 5 * cCronUsPerSecond;
+      lMonoUs := 25000000;
+      SettleMaxCronTicketForTests(lEvent, lSeq1);
+      AssertOccurrenceLedgerValid(lEvent, 'T9-settle-and-T11-drain');
+      Assert.AreEqual(Int64(lBaseUtcUs + 5 * cCronUsPerSecond), GetMaxCronCompletedThroughForTests(lEvent),
+        'T9 via SettleTicket on unstarted ThroughAtSettle row must update ThroughUs');
+
+      lSeq2 := OpenMaxCronSettleTicketForTests(lEvent, lBaseUtcUs + 6 * cCronUsPerSecond, False);
+      Assert.IsTrue(lSeq2 > lSeq1, 'Expected monotonic sequence');
+      MarkMaxCronSettledForTests(lEvent, lBaseUtcUs + 7 * cCronUsPerSecond);
+      AssertOccurrenceLedgerValid(lEvent, 'before-T12-reset');
+
+      ResetMaxCronLedgerForTests(lEvent, lBaseUtcUs + 8 * cCronUsPerSecond);
+      AssertOccurrenceLedgerValid(lEvent, 'T12-after-reset');
+      Assert.AreEqual(Int64(lBaseUtcUs + 8 * cCronUsPerSecond), GetMaxCronCompletedThroughForTests(lEvent),
+        'T12 ResetSettleLedgerLocked sets CompletedThrough');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Shutdown scenario 1');
+    finally
+      lEvent := nil;
+      lCron.Free;
+    end;
+
+    // Scenario 2: T1 -> T5 (Selected -> Reserved) -> T6 (Reserved -> Started, keeping credit)
+    // -> T10 (Started -> Done) -> T11 (drain), plus manual RunNow credit untouched.
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 20000000;
+    lCalls := 0;
+    lSawSelectHook := 0;
+    lSawDispatchHook := 0;
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lEvent := lCron.AddInterval('ledger-t5-t6-t10', 1000,
+        procedure(aSender: IMaxCronEvent)
+        var
+          lNum: Integer;
+        begin
+          lNum := TInterlocked.Increment(lCalls);
+          AssertOccurrenceLedgerValid(aSender, 'T6-callback-' + IntToStr(lNum));
+          if lNum = 1 then
+          begin
+            Assert.AreEqual(Int64(1), Int64(GetMaxCronExecutionChargesForTests(aSender)),
+              'T6 Reserved -> Started must keep the reserved credit');
+            Assert.IsTrue(aSender.RunNow, 'Manual RunNow inside callback should admit');
+            Assert.AreEqual(Int64(2), Int64(GetMaxCronExecutionChargesForTests(aSender)),
+              'Manual RunNow credit must be tracked independently');
+            AssertOccurrenceLedgerValid(aSender, 'T6-after-manual-runnow');
+          end;
+        end, ivFixedRate);
+      lEvent.InvokeMode := imMainThread;
+      lEvent.OverlapMode := omSerialize;
+      lEvent.Run;
+      AssertOccurrenceLedgerValid(lEvent, 'T5-initial');
+
+      SetMaxCronAdmissionHook(
+        procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+        begin
+          if (aTarget = lEvent) and (aPoint = cCronAfterIntervalSelectForTests) then
+          begin
+            TInterlocked.Increment(lSawSelectHook);
+            AssertOccurrenceLedgerValid(aTarget, 'T1-after-select-hook');
+            Assert.AreEqual(Int64(0), Int64(GetMaxCronExecutionChargesForTests(aTarget)),
+              'T1 Selected row holds no credit yet');
+          end;
+        end);
+      SetMaxCronBeforeDispatchHook(
+        procedure(const aMode: TmaxCronInvokeMode)
+        begin
+          if (aMode = imMainThread) and (TInterlocked.Increment(lSawDispatchHook) = 1) then
+          begin
+            AssertOccurrenceLedgerValid(lEvent, 'T5-before-dispatch-reserved');
+            Assert.AreEqual(Int64(1), Int64(GetMaxCronExecutionChargesForTests(lEvent)),
+              'T5 Selected -> Reserved charges one credit');
+          end;
+        end);
+      try
+        Inc(lUtcUs, cCronUsPerSecond);
+        Inc(lMonoUs, cCronUsPerSecond);
+        lCron.TickAtUtcUs(lUtcUs);
+        while CheckSynchronize(0) do ;
+      finally
+        SetMaxCronAdmissionHook(nil);
+        SetMaxCronBeforeDispatchHook(nil);
+      end;
+      AssertOccurrenceLedgerValid(lEvent, 'T10-T11-after-tick');
+      Assert.AreEqual(1, lSawSelectHook, 'Expected T1 selection hook');
+      Assert.IsTrue(lSawDispatchHook >= 1, 'Expected T5 reserved dispatch hook');
+      Assert.AreEqual(2, lCalls, 'Expected scheduled + manual RunNow executions');
+      Assert.AreEqual(Int64(2), Int64(GetMaxCronExecutionChargesForTests(lEvent)),
+        'Scheduled + manual RunNow credits both accounted');
+      Assert.AreEqual(Int64(2), Int64(lEvent.NumOfExecutionsPerformed),
+        'Expected 2 completed executions');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Shutdown scenario 2');
+    finally
+      lEvent := nil;
+      lCron.Free;
+    end;
+
+    // Scenario 3: T5 (worker queues Reserved) -> T9 (Reserved -> Dropped via RevokeTicketLocked
+    // refunds credit and does NOT overwrite ThroughUs on ThroughAtSettle row).
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 20000000;
+    lCalls := 0;
+    lWorkerErr := '';
+    lDone := TEvent.Create(nil, True, False, '');
+    lWorker := nil;
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lEvent := lCron.AddInterval('ledger-t9-revoke-reserved', 1000,
+        procedure(aSender: IMaxCronEvent)
+        begin
+          TInterlocked.Increment(lCalls);
+        end, ivFixedDelay);
+      lEvent.InvokeMode := imMainThread;
+      lEvent.OverlapMode := omSerialize;
+      lEvent.Run;
+      AssertOccurrenceLedgerValid(lEvent, 'S3-initial');
+
+      Inc(lUtcUs, cCronUsPerSecond);
+      Inc(lMonoUs, cCronUsPerSecond);
+      lWorker := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            try
+              lCron.TickAtUtcUs(lUtcUs);
+            except
+              on E: Exception do
+                lWorkerErr := E.ClassName + ': ' + E.Message;
+            end;
+          finally
+            lDone.SetEvent;
+          end;
+        end);
+      lWorker.FreeOnTerminate := False;
+      lWorker.Start;
+      Assert.IsTrue(lDone.WaitFor(10000) = TWaitResult.wrSignaled, 'Worker tick timed out');
+      Assert.AreEqual('', lWorkerErr, 'Worker tick failed: ' + lWorkerErr);
+      AssertOccurrenceLedgerValid(lEvent, 'S3-T5-reserved-queued');
+      Assert.AreEqual(Int64(1), Int64(GetMaxCronExecutionChargesForTests(lEvent)),
+        'Queued reserved occurrence holds 1 credit');
+
+      Inc(lUtcUs, 5 * cCronUsPerSecond);
+      Inc(lMonoUs, 5 * cCronUsPerSecond);
+      lEvent.Enabled := False;
+      AssertOccurrenceLedgerValid(lEvent, 'S3-T9-reserved-revoked');
+      Assert.AreEqual(Int64(0), Int64(GetMaxCronExecutionChargesForTests(lEvent)),
+        'T9 Reserved -> Dropped must refund the credit');
+      Assert.AreEqual(Int64(lBaseUtcUs + cCronUsPerSecond), GetMaxCronCompletedThroughForTests(lEvent),
+        'RevokeTicketLocked(aSettle=True) must not overwrite ThroughUs with UtcNowUs');
+
+      while CheckSynchronize(0) do ;
+      lWorker.WaitFor;
+      AssertOccurrenceLedgerValid(lEvent, 'S3-after-pump');
+      Assert.AreEqual(0, lCalls, 'Revoked queued occurrence must not execute');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Shutdown scenario 3');
+    finally
+      if lWorker <> nil then
+      begin
+        while CheckSynchronize(0) do ;
+        lWorker.WaitFor;
+        lWorker.Free;
+      end;
+      lDone.Free;
+      lEvent := nil;
+      lCron.Free;
+    end;
+
+    // Scenario 4: T2 (restore detached directly as Pending) -> T4 (Pending -> Selected)
+    // -> T5 (Selected -> Reserved) -> T7 (Reserved -> Selected refund) + T8 (Selected -> Pending)
+    // -> replay T4/T5/T6/T10/T11 -> T9 (Pending -> Dropped) -> T12 failed restore rollback.
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 20000000;
+    lCalls := 0;
+    lFailDispatch := True;
+    lStore := TRestartStore.Create;
+    lStoreRef := lStore;
+    lRow := Default(TMaxCronPersistedEvent);
+    lRow.Name := 'ledger-detached';
+    lRow.Enabled := True;
+    lRow.EventPlan := '@every 1000ms';
+    lRow.InvokeMode := imMainThread;
+    lRow.OverlapMode := omSerialize;
+    lRow.MisfirePolicy := mpCatchUpAll;
+    lRow.TimeZoneId := 'UTC';
+    lRow.CompletedThrough := CronInstantUsToDateTime(lBaseUtcUs);
+    lRow.DetachedIntervalJournalVersion := cMaxCronDetachedJournalVersion;
+    SetLength(lRow.DetachedIntervalDueUtcMs, 2);
+    lRow.DetachedIntervalDueUtcMs[0] := (lBaseUtcUs + cCronUsPerSecond) div cCronUsPerMs;
+    lRow.DetachedIntervalDueUtcMs[1] := (lBaseUtcUs + 2 * cCronUsPerSecond) div cCronUsPerMs;
+    lStore.Save([lRow]);
+
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lCron.ScheduleStore := lStoreRef;
+      lBinder :=
+        procedure(const aTarget: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+        begin
+          aTarget.InvokeMode := imMainThread;
+          aTarget.OnScheduleProc :=
+            procedure(aSender: IMaxCronEvent)
+            begin
+              TInterlocked.Increment(lCalls);
+              AssertOccurrenceLedgerValid(aSender, 'S4-detached-callback');
+            end;
+        end;
+      Assert.AreEqual(1, lCron.RestoreScheduleState(True, lBinder), 'Expected 1 restored event');
+      lEvent := lCron.Snapshot[0];
+      AssertOccurrenceLedgerValid(lEvent, 'S4-T2-restored-pending');
+      Assert.AreEqual(Int64(0), Int64(GetMaxCronExecutionChargesForTests(lEvent)),
+        'T2 Pending detached rows hold no fNumOfDue credit');
+
+      lRaised := False;
+      SetMaxCronBeforeDispatchHook(
+        procedure(const aMode: TmaxCronInvokeMode)
+        begin
+          if lFailDispatch and (aMode = imMainThread) then
+          begin
+            lFailDispatch := False;
+            AssertOccurrenceLedgerValid(lEvent, 'S4-T4-T5-before-requeue');
+            Assert.AreEqual(Int64(1), Int64(GetMaxCronExecutionChargesForTests(lEvent)),
+              'Reserved detached row holds 1 credit before dispatch failure');
+            raise Exception.Create('simulated detached dispatch failure');
+          end;
+        end);
+      try
+        try
+          lCron.TickAtUtcUs(lUtcUs);
+        except
+          on E: Exception do
+            lRaised := E.Message = 'simulated detached dispatch failure';
+        end;
+      finally
+        SetMaxCronBeforeDispatchHook(nil);
+      end;
+      Assert.IsTrue(lRaised, 'Expected simulated detached dispatch failure');
+      AssertOccurrenceLedgerValid(lEvent, 'S4-T7-T8-after-requeue');
+      Assert.AreEqual(Int64(0), Int64(GetMaxCronExecutionChargesForTests(lEvent)),
+        'T7 Reserved -> Selected must refund credit during detached requeue');
+      Assert.AreEqual(0, lCalls, 'Failed detached start must not invoke callback');
+
+      Inc(lUtcUs, 100 * cCronUsPerMs);
+      Inc(lMonoUs, 100 * cCronUsPerMs);
+      lCron.TickAtUtcUs(lUtcUs);
+      AssertOccurrenceLedgerValid(lEvent, 'S4-T4-T5-T6-T10-T11-replayed');
+      Assert.AreEqual(2, lCalls, 'Both requeued detached occurrences must complete');
+      Assert.AreEqual(Int64(2), Int64(GetMaxCronExecutionChargesForTests(lEvent)),
+        'Both completed detached occurrences accounted');
+
+      // T9 (Pending -> Dropped) on Stop of freshly restored Pending detached rows.
+      lCron2 := TmaxCron.Create(ctPortable);
+      try
+        lCron2.ScheduleStore := lStoreRef;
+        Assert.AreEqual(1, lCron2.RestoreScheduleState(True), 'Restore for T9 Pending -> Dropped');
+        lEvent2 := lCron2.Snapshot[0];
+        AssertOccurrenceLedgerValid(lEvent2, 'S4-T2-before-pending-drop');
+        lEvent2.Stop;
+        AssertOccurrenceLedgerValid(lEvent2, 'S4-T9-pending-dropped');
+        Assert.AreEqual(Int64(0), Int64(GetMaxCronExecutionChargesForTests(lEvent2)),
+          'Dropping Pending rows leaves fNumOfDue at 0');
+        Assert.IsTrue(lCron2.Shutdown(5000, spWait), 'Shutdown T9 pending-drop cron');
+      finally
+        lEvent2 := nil;
+        lCron2.Free;
+      end;
+
+      // T12 failed restore rollback: invalid second event preserves existing event and ledger.
+      lBadRow := Default(TMaxCronPersistedEvent);
+      lBadRow.Name := 'ledger-bad';
+      lBadRow.Enabled := True;
+      lBadRow.EventPlan := 'not a valid cron plan';
+      lStore.Save([lRow, lBadRow]);
+      lRaised := False;
+      try
+        lCron.RestoreScheduleState(True);
+      except
+        on E: Exception do
+          lRaised := True;
+      end;
+      Assert.IsTrue(lRaised, 'Invalid replacement restore must raise');
+      Assert.AreEqual(1, Integer(Length(lCron.Snapshot)), 'Failed restore must preserve existing events');
+      AssertOccurrenceLedgerValid(lCron.Snapshot[0], 'S4-T12-failed-restore-preserved');
+
+      // T12 failed restore rollback on binder failure after detached rows were added.
+      lStore.Save([lRow]);
+      lCron2 := TmaxCron.Create(ctPortable);
+      try
+        lCron2.ScheduleStore := lStoreRef;
+        lRaised := False;
+        lBinder :=
+          procedure(const aTarget: IMaxCronEvent; const aState: TMaxCronPersistedEvent)
+          begin
+            AssertOccurrenceLedgerValid(aTarget, 'S4-T2-inside-failing-binder');
+            raise Exception.Create('simulated restore binder failure');
+          end;
+        try
+          lCron2.RestoreScheduleState(True, lBinder);
+        except
+          on E: Exception do
+            lRaised := E.Message = 'simulated restore binder failure';
+        end;
+        Assert.IsTrue(lRaised, 'Failing binder must raise');
+        Assert.AreEqual(0, Integer(Length(lCron2.Snapshot)), 'Failed binder restore must roll back added events');
+        Assert.IsTrue(lCron2.Shutdown(5000, spWait), 'Shutdown binder-rollback cron');
+      finally
+        lCron2.Free;
+      end;
+
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Shutdown scenario 4');
+    finally
+      lEvent := nil;
+      lCron.Free;
+    end;
+  finally
+    SetMaxCronAdmissionHook(nil);
+    SetMaxCronBeforeDispatchHook(nil);
+    SetMaxCronUtcClockHook(nil);
+    SetMaxCronMonotonicClockHook(nil);
   end;
 end;
 

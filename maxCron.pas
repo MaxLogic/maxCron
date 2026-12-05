@@ -831,6 +831,8 @@ function MaxCronLocksAvailableForTests(const aCron: TmaxCron): Boolean;
 function MaxCronEventLockAvailableForTests(const aEvent: IMaxCronEvent): Boolean;
 function GetMaxCronExecutionChargesForTests(const aEvent: IMaxCronEvent): UInt64;
 function GetMaxCronCompletedThroughForTests(const aEvent: IMaxCronEvent): Int64;
+function CheckMaxCronOccurrenceLedgerForTests(const aEvent: IMaxCronEvent;
+  out aMessage: string): Boolean;
 function TryGetMaxCronStoredDueUtcUsForTests(const aEvent: IMaxCronEvent;
   out aDueUtcUs: Int64; out aDueHostZoneName: string): Boolean;
 function GetMaxCronHostZoneInfoForTests(const aCron: TmaxCron;
@@ -1241,13 +1243,17 @@ type
     procedure ReleaseAll;
   end;
 
+  TCronOccurrenceState = (ocsSelected, ocsPending, ocsReserved, ocsStarted, ocsDone, ocsDropped);
+  TCronOccurrenceCounter = (occPending, occDetachedUnreserved, occDetachedRevocable, occUncheckpointed);
+  TCronOccurrenceCounters = set of TCronOccurrenceCounter;
+
   TCronSettleEntry = record
     ThroughUs, MonoDueUs, DueUtcUs: Int64;
     IntervalGeneration, BatchInlineId: UInt64;
     IntervalBatchAnchorMs: Int64;
     BatchOverlap: TmaxCronOverlapMode;
-    SelectedBeforeExpiry, ExecutionReserved, DetachedReplay, DetachedPending: Boolean;
-    Settled, ThroughAtSettle, ExecutionStarted: Boolean;
+    State: TCronOccurrenceState;
+    SelectedBeforeExpiry, DetachedReplay, ThroughAtSettle: Boolean;
   end;
 
   // Logical zero is the first unsettled ticket. The ring makes both ends
@@ -1629,7 +1635,8 @@ type
       const aBatchAnchorMs: Int64 = 0; const aSelectedBeforeExpiry: Boolean = False;
       const aDetachedReplay: Boolean = False;
       const aBatchOverlap: TmaxCronOverlapMode = TmaxCronOverlapMode.omAllowOverlap;
-      const aBatchInlineId: UInt64 = 0): UInt64;
+      const aBatchInlineId: UInt64 = 0;
+      const aInitialState: TCronOccurrenceState = TCronOccurrenceState.ocsSelected): UInt64;
     function CollectSaveEligibilityInputsLocked(const aStartIndex: Integer;
       out aValidFrom, aValidTo: TDateTime; out aIntervalMs: Cardinal;
       out aInputs: TArray<TCronSaveEligibilityInput>): Boolean;
@@ -1654,7 +1661,10 @@ type
       out aHasNonDetachedUnsettled: Boolean): Int64;
     procedure MarkSettledThroughLocked(const aThroughUs: Int64);
     procedure DrainSettledPrefixLocked;
-    procedure UpdateSettleEntryLocked(const aIndex: Integer; const aEntry: TCronSettleEntry); inline;
+    procedure AccountOccurrenceLocked(const aSeq: UInt64;
+      const aWas, aNow: TCronOccurrenceCounters);
+    procedure SetOccurrenceStateLocked(const aIndex: Integer;
+      const aState: TCronOccurrenceState);
     procedure MarkExecutionStartedLocked(const aSeq: UInt64);
     procedure ResetExecutionCountsLocked(const aPerformed: UInt64);
     procedure SettleTicket(const aSeq: UInt64; const aCompletionUtcUs: Int64 = 0);
@@ -2585,31 +2595,82 @@ begin
   fCount := 0;
 end;
 
-function CronIsDetachedUnreserved(const aEntry: TCronSettleEntry): Boolean; inline;
+function CronOccurrenceSettled(const aEntry: TCronSettleEntry): Boolean; inline;
 begin
-  Result := aEntry.DetachedReplay and not aEntry.Settled and
-    not aEntry.ExecutionStarted and not aEntry.ExecutionReserved;
+  Result := aEntry.State in [TCronOccurrenceState.ocsDone, TCronOccurrenceState.ocsDropped];
 end;
 
-function CronIsDetachedRevocable(const aEntry: TCronSettleEntry): Boolean; inline;
+function CronOccurrenceStarted(const aEntry: TCronSettleEntry): Boolean; inline;
 begin
-  Result := aEntry.DetachedReplay and not aEntry.Settled and not aEntry.ExecutionStarted;
+  Result := aEntry.State in [TCronOccurrenceState.ocsStarted, TCronOccurrenceState.ocsDone];
 end;
+
+function CronOccurrenceCounters(const aDetached: Boolean;
+  const aState: TCronOccurrenceState): TCronOccurrenceCounters; inline;
+begin
+  Result := [];
+  if aState = TCronOccurrenceState.ocsPending then
+    Include(Result, TCronOccurrenceCounter.occPending);
+  if aDetached then
+  begin
+    if aState in [TCronOccurrenceState.ocsSelected, TCronOccurrenceState.ocsPending] then
+      Include(Result, TCronOccurrenceCounter.occDetachedUnreserved);
+    if aState in [TCronOccurrenceState.ocsSelected, TCronOccurrenceState.ocsPending,
+      TCronOccurrenceState.ocsReserved] then
+      Include(Result, TCronOccurrenceCounter.occDetachedRevocable);
+  end;
+  if aState in [TCronOccurrenceState.ocsStarted, TCronOccurrenceState.ocsDone] then
+    Include(Result, TCronOccurrenceCounter.occUncheckpointed);
+end;
+
+{$IFDEF MAXCRON_TESTS}
+function CronOccurrenceTransitionAllowed(const aDetached: Boolean;
+  const aFrom, aTo: TCronOccurrenceState): Boolean;
+begin
+  case aFrom of
+    TCronOccurrenceState.ocsSelected:
+      Result := (aTo in [TCronOccurrenceState.ocsReserved, TCronOccurrenceState.ocsStarted,
+        TCronOccurrenceState.ocsDropped]) or
+        (aDetached and (aTo = TCronOccurrenceState.ocsPending));
+    TCronOccurrenceState.ocsPending:
+      Result := aTo in [TCronOccurrenceState.ocsSelected, TCronOccurrenceState.ocsDropped];
+    TCronOccurrenceState.ocsReserved:
+      Result := (aTo in [TCronOccurrenceState.ocsSelected, TCronOccurrenceState.ocsStarted,
+        TCronOccurrenceState.ocsDropped]) or
+        (aDetached and (aTo = TCronOccurrenceState.ocsPending));
+    TCronOccurrenceState.ocsStarted:
+      Result := aTo = TCronOccurrenceState.ocsDone;
+  else
+    Result := False;
+  end;
+end;
+{$ENDIF}
 
 function TmaxCronEvent.OpenSettleTicketLocked(const aThroughUs: Int64;
   const aThroughAtSettle: Boolean; const aMonoDueUs, aDueUtcUs: Int64; const aIntervalGeneration: UInt64;
   const aBatchAnchorMs: Int64; const aSelectedBeforeExpiry: Boolean;
   const aDetachedReplay: Boolean; const aBatchOverlap: TmaxCronOverlapMode;
-  const aBatchInlineId: UInt64): UInt64;
+  const aBatchInlineId: UInt64; const aInitialState: TCronOccurrenceState): UInt64;
+{$IFDEF MAXCRON_TESTS}
+const
+  cIllegalInitialOccurrenceState = 'Illegal initial occurrence state %d (detached=%d)';
+{$ENDIF}
 var
   lEntry: TCronSettleEntry;
 begin
+  {$IFDEF MAXCRON_TESTS}
+  if not ((aInitialState = TCronOccurrenceState.ocsSelected) or
+    (aDetachedReplay and (aInitialState = TCronOccurrenceState.ocsPending))) then
+    raise Exception.CreateFmt(cIllegalInitialOccurrenceState,
+      [Ord(aInitialState), Ord(aDetachedReplay)]);
+  {$ENDIF}
   lEntry := Default(TCronSettleEntry);
   lEntry.ThroughUs := aThroughUs;
   lEntry.IntervalGeneration := aIntervalGeneration;
   lEntry.IntervalBatchAnchorMs := aBatchAnchorMs;
   lEntry.BatchOverlap := aBatchOverlap;
   lEntry.BatchInlineId := aBatchInlineId;
+  lEntry.State := aInitialState;
   lEntry.SelectedBeforeExpiry := aSelectedBeforeExpiry;
   lEntry.DetachedReplay := aDetachedReplay;
   lEntry.MonoDueUs := aMonoDueUs;
@@ -2618,52 +2679,83 @@ begin
   lEntry.ThroughAtSettle := aThroughAtSettle;
   Result := fSettleNextSeq;
   fSettleEntries.Add(lEntry);
-  if CronIsDetachedUnreserved(lEntry) then
-  begin
-    Inc(fDetachedUnreservedCount);
-    if (fFirstDetachedUnreservedSeq = 0) or (Result < fFirstDetachedUnreservedSeq) then
-      fFirstDetachedUnreservedSeq := Result;
-  end;
-  if CronIsDetachedRevocable(lEntry) then
-    Inc(fDetachedRevocableCount);
+  AccountOccurrenceLocked(Result, [], CronOccurrenceCounters(lEntry.DetachedReplay, lEntry.State));
   Inc(fSettleNextSeq);
 end;
 
-procedure TmaxCronEvent.UpdateSettleEntryLocked(const aIndex: Integer; const aEntry: TCronSettleEntry);
-var
-  lWas, lNow, lWasRevocable, lNowRevocable: Boolean;
-  lOld: TCronSettleEntry;
-  lSeq: UInt64;
+procedure TmaxCronEvent.AccountOccurrenceLocked(const aSeq: UInt64;
+  const aWas, aNow: TCronOccurrenceCounters);
 begin
-  lOld := fSettleEntries[aIndex];
-  lWas := CronIsDetachedUnreserved(lOld);
-  lNow := CronIsDetachedUnreserved(aEntry);
-  lWasRevocable := CronIsDetachedRevocable(lOld);
-  lNowRevocable := CronIsDetachedRevocable(aEntry);
-  fSettleEntries[aIndex] := aEntry;
-  if lWasRevocable <> lNowRevocable then
+  if (TCronOccurrenceCounter.occPending in aWas) <> (TCronOccurrenceCounter.occPending in aNow) then
   begin
-    if lNowRevocable then
+    if TCronOccurrenceCounter.occPending in aNow then
+      Inc(fDetachedPendingCount)
+    else
+      Dec(fDetachedPendingCount);
+  end;
+  if (TCronOccurrenceCounter.occDetachedRevocable in aWas) <>
+    (TCronOccurrenceCounter.occDetachedRevocable in aNow) then
+  begin
+    if TCronOccurrenceCounter.occDetachedRevocable in aNow then
       Inc(fDetachedRevocableCount)
     else
       Dec(fDetachedRevocableCount);
   end;
-  if lWas <> lNow then
+  if (TCronOccurrenceCounter.occDetachedUnreserved in aWas) <>
+    (TCronOccurrenceCounter.occDetachedUnreserved in aNow) then
   begin
-    lSeq := fSettleHeadSeq + UInt64(aIndex);
-    if lNow then
+    if TCronOccurrenceCounter.occDetachedUnreserved in aNow then
     begin
       Inc(fDetachedUnreservedCount);
-      if (fFirstDetachedUnreservedSeq = 0) or (lSeq < fFirstDetachedUnreservedSeq) then
-        fFirstDetachedUnreservedSeq := lSeq;
+      if (fFirstDetachedUnreservedSeq = 0) or (aSeq < fFirstDetachedUnreservedSeq) then
+        fFirstDetachedUnreservedSeq := aSeq;
     end else begin
       Dec(fDetachedUnreservedCount);
       if fDetachedUnreservedCount = 0 then
         fFirstDetachedUnreservedSeq := 0
-      else if lSeq = fFirstDetachedUnreservedSeq then
+      else if aSeq = fFirstDetachedUnreservedSeq then
         Inc(fFirstDetachedUnreservedSeq);
     end;
   end;
+  if (TCronOccurrenceCounter.occUncheckpointed in aWas) <>
+    (TCronOccurrenceCounter.occUncheckpointed in aNow) then
+  begin
+    if TCronOccurrenceCounter.occUncheckpointed in aNow then
+      Inc(fUncheckpointedExecutions)
+    else
+      Dec(fUncheckpointedExecutions);
+  end;
+end;
+
+procedure TmaxCronEvent.SetOccurrenceStateLocked(const aIndex: Integer;
+  const aState: TCronOccurrenceState);
+{$IFDEF MAXCRON_TESTS}
+const
+  cIllegalOccurrenceTransition = 'Illegal occurrence state transition from %d to %d (detached=%d)';
+{$ENDIF}
+var
+  lEntry: TCronSettleEntry;
+  lOld: TCronOccurrenceState;
+  lSeq: UInt64;
+begin
+  lEntry := fSettleEntries[aIndex];
+  lOld := lEntry.State;
+  {$IFDEF MAXCRON_TESTS}
+  if not CronOccurrenceTransitionAllowed(lEntry.DetachedReplay, lOld, aState) then
+    raise Exception.CreateFmt(cIllegalOccurrenceTransition,
+      [Ord(lOld), Ord(aState), Ord(lEntry.DetachedReplay)]);
+  {$ENDIF}
+  lSeq := fSettleHeadSeq + UInt64(aIndex);
+  AccountOccurrenceLocked(lSeq,
+    CronOccurrenceCounters(lEntry.DetachedReplay, lOld),
+    CronOccurrenceCounters(lEntry.DetachedReplay, aState));
+  if (lOld <> TCronOccurrenceState.ocsReserved) and (aState = TCronOccurrenceState.ocsReserved) then
+    Inc(fNumOfDue)
+  else if (lOld = TCronOccurrenceState.ocsReserved) and
+    not (aState in [TCronOccurrenceState.ocsReserved, TCronOccurrenceState.ocsStarted]) then
+    Dec(fNumOfDue);
+  lEntry.State := aState;
+  fSettleEntries[aIndex] := lEntry;
 end;
 
 procedure TmaxCronEvent.DrainSettledPrefixLocked;
@@ -2672,11 +2764,12 @@ var
   lDrained: Integer;
 begin
   lDrained := 0;
-  while (lDrained < fSettleEntries.Count) and fSettleEntries[lDrained].Settled do
+  while (lDrained < fSettleEntries.Count) and CronOccurrenceSettled(fSettleEntries[lDrained]) do
   begin
     lEntry := fSettleEntries[lDrained];
     if lEntry.ThroughUs > fCompletedThroughUtcUs then fCompletedThroughUtcUs := lEntry.ThroughUs;
-    if lEntry.ExecutionStarted then Dec(fUncheckpointedExecutions);
+    AccountOccurrenceLocked(fSettleHeadSeq + UInt64(lDrained),
+      CronOccurrenceCounters(lEntry.DetachedReplay, lEntry.State), []);
     Inc(lDrained);
   end;
   if lDrained = 0 then Exit;
@@ -2688,16 +2781,11 @@ end;
 
 procedure TmaxCronEvent.MarkExecutionStartedLocked(const aSeq: UInt64);
 var
-  lEntry: TCronSettleEntry;
   lIndex: Integer;
 begin
   lIndex := Integer(aSeq - fSettleHeadSeq);
-  lEntry := fSettleEntries[lIndex];
-  if lEntry.ExecutionStarted then Exit;
-  lEntry.ExecutionReserved := False;
-  lEntry.ExecutionStarted := True;
-  UpdateSettleEntryLocked(lIndex, lEntry);
-  Inc(fUncheckpointedExecutions);
+  if CronOccurrenceStarted(fSettleEntries[lIndex]) then Exit;
+  SetOccurrenceStateLocked(lIndex, TCronOccurrenceState.ocsStarted);
 end;
 
 procedure TmaxCronEvent.ResetExecutionCountsLocked(const aPerformed: UInt64);
@@ -2718,7 +2806,7 @@ begin
   end;
   lEntry := Default(TCronSettleEntry);
   lEntry.ThroughUs := aThroughUs;
-  lEntry.Settled := True;
+  lEntry.State := TCronOccurrenceState.ocsDropped;
   fSettleEntries.Add(lEntry);
   Inc(fSettleNextSeq);
 end;
@@ -2727,7 +2815,7 @@ procedure TmaxCronEvent.SettleTicket(const aSeq: UInt64; const aCompletionUtcUs:
 var
   lEntry: TCronSettleEntry;
   lIndex: Integer;
-  lReleasedDetached: Boolean;
+  lStarted, lReleasedDetached: Boolean;
 begin
   fLock.Acquire;
   try
@@ -2735,20 +2823,19 @@ begin
     lIndex := Integer(aSeq - fSettleHeadSeq);
     RevokeTicketLocked(aSeq, False);
     lEntry := fSettleEntries[lIndex];
-    if lEntry.Settled then Exit;
-    lReleasedDetached := lEntry.DetachedReplay and not lEntry.ExecutionStarted;
-    if lEntry.DetachedPending then
-    begin
-      lEntry.DetachedPending := False;
-      Dec(fDetachedPendingCount);
-    end;
-    lEntry.Settled := True;
+    if CronOccurrenceSettled(lEntry) then Exit;
+    lStarted := CronOccurrenceStarted(lEntry);
+    lReleasedDetached := lEntry.DetachedReplay and not lStarted;
     if lEntry.ThroughAtSettle and (aCompletionUtcUs <> Low(Int64)) then
     begin
       if aCompletionUtcUs <> 0 then lEntry.ThroughUs := aCompletionUtcUs
       else lEntry.ThroughUs := UtcNowUs;
+      fSettleEntries[lIndex] := lEntry;
     end;
-    UpdateSettleEntryLocked(lIndex, lEntry);
+    if lStarted then
+      SetOccurrenceStateLocked(lIndex, TCronOccurrenceState.ocsDone)
+    else
+      SetOccurrenceStateLocked(lIndex, TCronOccurrenceState.ocsDropped);
     DrainSettledPrefixLocked;
     if lReleasedDetached then
       ResumeCapacityWakeLocked;
@@ -3042,6 +3129,144 @@ begin
     lEvent.ResetSettleLedgerLocked(aThroughUs);
   finally
     lEvent.fLock.Release;
+  end;
+end;
+
+function CheckMaxCronOccurrenceLedgerForTests(const aEvent: IMaxCronEvent;
+  out aMessage: string): Boolean;
+const
+  cErrNotEvent = 'Expected maxCron event';
+  cErrSeqSpan = 'I1: fSettleNextSeq=%s expected %s (head=%s count=%d)';
+  cErrStateRange = 'I1: row %d has out-of-range state %d';
+  cErrNonDetachedPending = 'I5: non-detached row %d is in Pending state';
+  cErrPendingCount = 'I2: fDetachedPendingCount=%d expected %d';
+  cErrUnreservedCount = 'I2: fDetachedUnreservedCount=%d expected %d';
+  cErrRevocableCount = 'I2: fDetachedRevocableCount=%d expected %d';
+  cErrUncheckpointed = 'I2: fUncheckpointedExecutions=%s expected %s';
+  cErrCursorNonZero = 'I3: fFirstDetachedUnreservedSeq=%s expected 0 when count is 0';
+  cErrCursorRange = 'I3: fFirstDetachedUnreservedSeq=%s must be in 1..%s';
+var
+  lEvent: TmaxCronEvent;
+  lEntry: TCronSettleEntry;
+  i, lStateOrd, lPending, lDetachedUnreserved, lDetachedRevocable: Integer;
+  lFailKind, lFailRow, lFailInt1, lFailInt2: Integer;
+  lUncheckpointed, lLowestUnreservedSeq, lHeadSeq, lNextSeq, lFailU64A, lFailU64B: UInt64;
+begin
+  aMessage := '';
+  if not TryGetCronEvent(aEvent, lEvent) then
+  begin
+    aMessage := cErrNotEvent;
+    Exit(False);
+  end;
+  lFailKind := 0;
+  lFailRow := 0;
+  lFailInt1 := 0;
+  lFailInt2 := 0;
+  lFailU64A := 0;
+  lFailU64B := 0;
+  lEvent.fLock.Acquire;
+  try
+    lHeadSeq := lEvent.fSettleHeadSeq;
+    lNextSeq := lEvent.fSettleNextSeq;
+    if lNextSeq <> lHeadSeq + UInt64(lEvent.fSettleEntries.Count) then
+    begin
+      lFailKind := 1;
+      lFailInt1 := lEvent.fSettleEntries.Count;
+      lFailU64A := lNextSeq;
+      lFailU64B := lHeadSeq + UInt64(lEvent.fSettleEntries.Count);
+    end else begin
+      lPending := 0;
+      lDetachedUnreserved := 0;
+      lDetachedRevocable := 0;
+      lUncheckpointed := 0;
+      lLowestUnreservedSeq := 0;
+      for i := 0 to lEvent.fSettleEntries.Count - 1 do
+      begin
+        lEntry := lEvent.fSettleEntries[i];
+        lStateOrd := Ord(lEntry.State);
+        if (lStateOrd < Ord(Low(TCronOccurrenceState))) or
+          (lStateOrd > Ord(High(TCronOccurrenceState))) then
+        begin
+          lFailKind := 2;
+          lFailRow := i;
+          lFailInt1 := lStateOrd;
+          Break;
+        end;
+        if (lEntry.State = TCronOccurrenceState.ocsPending) and not lEntry.DetachedReplay then
+        begin
+          lFailKind := 3;
+          lFailRow := i;
+          Break;
+        end;
+        if lEntry.State = TCronOccurrenceState.ocsPending then
+          Inc(lPending);
+        if lEntry.DetachedReplay and
+          (lEntry.State in [TCronOccurrenceState.ocsSelected, TCronOccurrenceState.ocsPending]) then
+        begin
+          Inc(lDetachedUnreserved);
+          if lLowestUnreservedSeq = 0 then
+            lLowestUnreservedSeq := lHeadSeq + UInt64(i);
+        end;
+        if lEntry.DetachedReplay and
+          (lEntry.State in [TCronOccurrenceState.ocsSelected, TCronOccurrenceState.ocsPending,
+            TCronOccurrenceState.ocsReserved]) then
+          Inc(lDetachedRevocable);
+        if lEntry.State in [TCronOccurrenceState.ocsStarted, TCronOccurrenceState.ocsDone] then
+          Inc(lUncheckpointed);
+      end;
+      if lFailKind = 0 then
+      begin
+        if lEvent.fDetachedPendingCount <> lPending then
+        begin
+          lFailKind := 4;
+          lFailInt1 := lEvent.fDetachedPendingCount;
+          lFailInt2 := lPending;
+        end else if lEvent.fDetachedUnreservedCount <> lDetachedUnreserved then
+        begin
+          lFailKind := 5;
+          lFailInt1 := lEvent.fDetachedUnreservedCount;
+          lFailInt2 := lDetachedUnreserved;
+        end else if lEvent.fDetachedRevocableCount <> lDetachedRevocable then
+        begin
+          lFailKind := 6;
+          lFailInt1 := lEvent.fDetachedRevocableCount;
+          lFailInt2 := lDetachedRevocable;
+        end else if lEvent.fUncheckpointedExecutions <> lUncheckpointed then
+        begin
+          lFailKind := 7;
+          lFailU64A := lEvent.fUncheckpointedExecutions;
+          lFailU64B := lUncheckpointed;
+        end else if lEvent.fDetachedUnreservedCount = 0 then
+        begin
+          if lEvent.fFirstDetachedUnreservedSeq <> 0 then
+          begin
+            lFailKind := 8;
+            lFailU64A := lEvent.fFirstDetachedUnreservedSeq;
+          end;
+        end else if (lEvent.fFirstDetachedUnreservedSeq = 0) or
+          (lEvent.fFirstDetachedUnreservedSeq > lLowestUnreservedSeq) then
+        begin
+          lFailKind := 9;
+          lFailU64A := lEvent.fFirstDetachedUnreservedSeq;
+          lFailU64B := lLowestUnreservedSeq;
+        end;
+      end;
+    end;
+  finally
+    lEvent.fLock.Release;
+  end;
+  Result := lFailKind = 0;
+  case lFailKind of
+    1: aMessage := Format(cErrSeqSpan, [UIntToStr(lFailU64A), UIntToStr(lFailU64B),
+      UIntToStr(lHeadSeq), lFailInt1]);
+    2: aMessage := Format(cErrStateRange, [lFailRow, lFailInt1]);
+    3: aMessage := Format(cErrNonDetachedPending, [lFailRow]);
+    4: aMessage := Format(cErrPendingCount, [lFailInt1, lFailInt2]);
+    5: aMessage := Format(cErrUnreservedCount, [lFailInt1, lFailInt2]);
+    6: aMessage := Format(cErrRevocableCount, [lFailInt1, lFailInt2]);
+    7: aMessage := Format(cErrUncheckpointed, [UIntToStr(lFailU64A), UIntToStr(lFailU64B)]);
+    8: aMessage := Format(cErrCursorNonZero, [UIntToStr(lFailU64A)]);
+    9: aMessage := Format(cErrCursorRange, [UIntToStr(lFailU64A), UIntToStr(lFailU64B)]);
   end;
 end;
 {$ENDIF}
@@ -3726,7 +3951,7 @@ begin
     TInterlocked.Increment(gMaxCronSaveEligibilityCountsForTests.EntriesScanned);
     {$ENDIF}
     lEntry := fSettleEntries[i];
-    if lEntry.Settled or lEntry.DetachedReplay or (lEntry.IntervalGeneration = 0) then Continue;
+    if CronOccurrenceSettled(lEntry) or lEntry.DetachedReplay or (lEntry.IntervalGeneration = 0) then Continue;
     if not Result then
     begin
       SetLength(aInputs, lTailCount);
@@ -3744,7 +3969,7 @@ var
   lEligible: Boolean;
 begin
   lEntry := fSettleEntries[aIndex];
-  if lEntry.Settled then Exit(cSettleEntryNormal);
+  if CronOccurrenceSettled(lEntry) then Exit(cSettleEntryNormal);
   if lEntry.DetachedReplay then Exit(cSettleEntryDetached);
   if lEntry.IntervalGeneration = 0 then
   begin
@@ -3766,14 +3991,14 @@ begin
     lEligible := False;
   if not FEnabled then
   begin
-    if not fAutomaticallyDisabled or lEntry.ExecutionStarted then Exit(cSettleEntryDetached);
-    if (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry) and lEligible then
+    if not fAutomaticallyDisabled or CronOccurrenceStarted(lEntry) then Exit(cSettleEntryDetached);
+    if ((lEntry.State = TCronOccurrenceState.ocsReserved) or lEntry.SelectedBeforeExpiry) and lEligible then
       Exit(cSettleEntryDetached);
     Exit(cSettleEntryExpiredIneligible);
   end;
   // Use pre-resolved zone eligibility so a host time-zone shift that moves
   // ValidFrom past a started callback still journals it without calling the zone under fLock.
-  if lEntry.ExecutionStarted and not lEligible then
+  if CronOccurrenceStarted(lEntry) and not lEligible then
     Exit(cSettleEntryDetached);
   Result := cSettleEntryNormal;
 end;
@@ -3811,7 +4036,8 @@ begin
   begin
     // Any earlier detached ticket that has not yet reserved admission (whether still
     // pending or freshly claimed by a retry pass) blocks later serialized detached tickets.
-    if CronIsDetachedUnreserved(fSettleEntries[i]) then
+    if TCronOccurrenceCounter.occDetachedUnreserved in
+      CronOccurrenceCounters(fSettleEntries[i].DetachedReplay, fSettleEntries[i].State) then
     begin
       fFirstDetachedUnreservedSeq := fSettleHeadSeq + UInt64(i);
       Exit(True);
@@ -3832,14 +4058,14 @@ var
 begin
   if fPendingDestroy or (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit(False);
   lEntry := fSettleEntries[Integer(aSeq - fSettleHeadSeq)];
-  Result := lEntry.DetachedReplay and not lEntry.Settled;
+  Result := lEntry.DetachedReplay and not CronOccurrenceSettled(lEntry);
 end;
 
 procedure TmaxCronEvent.EnqueueRestoredDetachedLocked(const aDueUtcMs: TArray<Int64>;
   const aAdvanceCheckpoint: Boolean);
 var
   i, lOldCount: Integer;
-  lOldNextSeq: UInt64;
+  lOldNextSeq, lSeq: UInt64;
   lDueUs, lThroughUs: Int64;
   lEntry: TCronSettleEntry;
 begin
@@ -3854,26 +4080,15 @@ begin
       // Only a disabled/expired event's detached completion advances the ordinary checkpoint;
       // on an enabled schedule, detached replay must not shift the active interval phase.
       if aAdvanceCheckpoint then lThroughUs := lDueUs else lThroughUs := 0;
-      OpenSettleTicketLocked(lThroughUs, False, Low(Int64), lDueUs, 0, 0, False, True);
-      lEntry := fSettleEntries[fSettleEntries.Count - 1];
-      lEntry.DetachedPending := True;
-      UpdateSettleEntryLocked(fSettleEntries.Count - 1, lEntry);
-      Inc(fDetachedPendingCount);
+      OpenSettleTicketLocked(lThroughUs, False, Low(Int64), lDueUs, 0, 0, False, True,
+        TmaxCronOverlapMode.omAllowOverlap, 0, TCronOccurrenceState.ocsPending);
     end;
   except
     while fSettleEntries.Count > lOldCount do
     begin
+      lSeq := fSettleHeadSeq + UInt64(fSettleEntries.Count - 1);
       lEntry := fSettleEntries[fSettleEntries.Count - 1];
-      if lEntry.DetachedPending then
-        Dec(fDetachedPendingCount);
-      if CronIsDetachedRevocable(lEntry) then
-        Dec(fDetachedRevocableCount);
-      if CronIsDetachedUnreserved(lEntry) then
-      begin
-        Dec(fDetachedUnreservedCount);
-        if fDetachedUnreservedCount = 0 then
-          fFirstDetachedUnreservedSeq := 0;
-      end;
+      AccountOccurrenceLocked(lSeq, CronOccurrenceCounters(lEntry.DetachedReplay, lEntry.State), []);
       fSettleEntries.RemoveLast;
     end;
     fSettleNextSeq := lOldNextSeq;
@@ -3891,7 +4106,7 @@ begin
   if fPendingDestroy or (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
   lIndex := Integer(aSeq - fSettleHeadSeq);
   lEntry := fSettleEntries[lIndex];
-  if not lEntry.DetachedReplay or lEntry.Settled or lEntry.ExecutionStarted then Exit;
+  if not lEntry.DetachedReplay or CronOccurrenceSettled(lEntry) or CronOccurrenceStarted(lEntry) then Exit;
   try
     RevokeTicketLocked(aSeq, False);
   except
@@ -3899,12 +4114,8 @@ begin
       fSharedState.MarkIntervalWakesDirty;
   end;
   lEntry := fSettleEntries[lIndex];
-  if not lEntry.DetachedPending then
-  begin
-    lEntry.DetachedPending := True;
-    Inc(fDetachedPendingCount);
-  end;
-  UpdateSettleEntryLocked(lIndex, lEntry);
+  if lEntry.State <> TCronOccurrenceState.ocsPending then
+    SetOccurrenceStateLocked(lIndex, TCronOccurrenceState.ocsPending);
   if (fDetachedWakeUs = 0) or (aWakeMonoUs < fDetachedWakeUs) then
     fDetachedWakeUs := aWakeMonoUs;
   try
@@ -3941,7 +4152,7 @@ begin
   for i := 0 to fSettleEntries.Count - 1 do
   begin
     lEntry := fSettleEntries[i];
-    if not lEntry.DetachedReplay or lEntry.ExecutionStarted or lEntry.Settled then Continue;
+    if not lEntry.DetachedReplay or CronOccurrenceStarted(lEntry) or CronOccurrenceSettled(lEntry) then Continue;
     lSeq := fSettleHeadSeq + UInt64(i);
     RevokeTicketLocked(lSeq, True);
   end;
@@ -3976,7 +4187,8 @@ begin
     if aKinds[i] = cSettleEntryDetached then
     begin
       lEntry := fSettleEntries[i];
-      if lEntry.DetachedReplay or lEntry.ExecutionStarted or lEntry.ExecutionReserved then
+      if lEntry.DetachedReplay or CronOccurrenceStarted(lEntry) or
+        (lEntry.State = TCronOccurrenceState.ocsReserved) then
         lKeep[i] := True;
     end;
 
@@ -4009,7 +4221,8 @@ begin
   begin
     if aKinds[i] <> cSettleEntryDetached then Continue;
     lEntry := fSettleEntries[i];
-    if lEntry.DetachedReplay or lEntry.ExecutionStarted or lEntry.ExecutionReserved then Continue;
+    if lEntry.DetachedReplay or CronOccurrenceStarted(lEntry) or
+      (lEntry.State = TCronOccurrenceState.ocsReserved) then Continue;
     lSeq := fSettleHeadSeq + UInt64(i);
     if lEntry.BatchOverlap = TmaxCronOverlapMode.omAllowOverlap then
     begin
@@ -4118,13 +4331,13 @@ begin
   aHasNonDetachedUnsettled := False;
   lEffectiveThrough := fCompletedThroughUtcUs;
   i := 0;
-  while (i < fSettleEntries.Count) and (fSettleEntries[i].Settled or (aKinds[i] <> cSettleEntryNormal)) do
+  while (i < fSettleEntries.Count) and (CronOccurrenceSettled(fSettleEntries[i]) or (aKinds[i] <> cSettleEntryNormal)) do
   begin
-    if fSettleEntries[i].Settled then
+    if CronOccurrenceSettled(fSettleEntries[i]) then
     begin
       if fSettleEntries[i].ThroughUs > lEffectiveThrough then
         lEffectiveThrough := fSettleEntries[i].ThroughUs;
-      if fSettleEntries[i].ExecutionStarted then
+      if CronOccurrenceStarted(fSettleEntries[i]) then
         Inc(aSkippedSettledStarts);
     end;
     Inc(i);
@@ -4133,14 +4346,14 @@ begin
   // ordinary checkpoint and the detached journal (for example, an in-flight
   // prior-plan cron callback after switching to a replacement interval).
   for i := 0 to fSettleEntries.Count - 1 do
-    if not fSettleEntries[i].Settled and
+    if not CronOccurrenceSettled(fSettleEntries[i]) and
       (aKinds[i] = cSettleEntryExpiredIneligible) and
-      fSettleEntries[i].ExecutionStarted then
+      CronOccurrenceStarted(fSettleEntries[i]) then
       Inc(aSkippedSettledStarts);
   if not aClockCoherent and (fScheduleKind = TCronScheduleKind.Interval) then
   begin
     for i := 0 to fSettleEntries.Count - 1 do
-      if not fSettleEntries[i].Settled and (aKinds[i] = cSettleEntryNormal) then
+      if not CronOccurrenceSettled(fSettleEntries[i]) and (aKinds[i] = cSettleEntryNormal) then
       begin
         aHasNonDetachedUnsettled := True;
         Break;
@@ -4159,7 +4372,7 @@ begin
   for i := 0 to fSettleEntries.Count - 1 do
   begin
     lEntry := fSettleEntries[i];
-    if lEntry.Settled or (aKinds[i] <> cSettleEntryNormal) then Continue;
+    if CronOccurrenceSettled(lEntry) or (aKinds[i] <> cSettleEntryNormal) then Continue;
     aHasNonDetachedUnsettled := True;
     lDueUs := lEntry.DueUtcUs;
     if lEntry.MonoDueUs <> Low(Int64) then
@@ -4306,8 +4519,8 @@ begin
   begin
     lEntry := fSettleEntries[i];
     if (lEntry.IntervalGeneration = fIntervalRunGeneration) and (lEntry.IntervalGeneration <> 0) and
-      not lEntry.ExecutionStarted and not lEntry.Settled and
-      (fAutomaticallyDisabled and (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry)) then
+      not CronOccurrenceStarted(lEntry) and not CronOccurrenceSettled(lEntry) and
+      (fAutomaticallyDisabled and ((lEntry.State = TCronOccurrenceState.ocsReserved) or lEntry.SelectedBeforeExpiry)) then
     begin
       lNeedZone := True;
       Break;
@@ -4340,8 +4553,8 @@ begin
   begin
     lEntry := fSettleEntries[i];
     lInputs[i].NeedsCheck := (lEntry.IntervalGeneration = fIntervalRunGeneration) and
-      (lEntry.IntervalGeneration <> 0) and not lEntry.ExecutionStarted and not lEntry.Settled and
-      (fAutomaticallyDisabled and (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry));
+      (lEntry.IntervalGeneration <> 0) and not CronOccurrenceStarted(lEntry) and not CronOccurrenceSettled(lEntry) and
+      (fAutomaticallyDisabled and ((lEntry.State = TCronOccurrenceState.ocsReserved) or lEntry.SelectedBeforeExpiry));
     if lInputs[i].NeedsCheck then
       CronIntervalSlotOf(lEntry, lInputs[i].BatchAnchorMs, lInputs[i].SlotMs);
   end;
@@ -4785,10 +4998,8 @@ begin
     for i := 0 to fSettleEntries.Count - 1 do
     begin
       lEntry := fSettleEntries[i];
-      if not lEntry.DetachedReplay or not lEntry.DetachedPending or lEntry.Settled then Continue;
-      lEntry.DetachedPending := False;
-      UpdateSettleEntryLocked(i, lEntry);
-      Dec(fDetachedPendingCount);
+      if not lEntry.DetachedReplay or (lEntry.State <> TCronOccurrenceState.ocsPending) then Continue;
+      SetOccurrenceStateLocked(i, TCronOccurrenceState.ocsSelected);
       lTickets[lCount] := Default(TCronDispatchTicket);
       lTickets[lCount].DetachedInterval := True;
       lTickets[lCount].PauseGeneration := fPauseGeneration;
@@ -13957,9 +14168,10 @@ begin
   aInput := Default(TCronIntervalEligibilityInput);
   if (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
   lEntry := fSettleEntries[Integer(aSeq - fSettleHeadSeq)];
-  if lEntry.Settled or fPendingDestroy or (fScheduleKind <> TCronScheduleKind.Interval) or
+  if CronOccurrenceSettled(lEntry) or fPendingDestroy or (fScheduleKind <> TCronScheduleKind.Interval) or
     (lEntry.IntervalGeneration <> fIntervalRunGeneration) or
-    (not FEnabled and not (fAutomaticallyDisabled and (lEntry.ExecutionReserved or lEntry.SelectedBeforeExpiry))) then Exit;
+    (not FEnabled and not (fAutomaticallyDisabled and
+      ((lEntry.State = TCronOccurrenceState.ocsReserved) or lEntry.SelectedBeforeExpiry))) then Exit;
   if (FValidFrom = 0) and (FValidTo = 0) then
     Exit(TCronIntervalCapture.cicEligible);
   aInput.ValidFrom := FValidFrom;
@@ -14033,7 +14245,7 @@ function TmaxCronEvent.TicketReservedLocked(const aTicket: TCronDispatchTicket):
 begin
   if aTicket.ManualSeq <> 0 then Exit(fManualReserved.Contains(aTicket.ManualSeq));
   Result := (aTicket.SettleSeq >= fSettleHeadSeq) and (aTicket.SettleSeq < fSettleNextSeq) and
-    fSettleEntries[Integer(aTicket.SettleSeq - fSettleHeadSeq)].ExecutionReserved;
+    (fSettleEntries[Integer(aTicket.SettleSeq - fSettleHeadSeq)].State = TCronOccurrenceState.ocsReserved);
 end;
 
 function TmaxCronEvent.CanReplaceManualFollowerLocked: Boolean;
@@ -14105,7 +14317,7 @@ begin
   if (aTicket.SettleSeq < fSettleHeadSeq) or (aTicket.SettleSeq >= fSettleNextSeq) then Exit(False);
   lIndex := Integer(aTicket.SettleSeq - fSettleHeadSeq);
   lEntry := fSettleEntries[lIndex];
-  if lEntry.Settled then Exit(False);
+  if CronOccurrenceSettled(lEntry) then Exit(False);
   lTransfer := TicketReservedLocked(aReplace);
   if not aTicket.DetachedInterval and not lTransfer and (lLimit <> 0) and
     (EffectiveDueCountLocked >= lLimit) then
@@ -14114,10 +14326,8 @@ begin
     Exit(False);
   end;
 
-  lEntry.ExecutionReserved := True;
-  UpdateSettleEntryLocked(lIndex, lEntry);
+  SetOccurrenceStateLocked(lIndex, TCronOccurrenceState.ocsReserved);
   aTicket.ExecutionGeneration := fExecutionGeneration;
-  Inc(fNumOfDue);
   Result := True;
 end;
 
@@ -14156,24 +14366,13 @@ begin
   if (aSeq < fSettleHeadSeq) or (aSeq >= fSettleNextSeq) then Exit;
   lIndex := Integer(aSeq - fSettleHeadSeq);
   lEntry := fSettleEntries[lIndex];
-  if lEntry.Settled or lEntry.ExecutionStarted then Exit;
-  lRefunded := lEntry.ExecutionReserved;
+  if CronOccurrenceSettled(lEntry) or CronOccurrenceStarted(lEntry) then Exit;
+  lRefunded := lEntry.State = TCronOccurrenceState.ocsReserved;
   lReleasedCapacity := lRefunded or (aSettle and lEntry.DetachedReplay);
-  if lRefunded then
-  begin
-    Dec(fNumOfDue);
-    lEntry.ExecutionReserved := False;
-  end;
   if aSettle then
-  begin
-    if lEntry.DetachedPending then
-    begin
-      lEntry.DetachedPending := False;
-      Dec(fDetachedPendingCount);
-    end;
-    lEntry.Settled := True;
-  end;
-  UpdateSettleEntryLocked(lIndex, lEntry);
+    SetOccurrenceStateLocked(lIndex, TCronOccurrenceState.ocsDropped)
+  else if lRefunded then
+    SetOccurrenceStateLocked(lIndex, TCronOccurrenceState.ocsSelected);
   if lReleasedCapacity then
     ResumeCapacityWakeLocked;
 end;
@@ -14190,7 +14389,7 @@ begin
   for i := 0 to fSettleEntries.Count - 1 do
   begin
     lEntry := fSettleEntries[i];
-    if (lEntry.IntervalGeneration = 0) or lEntry.ExecutionStarted or lEntry.Settled then Continue;
+    if (lEntry.IntervalGeneration = 0) or CronOccurrenceStarted(lEntry) or CronOccurrenceSettled(lEntry) then Continue;
     lSeq := fSettleHeadSeq + UInt64(i);
     if aNewRun then
       lEligible := False

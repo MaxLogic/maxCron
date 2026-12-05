@@ -77,6 +77,9 @@ type
     function Execute(const aOp: TOperation): string;
     function Restore: Integer;
     function Snapshot: string;
+    {$IFDEF DIFF_CANDIDATE}
+    procedure CheckLedgers(const aOp: string);
+    {$ENDIF}
   public
     constructor Create(const aSeed: string; const aScenario: TScenario);
     destructor Destroy; override;
@@ -626,6 +629,19 @@ begin
     Number(lCounts.OrphanedFollowers - fCounts.OrphanedFollowers);
 end;
 
+{$IFDEF DIFF_CANDIDATE}
+procedure TScenarioDriver.CheckLedgers(const aOp: string);
+var
+  lEvent: IMaxCronEvent;
+  lMessage: string;
+begin
+  for lEvent in fCron.Snapshot do
+    if not CheckMaxCronOccurrenceLedgerForTests(lEvent, lMessage) then
+      raise EHarnessError.Create('Ledger invariant failed at step ' + IntToStr(fStep) +
+        ' (' + aOp + ') event ' + lEvent.Name + ': ' + lMessage);
+end;
+{$ENDIF}
+
 procedure TraceLine(const aTrace: TStream; const aLine: string);
 var
   lBytes: UTF8String;
@@ -699,6 +715,9 @@ begin
       on E: Exception do
         lResult := 'exception,' + TextField(string(E.ClassName)) + TextField(E.Message);
     end;
+    {$IFDEF DIFF_CANDIDATE}
+    CheckLedgers(lOp.Describe);
+    {$ENDIF}
     TraceLine(aTrace, fSeed + '|' + IntToStr(i + 1) + '|' + lOp.Describe + '|' + lResult + '|' +
       fCallbacks + '|' + Snapshot + '|' + fStore.Trace);
     if lOp.Kind = Pump then
