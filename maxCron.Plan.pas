@@ -571,6 +571,10 @@ begin
 end;
 
 const
+  // 3000-12-31 as a TDateTime day number; the year field accepts 1900..3000.
+  cLastSearchDay = 402133;
+
+const
   OneMinute = 1 / 24 / 60;
   OneSecond = OneMinute / 60;
   OneHour = 1 / 24;
@@ -3961,7 +3965,7 @@ end;
 
 function TCronPart.PushDayOfMonth(var NextDate: TDateTime): boolean;
 var
-  dc, v, i: word;
+  y, m, v, i: word;
 begin
   Result := True;
   if fNoSpec then
@@ -3972,22 +3976,21 @@ begin
 
   if not Fullrange then
   begin
-    v := DayOf(NextDate);
+    DecodeDate(NextDate, y, m, v);
     i := NextVal(v);
     if i < v then
     begin
-      NextDate := EncodeDateTime(YearOf(NextDate), MonthOf(NextDate), i, 0, 0, 0, 0);
+      NextDate := EncodeDateTime(y, m, i, 0, 0, 0, 0);
       NextDate := IncMonth(NextDate);
       Result := false;
     end
     else if i > v then
     begin
-      dc := DaysInMonth(NextDate);
-      if i <= dc then
-        NextDate := EncodeDateTime(YearOf(NextDate), MonthOf(NextDate), i, 0, 0, 0, 0)
+      if i <= DaysInAMonth(y, m) then
+        NextDate := EncodeDateTime(y, m, i, 0, 0, 0, 0)
       else
       begin
-        NextDate := EncodeDateTime(YearOf(NextDate), MonthOf(NextDate), 1, 0, 0, 0, 0);
+        NextDate := EncodeDateTime(y, m, 1, 0, 0, 0, 0);
         NextDate := IncMonth(NextDate);
         Result := false;
       end;
@@ -4082,21 +4085,21 @@ end;
 
 function TCronPart.PushMonth(var NextDate: TDateTime): boolean;
 var
-  v, i: word;
+  y, d, v, i: word;
 begin
   Result := True;
   if not Fullrange then
   begin
-    v := MonthOf(NextDate);
+    DecodeDate(NextDate, y, v, d);
     i := NextVal(v);
     if i < v then
     begin
-      NextDate := EncodeDateTime(YearOf(NextDate) + 1, i, 1, 0, 0, 0, 0);
+      NextDate := EncodeDateTime(y + 1, i, 1, 0, 0, 0, 0);
       Result := false;
     end
     else if i > v then
     begin
-      NextDate := EncodeDateTime(YearOf(NextDate), i, 1, 0, 0, 0, 0)
+      NextDate := EncodeDateTime(y, i, 1, 0, 0, 0, 0)
     end;
   end;
 
@@ -4138,6 +4141,9 @@ var
   v, i: word;
 begin
   Result := True;
+  // Every year matches and the date is at least a day inside 1900..3000: skip the calendar decode.
+  if (NextDate >= 2.0) and (NextDate < cLastSearchDay) and Fullrange then
+    Exit;
   v := YearOf(NextDate);
   if v > FValidTo then
   begin

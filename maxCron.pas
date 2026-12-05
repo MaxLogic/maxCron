@@ -1570,7 +1570,6 @@ type
     fResolveFromUtcMs: Int64;
     fDueHostZone: ICronZoneRules;
     {$IFDEF MAXCRON_TESTS}
-    fNamedPlanLower, fNamedPlanUpper: TDateTime;
     fNamedSearchAttempts, fNamedSearchCalls, fNamedFastSearchAttempts: Integer;
     {$ENDIF}
     fTimeZoneId: string;
@@ -1821,38 +1820,14 @@ type
     procedure ReleasePendingDestroy(const aDiscardUnpublished: Boolean = False);
     function CanFreeNow: Boolean;
     function IsWithinValidityWindow(const aSchedule: TDateTime): Boolean;
-    {$IFDEF MAXCRON_TESTS}
-    procedure GetPlanValidityBounds(const aBaseSystemLocal: TDateTime; out aLower, aUpper: TDateTime);
-    function IsTimeInBlackout(const aEventLocalDateTime: TDateTime): Boolean;
-    function NextEligibleDay(const aDay: Int64): Int64; inline;
-    function IsDateExcluded(const aDay: Int64): Boolean;
-    function TryGetExclusionAdvance(const aEventNextMs: Int64; const aCheckDate: Boolean;
-      out aAdvanceSecond: Int64): Boolean;
-    function FindFirstPlanOccurrence(const aFromLocalMs: Int64;
-      out aLocalMs: Int64): TCronInstantSearchResult; inline;
-    function NamedCandidateBound(const aFromLocalMs: Int64; out aLocalMs: Int64): TCronInstantSearchResult;
-    function FindFirstOccurrence(const aFromLocalMs, aBeforeLocalMs: Int64; const aCheckDate: Boolean;
-      out aLocalMs: Int64): TCronInstantSearchResult;
-    function NamedFirstOccurrence(const aFromLocalMs: Int64; out aLocalMs: Int64): TCronInstantSearchResult;
-    function NamedFirstInRange(const aFromLocalMs, aBeforeLocalMs: Int64; out aLocalMs: Int64): TCronInstantSearchResult;
-    function NamedGapFirstOccurrence(const aRange: TCronLocalRange; out aLocalMs: Int64): TCronInstantSearchResult;
-    function SearchNextZoneInstant(const aZone: ICronZoneRules; const aBaseUtcMs: Int64;
-      const aFall: TCronFallChoice; out aUtcMs, aProvenUtcMs: Int64; out aCalls: Integer): TCronInstantSearchResult;
-    function FindNextZoneDue(const aZone, aHostZone: ICronZoneRules; const aBaseUtcMs: Int64;
-      const aPlanLower, aPlanUpper: TDateTime; out aUtcMs: Int64): TFindNextScheduleResult;
-    function SearchDueUtcLocked(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
-      out aUtcMs: Int64; out aZone: ICronZoneRules): TFindNextScheduleResult;
-    function QueryDueUtcLocked(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
-      out aUtcMs: Int64; out aSteps: Integer): TFindNextScheduleResult;
-    function FindNextDueUtc(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
-      out aUtcMs: Int64; const aRetryBaseUtcMs: Int64 = Low(Int64)): TFindNextScheduleResult;
-    {$ENDIF}
     function SystemLocalToUtcMsEarliest(const aSystemLocal: TDateTime): Int64;
     function TryParseTimeZone(const aValue: string; out aKind: TCronTimeZoneKind;
       out aOffsetMinutes: Integer; out aNormalized: string): Boolean;
     procedure ParseExcludedDatesCsv(const aValue: string; out aDateSerials: TArray<Integer>);
     function GetHashSeed: string;
     function TryGetHeapScheduleSnapshot(out aId: Int64; out aDueAtUs: Int64): Boolean;
+    function HasCronTickWork(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
+      const aExpectedHostZoneRev: Int64; out aIsDue: Boolean): Boolean;
     function IsHeapScheduleCurrent(const aDueAtUs: Int64): Boolean;
 
     function AsEventObject: TmaxCronEvent;
@@ -2078,10 +2053,6 @@ const
   OneSecond = OneMinute / 60;
   OneHour = 1 / 24;
   cBackgroundInvokeModes = [TmaxCronInvokeMode.imMaxAsync, TmaxCronInvokeMode.imTTask, TmaxCronInvokeMode.imThread];
-
-procedure Log(const msg: string);
-begin
-end;
 
 function TryGetCronEvent(const aEvent: IMaxCronEvent; out aCronEvent: TmaxCronEvent): Boolean;
 var
@@ -5899,34 +5870,6 @@ begin
     end;
   end;
 end;
-
-{$IFDEF MAXCRON_TESTS}
-function TmaxCronEvent.QueryDueUtcLocked(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
-  out aUtcMs: Int64; out aSteps: Integer): TFindNextScheduleResult;
-var
-  lZone: ICronZoneRules;
-  lLower, lUpper: TDateTime;
-  lCalls, lAttempts, lFastAttempts: Integer;
-begin
-  lLower := fNamedPlanLower;
-  lUpper := fNamedPlanUpper;
-  lCalls := fNamedSearchCalls;
-  lAttempts := fNamedSearchAttempts;
-  lFastAttempts := fNamedFastSearchAttempts;
-  try
-    fNamedSearchAttempts := 0;
-    fNamedFastSearchAttempts := 0;
-    Result := SearchDueUtcLocked(aBaseUtcMs, aHostZone, aUtcMs, lZone);
-    aSteps := fNamedSearchAttempts + fNamedFastSearchAttempts;
-  finally
-    fNamedPlanLower := lLower;
-    fNamedPlanUpper := lUpper;
-    fNamedSearchCalls := lCalls;
-    fNamedSearchAttempts := lAttempts;
-    fNamedFastSearchAttempts := lFastAttempts;
-  end;
-end;
-{$ENDIF}
 
 procedure TmaxCronEvent.PreviewCron(const aProxy: TCronSearchProxy;
   const aHostZone, aPreviewZone: ICronZoneRules; var aQuery: TCronPreviewQuery;
@@ -11308,10 +11251,8 @@ procedure TmaxCron.DoTickAtScan(const aNowUs: TCronInstantUs; const aHostZone: I
 var
   x: Integer;
   lSnapshot: TArray<IMaxCronEvent>;
-  lDepthIncreased: Boolean;
-  lDueAtUs: Int64;
+  lDepthIncreased, lHasWork, lIsDue: Boolean;
   lEvent: TmaxCronEvent;
-  lId: Int64;
 begin
   aDueCount := 0;
   lDepthIncreased := False;
@@ -11331,12 +11272,11 @@ begin
     for x := 0 to Length(lSnapshot) - 1 do
       if TryGetCronEvent(lSnapshot[x], lEvent) then
       begin
-        if lEvent.TryGetHeapScheduleSnapshot(lId, lDueAtUs) then
-        begin
-          if lDueAtUs <= aNowUs then
-            Inc(aDueCount);
-        end;
-        lEvent.checkTimer(aNowUs, aHostZone, aHostZoneRev, aDispatchError);
+        lHasWork := lEvent.HasCronTickWork(aNowUs, aHostZone, aHostZoneRev, lIsDue);
+        if lIsDue then
+          Inc(aDueCount);
+        if lHasWork then
+          lEvent.checkTimer(aNowUs, aHostZone, aHostZoneRev, aDispatchError);
       end;
   finally
     if lDepthIncreased then
@@ -11489,13 +11429,31 @@ function FindMaxCronNamedInstantForTests(const aEvent: IMaxCronEvent; const aBas
   out aUtcMs: Int64): Integer;
 var
   lEvent: TmaxCronEvent;
+  lStaged: TCronStagedCronSearch;
+  lOverrides: TCronSearchOverrides;
+  lDeferredZones: TCronDeferredZones;
 begin
+  // Runs the scheduler's own staged search and commits its outcome to the event.
   if not TryGetCronEvent(aEvent, lEvent) then raise Exception.Create('Expected a maxCron event');
+  lStaged := Default(TCronStagedCronSearch);
+  lOverrides := Default(TCronSearchOverrides);
+  lDeferredZones := Default(TCronDeferredZones);
   lEvent.fLock.Acquire;
   try
-    Result := Ord(lEvent.FindNextDueUtc(aBaseUtcMs, CronSystemZoneRules, aUtcMs));
+    while not lEvent.StageCronSearchLocked(aBaseUtcMs, Low(Int64), lEvent.fContinuationKind,
+      False, lStaged, lOverrides) do
+      ;
+    lEvent.ApplyCronSearchOutcomeLocked(lStaged.Outcome, lDeferredZones);
+    Result := Ord(lStaged.Outcome.FindResult);
+    if lStaged.Outcome.FindResult = TFindNextScheduleResult.fnsNotFound then
+      aUtcMs := 0
+    else
+      aUtcMs := lStaged.Outcome.NextDueUtcMs;
   finally
     lEvent.fLock.Release;
+    lDeferredZones.ReleaseAll;
+    Finalize(lStaged.Outcome.EventZone);
+    Finalize(lStaged.Outcome.DueHostZone);
   end;
 end;
 
@@ -11503,11 +11461,26 @@ function FindMaxCronNamedSearchForTests(const aEvent: IMaxCronEvent; const aBase
   out aUtcMs, aProvenUtcMs: Int64; out aSteps: Integer): Integer;
 var
   lEvent: TmaxCronEvent;
+  lProxy: TCronSearchProxy;
+  lOverrides: TCronSearchOverrides;
+  lPlan: TCronSchedulePlan;
+  lRevision: UInt64;
+  lZone: ICronZoneRules;
 begin
+  // Queries a snapshot through the scheduler's search without changing the event.
   if not TryGetCronEvent(aEvent, lEvent) then raise Exception.Create('Expected a maxCron event');
+  lOverrides := Default(TCronSearchOverrides);
   lEvent.fLock.Acquire;
   try
-    Result := Ord(lEvent.QueryDueUtcLocked(aBaseUtcMs, CronSystemZoneRules, aUtcMs, aSteps));
+    lProxy := TCronSearchProxy.CreateSnapshotLocked(lEvent, lOverrides);
+  finally
+    lEvent.fLock.Release;
+  end;
+  lPlan := nil;
+  lRevision := 0;
+  try
+    Result := Ord(lProxy.SearchDueUtc(aBaseUtcMs, CronSystemZoneRules, aUtcMs, lZone));
+    aSteps := lProxy.fNamedSearchAttempts + lProxy.fNamedFastSearchAttempts;
     aProvenUtcMs := aBaseUtcMs;
     if Result = Ord(fnsSearchLimitReached) then
     begin
@@ -11515,7 +11488,15 @@ begin
       aUtcMs := 0;
     end;
   finally
-    lEvent.fLock.Release;
+    lPlan := lProxy.DetachReusableScheduler(lRevision);
+    lProxy.Free;
+    lEvent.fLock.Acquire;
+    try
+      lEvent.ReturnSearchPlanLocked(lPlan, lRevision);
+    finally
+      lEvent.fLock.Release;
+    end;
+    lPlan.Free;
   end;
 end;
 
@@ -12645,51 +12626,6 @@ begin
     ((FValidTo <= 0) or (lScheduleMs <= CronDateTimeToMs(FValidTo)));
 end;
 
-{$IFDEF MAXCRON_TESTS}
-procedure TmaxCronEvent.GetPlanValidityBounds(const aBaseSystemLocal: TDateTime; out aLower, aUpper: TDateTime);
-const
-  // Both nominal event time and final system time are within one maximum
-  // supported offset of the UTC fire instant, including a nominal gap time.
-  cMaxDifferenceMs = 2 * cCronZoneMaxAbsOffsetMs;
-var
-  lLowerWidenMs, lUpperWidenMs: Int64;
-begin
-  lLowerWidenMs := cMaxDifferenceMs;
-  lUpperWidenMs := cMaxDifferenceMs;
-  if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then
-  begin
-    // LOCAL fires at its nominal wall value, or shifts forward out of a gap.
-    // It never maps an above-To nominal value backwards into the window.
-    lUpperWidenMs := 0;
-    if fDstSpringPolicy = TmaxCronDstSpringPolicy.dspSkip then
-      // With gaps skipped, every eligible LOCAL mapping is the identity.
-      // Exact pruning avoids enumerating offset-window seconds before From.
-      lLowerWidenMs := 0;
-  end;
-  aLower := 0;
-  aUpper := 0;
-  // Dropping an obsolete lower plan bound is conservative and avoids work.
-  if (FValidFrom > 0) and (CronDateTimeToMs(FValidFrom) > CronDateTimeToMs(aBaseSystemLocal)) then
-    aLower := CronMsToDateTime(Max(Int64(0), CronDateTimeToMs(FValidFrom) - lLowerWidenMs));
-  if FValidTo > 0 then
-    aUpper := CronMsToDateTime(CronDateTimeToMs(FValidTo) + lUpperWidenMs);
-end;
-
-function TmaxCronEvent.IsTimeInBlackout(const aEventLocalDateTime: TDateTime): Boolean;
-var
-  lTimeMs, lStartMs, lEndMs: Int64;
-begin
-  lStartMs := CronDateTimeToMs(fBlackoutStartTime);
-  lEndMs := CronDateTimeToMs(fBlackoutEndTime);
-  if lStartMs = lEndMs then
-    Exit(False);
-  lTimeMs := CronDateTimeToMs(aEventLocalDateTime) mod cCronMsPerDay;
-  if lStartMs < lEndMs then
-    Exit((lTimeMs >= lStartMs) and (lTimeMs < lEndMs));
-  Result := (lTimeMs >= lStartMs) or (lTimeMs < lEndMs);
-end;
-{$ENDIF}
-
 function SkipWeekend(const aDay: Int64): Int64; inline;
 var
   lDow: Integer;
@@ -12700,63 +12636,6 @@ begin
   Result := aDay;
   if lDow >= 5 then Inc(Result, 7 - lDow);
 end;
-
-{$IFDEF MAXCRON_TESTS}
-function TmaxCronEvent.NextEligibleDay(const aDay: Int64): Int64;
-var
-  lPrevious, lLast: Int64;
-begin
-  if (Length(fExcludedDateSerials) = 0) and fHolidayDays.IsEmpty then
-  begin
-    if fWeekdaysOnly then Exit(SkipWeekend(aDay));
-    Exit(aDay);
-  end;
-
-  Result := aDay;
-  repeat
-    lPrevious := Result;
-    if DaySerialRunLast(fExcludedDateSerials, Result, lLast) then Result := lLast + 1;
-    if fHolidayDays.TryRunLast(Result, lLast) then Result := lLast + 1;
-    if fWeekdaysOnly then Result := SkipWeekend(Result);
-  until Result = lPrevious;
-end;
-
-function TmaxCronEvent.IsDateExcluded(const aDay: Int64): Boolean;
-begin
-  Result := NextEligibleDay(aDay) <> aDay;
-end;
-
-function TmaxCronEvent.TryGetExclusionAdvance(const aEventNextMs: Int64; const aCheckDate: Boolean;
-  out aAdvanceSecond: Int64): Boolean;
-var
-  lDay, lNextDay, lNextSecond: Int64;
-  lTimeMs, lStartMs, lEndMs, lBlackoutEndMs: Int64;
-begin
-  lDay := CronFloorDiv(aEventNextMs, cCronMsPerDay);
-  if aCheckDate then
-  begin
-    lNextDay := NextEligibleDay(lDay);
-    if lNextDay <> lDay then
-    begin
-      aAdvanceSecond := lNextDay * cCronSecondsPerDay - 1;
-      Exit(True);
-    end;
-  end;
-  if not IsTimeInBlackout(CronMsToDateTime(aEventNextMs)) then Exit(False);
-
-  lStartMs := CronDateTimeToMs(fBlackoutStartTime);
-  lEndMs := CronDateTimeToMs(fBlackoutEndTime);
-  lTimeMs := aEventNextMs mod cCronMsPerDay;
-  lBlackoutEndMs := lDay * cCronMsPerDay + lEndMs;
-  if (lStartMs > lEndMs) and (lTimeMs >= lStartMs) then
-    Inc(lBlackoutEndMs, cCronMsPerDay);
-  // Search is strict-after: start at the second before the first allowed
-  // occurrence, including a fractional-ms end such as 06:00:00.500.
-  lNextSecond := CronFloorDiv(aEventNextMs, cCronMsPerSecond);
-  aAdvanceSecond := Max(lNextSecond, CronCeilDiv(lBlackoutEndMs, cCronMsPerSecond) - 1);
-  Result := True;
-end;
-{$ENDIF}
 
 function TmaxCronEvent.SystemLocalToUtcMsEarliest(const aSystemLocal: TDateTime): Int64;
 var
@@ -12775,278 +12654,6 @@ begin
   Result := lMap.FirstUtcMs;
 end;
 
-
-{$IFDEF MAXCRON_TESTS}
-function TmaxCronEvent.FindFirstPlanOccurrence(const aFromLocalMs: Int64;
-  out aLocalMs: Int64): TCronInstantSearchResult;
-var
-  lNext: TDateTime;
-begin
-  if fNamedSearchAttempts >= cMaxCronExclusionSearchAttempts then
-  begin
-    aLocalMs := aFromLocalMs;
-    Exit(cisLimit);
-  end;
-  Inc(fNamedSearchAttempts);
-  if not fScheduler.FindNextScheduleDate(CronMsToDateTime(aFromLocalMs - cCronMsPerSecond), lNext,
-    fNamedPlanLower, fNamedPlanUpper) then
-    Exit(cisNotFound);
-  aLocalMs := CronDateTimeToMs(lNext);
-  Result := cisFound;
-end;
-
-function TmaxCronEvent.NamedCandidateBound(const aFromLocalMs: Int64;
-  out aLocalMs: Int64): TCronInstantSearchResult;
-var
-  lDay, lNextDay: Int64;
-begin
-  Result := FindFirstPlanOccurrence(aFromLocalMs, aLocalMs);
-  if Result <> cisFound then Exit;
-  lDay := CronFloorDiv(aLocalMs, cCronMsPerDay);
-  lNextDay := NextEligibleDay(lDay);
-  if lNextDay <> lDay then aLocalMs := lNextDay * cCronMsPerDay;
-end;
-
-function TmaxCronEvent.FindFirstOccurrence(const aFromLocalMs, aBeforeLocalMs: Int64;
-  const aCheckDate: Boolean; out aLocalMs: Int64): TCronInstantSearchResult;
-var
-  lCursor, lAdvance: Int64;
-begin
-  lCursor := aFromLocalMs;
-  while lCursor < aBeforeLocalMs do
-  begin
-    Result := FindFirstPlanOccurrence(lCursor, aLocalMs);
-    if Result <> cisFound then Exit;
-    if aLocalMs >= aBeforeLocalMs then Exit(cisNotFound);
-    if not TryGetExclusionAdvance(aLocalMs, aCheckDate, lAdvance) then Exit(cisFound);
-    lCursor := (lAdvance + 1) * cCronMsPerSecond;
-  end;
-  Result := cisNotFound;
-end;
-
-function TmaxCronEvent.NamedFirstOccurrence(const aFromLocalMs: Int64;
-  out aLocalMs: Int64): TCronInstantSearchResult;
-begin
-  Result := FindFirstOccurrence(aFromLocalMs, High(Int64), True, aLocalMs);
-end;
-
-function TmaxCronEvent.NamedFirstInRange(const aFromLocalMs, aBeforeLocalMs: Int64;
-  out aLocalMs: Int64): TCronInstantSearchResult;
-begin
-  Result := FindFirstOccurrence(aFromLocalMs, aBeforeLocalMs, True, aLocalMs);
-end;
-
-function TmaxCronEvent.NamedGapFirstOccurrence(const aRange: TCronLocalRange;
-  out aLocalMs: Int64): TCronInstantSearchResult;
-var
-  lResolvedDay: Int64;
-begin
-  aLocalMs := aRange.StartLocalMs;
-  lResolvedDay := CronFloorDiv(aRange.InstantUtcMs + aRange.OffsetMs, cCronMsPerDay);
-  if not IsDateExcluded(lResolvedDay) then
-  begin
-    Result := FindFirstOccurrence(aRange.StartLocalMs, aRange.EndLocalMs, False, aLocalMs);
-    if Result = cisLimit then aLocalMs := aRange.StartLocalMs;
-    Exit;
-  end;
-
-  // Charge one attempt for this callback even when the entire gap is excluded.
-  if fNamedSearchAttempts >= cMaxCronExclusionSearchAttempts then Exit(cisLimit);
-  Inc(fNamedSearchAttempts);
-  Result := cisNotFound;
-end;
-
-function TmaxCronEvent.SearchNextZoneInstant(const aZone: ICronZoneRules; const aBaseUtcMs: Int64;
-  const aFall: TCronFallChoice; out aUtcMs, aProvenUtcMs: Int64; out aCalls: Integer): TCronInstantSearchResult;
-var
-  lPeriod: TCronZonePeriod;
-  lStartUtcMs, lOccurrenceMs, lCandidateMs, lBeforeLocalMs: Int64;
-  lWalkCalls, lSavedAttempts: Integer;
-  lFastResult: TCronInstantSearchResult;
-  lRunInGap: Boolean;
-  lResolvedDates: TCronResolvedDateSearch;
-  lResolvedDatesPtr: PCronResolvedDateSearch;
-begin
-  aCalls := 0;
-  aProvenUtcMs := aBaseUtcMs;
-  lRunInGap := fDstSpringPolicy = TmaxCronDstSpringPolicy.dspRunAtNextValidTime;
-  lResolvedDatesPtr := nil;
-  if fWeekdaysOnly or (Length(fExcludedDateSerials) <> 0) or not fHolidayDays.IsEmpty or
-    (fBlackoutStartTime <> fBlackoutEndTime) then
-  begin
-    lResolvedDates.FirstInRange := NamedFirstInRange;
-    lResolvedDates.FirstInGap := NamedGapFirstOccurrence;
-    lResolvedDates.FirstPlanMatch := NamedCandidateBound;
-    lResolvedDatesPtr := @lResolvedDates;
-  end;
-  {$IFDEF MAXCRON_TESTS}
-  if gMaxCronNamedFastPathForTests then
-  {$ENDIF}
-  begin
-    lStartUtcMs := aBaseUtcMs + cCronMsPerSecond;
-    lPeriod := aZone.GetPeriod(lStartUtcMs);
-    if (fNamedFastSearchAttempts < cMaxCronExclusionSearchAttempts) and
-      (lPeriod.StartUtcMs + 2 * cCronZoneMaxAbsOffsetMs <= lStartUtcMs) then
-    begin
-      Inc(aCalls);
-      // The speculative query owns a separate bounded budget. A failed
-      // shortcut must not consume any of the unchanged walk's attempts.
-      lSavedAttempts := fNamedSearchAttempts;
-      fNamedSearchAttempts := fNamedFastSearchAttempts;
-      try
-        lBeforeLocalMs := High(Int64);
-        if lResolvedDatesPtr <> nil then lBeforeLocalMs := lPeriod.EndUtcMs + lPeriod.OffsetMs;
-        lFastResult := FindFirstOccurrence(lStartUtcMs + lPeriod.OffsetMs, lBeforeLocalMs, True, lOccurrenceMs);
-        fNamedFastSearchAttempts := fNamedSearchAttempts;
-      finally
-        fNamedSearchAttempts := lSavedAttempts;
-      end;
-      case lFastResult of
-        cisFound:
-          begin
-            lCandidateMs := lOccurrenceMs - lPeriod.OffsetMs;
-            // The entire possible instance window lies in one constant-offset
-            // period. No overlap role or gap instant can precede this answer.
-            if lCandidateMs + 2 * cCronZoneMaxAbsOffsetMs < lPeriod.EndUtcMs then
-            begin
-              aUtcMs := lCandidateMs;
-              Exit(cisFound);
-            end;
-          end;
-      end;
-    end;
-  end;
-  Result := CronZoneFindNextInstant(aZone, aBaseUtcMs, lRunInGap, aFall, NamedFirstOccurrence,
-    aUtcMs, aProvenUtcMs, lWalkCalls, lResolvedDatesPtr);
-  Inc(aCalls, lWalkCalls);
-end;
-
-function TmaxCronEvent.FindNextZoneDue(const aZone, aHostZone: ICronZoneRules; const aBaseUtcMs: Int64;
-  const aPlanLower, aPlanUpper: TDateTime; out aUtcMs: Int64): TFindNextScheduleResult;
-const
-  // Rejected instants lie in the two edge bands around From/To. Even the
-  // wider nominal/system bands contain at most 8 * max-offset whole seconds.
-  cMaxValidityCandidates = 8 * cCronZoneMaxAbsOffsetMs div cCronMsPerSecond + 8;
-var
-  lFall: TCronFallChoice;
-  lAfterUtcMs, lLastUtcMs, lProvenUtcMs, lRetryAtUtcMs: Int64;
-  lFromWallMs, lToWallMs, lCandidateWallMs: Int64;
-  lHostPeriod: TCronZonePeriod;
-  lCalls, lValidityCandidates: Integer;
-begin
-  fNamedPlanLower := aPlanLower;
-  fNamedPlanUpper := aPlanUpper;
-  fNamedSearchAttempts := 0;
-  fNamedFastSearchAttempts := 0;
-  // The test hook retains the last instant search's callback count.
-  fNamedSearchCalls := 0;
-  lValidityCandidates := 0;
-  lAfterUtcMs := aBaseUtcMs;
-  lFromWallMs := Low(Int64);
-  if FValidFrom > 0 then lFromWallMs := CronDateTimeToMs(FValidFrom);
-  if aPlanLower > 0 then
-    // Any fire reaching From must be at least From - max-system-offset UTC.
-    lAfterUtcMs := Max(lAfterUtcMs, CronFloorDiv(lFromWallMs -
-      cCronZoneMaxAbsOffsetMs - 1, cCronMsPerSecond) * cCronMsPerSecond);
-  lToWallMs := High(Int64);
-  lLastUtcMs := High(Int64);
-  if FValidTo > 0 then
-  begin
-    lToWallMs := CronDateTimeToMs(FValidTo);
-    lLastUtcMs := lToWallMs + cCronZoneMaxAbsOffsetMs;
-  end;
-  lFall := cfcFirst;
-  case fDstFallPolicy of
-    TmaxCronDstFallPolicy.dfpRunOncePreferSecondInstance: lFall := cfcSecond;
-    TmaxCronDstFallPolicy.dfpRunTwice: lFall := cfcBoth;
-  end;
-  while True do
-  begin
-    case SearchNextZoneInstant(aZone, lAfterUtcMs, lFall, aUtcMs, lProvenUtcMs, lCalls) of
-      cisFound:
-        begin
-          fNamedSearchCalls := lCalls;
-          // UTC is strictly increasing. Beyond To + max-system-offset,
-          // every possible projected system value is above the original To.
-          if aUtcMs > lLastUtcMs then Exit(TFindNextScheduleResult.fnsNotFound);
-          if (FValidFrom <= 0) and (FValidTo <= 0) then Exit(TFindNextScheduleResult.fnsFound);
-          lHostPeriod := aHostZone.GetPeriod(aUtcMs);
-          lCandidateWallMs := aUtcMs + lHostPeriod.OffsetMs;
-          if (lCandidateWallMs >= lFromWallMs) and (lCandidateWallMs <= lToWallMs) then
-            Exit(TFindNextScheduleResult.fnsFound);
-          Inc(lValidityCandidates);
-          if lValidityCandidates > cMaxValidityCandidates then
-            Exit(TFindNextScheduleResult.fnsSearchLimitReached);
-          // Local time increases within this host period. Stop the jump
-          // at its end, where an offset change can make the window valid again.
-          lRetryAtUtcMs := lHostPeriod.EndUtcMs;
-          if lCandidateWallMs < lFromWallMs then
-            lRetryAtUtcMs := Min(lRetryAtUtcMs, lFromWallMs - lHostPeriod.OffsetMs);
-          if lRetryAtUtcMs > lLastUtcMs then Exit(TFindNextScheduleResult.fnsNotFound);
-          lAfterUtcMs := Max(aUtcMs, CronFloorDiv(lRetryAtUtcMs - 1, cCronMsPerSecond) * cCronMsPerSecond);
-        end;
-      cisNotFound:
-        begin
-          fNamedSearchCalls := lCalls;
-          Exit(TFindNextScheduleResult.fnsNotFound);
-        end;
-    else
-      fNamedSearchCalls := lCalls;
-      aUtcMs := lProvenUtcMs;
-      if aUtcMs >= lLastUtcMs then Exit(TFindNextScheduleResult.fnsNotFound);
-      Exit(TFindNextScheduleResult.fnsSearchLimitReached);
-    end;
-  end;
-end;
-
-function TmaxCronEvent.SearchDueUtcLocked(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
-  out aUtcMs: Int64; out aZone: ICronZoneRules): TFindNextScheduleResult;
-var
-  lLower, lUpper, lBaseSystemLocal: TDateTime;
-begin
-  aUtcMs := 0;
-  aZone := nil;
-  if (FValidFrom > 0) and (FValidTo > 0) and
-    (CronDateTimeToMs(FValidFrom) > CronDateTimeToMs(FValidTo)) then Exit(fnsNotFound);
-  if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then
-    aZone := aHostZone
-  else
-    aZone := fEventZone;
-  lBaseSystemLocal := 0;
-  if FValidFrom > 0 then lBaseSystemLocal := CronMsToDateTime(aHostZone.UtcToLocalMs(aBaseUtcMs));
-  GetPlanValidityBounds(lBaseSystemLocal, lLower, lUpper);
-  Result := FindNextZoneDue(aZone, aHostZone, aBaseUtcMs, lLower, lUpper, aUtcMs);
-end;
-
-function TmaxCronEvent.FindNextDueUtc(const aBaseUtcMs: Int64; const aHostZone: ICronZoneRules;
-  out aUtcMs: Int64; const aRetryBaseUtcMs: Int64): TFindNextScheduleResult;
-var
-  lZone: ICronZoneRules;
-begin
-  fNextDueUtcMs := Low(Int64);
-  fResolveFromUtcMs := Low(Int64);
-  Result := SearchDueUtcLocked(aBaseUtcMs, aHostZone, aUtcMs, lZone);
-  if (fTimeZoneKind = TCronTimeZoneKind.ctzLocal) and (lZone <> nil) then
-    fEventZone := lZone;
-  fDueBaseUtcMs := aBaseUtcMs;
-  if aRetryBaseUtcMs <> Low(Int64) then fDueBaseUtcMs := aRetryBaseUtcMs;
-  if Result = TFindNextScheduleResult.fnsSearchLimitReached then
-  begin
-    fResolveFromUtcMs := Max(aBaseUtcMs, aUtcMs);
-    aUtcMs := fDueBaseUtcMs + cCronMsPerSecond;
-  end;
-  if Result <> TFindNextScheduleResult.fnsNotFound then
-  begin
-    fNextDueUtcMs := aUtcMs;
-    if (fTimeZoneKind = TCronTimeZoneKind.ctzLocal) or (Result = fnsSearchLimitReached) then
-      fDueHostZone := aHostZone
-    else
-      fDueHostZone := nil;
-    fNextSchedule := CronMsToDateTime(aHostZone.UtcToLocalMs(aUtcMs));
-  end else if (fContinuationKind <> TCronContinuationKind.cckNone) or (Trim(fExceptPlan) <> '') then
-    fNextSchedule := 0;
-end;
-{$ENDIF}
 
 { TCronSearchProxy }
 
@@ -13195,9 +12802,10 @@ begin
     ((fValidTo <= 0) or (lScheduleMs <= CronDateTimeToMs(fValidTo)));
 end;
 
-procedure TCronSearchProxy.GetPlanValidityBounds(const aBaseSystemLocal: TDateTime;
-  out aLower, aUpper: TDateTime);
+procedure TCronSearchProxy.GetPlanValidityBounds(const aBaseSystemLocal: TDateTime; out aLower, aUpper: TDateTime);
 const
+  // Both nominal event time and final system time are within one maximum
+  // supported offset of the UTC fire instant, including a nominal gap time.
   cMaxDifferenceMs = 2 * cCronZoneMaxAbsOffsetMs;
 var
   lLowerWidenMs, lUpperWidenMs: Int64;
@@ -13206,12 +12814,17 @@ begin
   lUpperWidenMs := cMaxDifferenceMs;
   if fTimeZoneKind = TCronTimeZoneKind.ctzLocal then
   begin
+    // LOCAL fires at its nominal wall value, or shifts forward out of a gap.
+    // It never maps an above-To nominal value backwards into the window.
     lUpperWidenMs := 0;
     if fDstSpringPolicy = TmaxCronDstSpringPolicy.dspSkip then
+      // With gaps skipped, every eligible LOCAL mapping is the identity.
+      // Exact pruning avoids enumerating offset-window seconds before From.
       lLowerWidenMs := 0;
   end;
   aLower := 0;
   aUpper := 0;
+  // Dropping an obsolete lower plan bound is conservative and avoids work.
   if (fValidFrom > 0) and (CronDateTimeToMs(fValidFrom) > CronDateTimeToMs(aBaseSystemLocal)) then
     aLower := CronMsToDateTime(Max(Int64(0), CronDateTimeToMs(fValidFrom) - lLowerWidenMs));
   if fValidTo > 0 then
@@ -13281,12 +12894,15 @@ begin
     end;
   end;
   if not IsTimeInBlackout(CronMsToDateTime(aEventNextMs)) then Exit(False);
+
   lStartMs := CronDateTimeToMs(fBlackoutStartTime);
   lEndMs := CronDateTimeToMs(fBlackoutEndTime);
   lTimeMs := aEventNextMs mod cCronMsPerDay;
   lBlackoutEndMs := lDay * cCronMsPerDay + lEndMs;
   if (lStartMs > lEndMs) and (lTimeMs >= lStartMs) then
     Inc(lBlackoutEndMs, cCronMsPerDay);
+  // Search is strict-after: start at the second before the first allowed
+  // occurrence, including a fractional-ms end such as 06:00:00.500.
   lNextSecond := CronFloorDiv(aEventNextMs, cCronMsPerSecond);
   aAdvanceSecond := Max(lNextSecond, CronCeilDiv(lBlackoutEndMs, cCronMsPerSecond) - 1);
   Result := True;
@@ -13364,6 +12980,8 @@ begin
     if Result = cisLimit then aLocalMs := aRange.StartLocalMs;
     Exit;
   end;
+
+  // Charge one attempt for this callback even when the entire gap is excluded.
   if fNamedSearchAttempts >= cMaxCronExclusionSearchAttempts then Exit(cisLimit);
   Inc(fNamedSearchAttempts);
   Result := cisNotFound;
@@ -13402,6 +13020,8 @@ begin
       (lPeriod.StartUtcMs + 2 * cCronZoneMaxAbsOffsetMs <= lStartUtcMs) then
     begin
       Inc(aCalls);
+      // The speculative query owns a separate bounded budget. A failed
+      // shortcut must not consume any of the unchanged walk's attempts.
       lSavedAttempts := fNamedSearchAttempts;
       fNamedSearchAttempts := fNamedFastSearchAttempts;
       try
@@ -13416,6 +13036,8 @@ begin
         cisFound:
           begin
             lCandidateMs := lOccurrenceMs - lPeriod.OffsetMs;
+            // The entire possible instance window lies in one constant-offset
+            // period. No overlap role or gap instant can precede this answer.
             if lCandidateMs + 2 * cCronZoneMaxAbsOffsetMs < lPeriod.EndUtcMs then
             begin
               aUtcMs := lCandidateMs;
@@ -13433,6 +13055,8 @@ end;
 function TCronSearchProxy.FindNextZoneDue(const aZone, aHostZone: ICronZoneRules; const aBaseUtcMs: Int64;
   const aPlanLower, aPlanUpper: TDateTime; out aUtcMs: Int64): TFindNextScheduleResult;
 const
+  // Rejected instants lie in the two edge bands around From/To. Even the
+  // wider nominal/system bands contain at most 8 * max-offset whole seconds.
   cMaxValidityCandidates = 8 * cCronZoneMaxAbsOffsetMs div cCronMsPerSecond + 8;
 var
   lFall: TCronFallChoice;
@@ -13445,12 +13069,14 @@ begin
   fNamedPlanUpper := aPlanUpper;
   fNamedSearchAttempts := 0;
   fNamedFastSearchAttempts := 0;
+  // The test hook retains the last instant search's callback count.
   fNamedSearchCalls := 0;
   lValidityCandidates := 0;
   lAfterUtcMs := aBaseUtcMs;
   lFromWallMs := Low(Int64);
   if fValidFrom > 0 then lFromWallMs := CronDateTimeToMs(fValidFrom);
   if aPlanLower > 0 then
+    // Any fire reaching From must be at least From - max-system-offset UTC.
     lAfterUtcMs := Max(lAfterUtcMs, CronFloorDiv(lFromWallMs -
       cCronZoneMaxAbsOffsetMs - 1, cCronMsPerSecond) * cCronMsPerSecond);
   lToWallMs := High(Int64);
@@ -13471,6 +13097,8 @@ begin
       cisFound:
         begin
           fNamedSearchCalls := lCalls;
+          // UTC is strictly increasing. Beyond To + max-system-offset,
+          // every possible projected system value is above the original To.
           if aUtcMs > lLastUtcMs then Exit(TFindNextScheduleResult.fnsNotFound);
           if (fValidFrom <= 0) and (fValidTo <= 0) then Exit(TFindNextScheduleResult.fnsFound);
           lHostPeriod := aHostZone.GetPeriod(aUtcMs);
@@ -13480,6 +13108,8 @@ begin
           Inc(lValidityCandidates);
           if lValidityCandidates > cMaxValidityCandidates then
             Exit(TFindNextScheduleResult.fnsSearchLimitReached);
+          // Local time increases within this host period. Stop the jump
+          // at its end, where an offset change can make the window valid again.
           lRetryAtUtcMs := lHostPeriod.EndUtcMs;
           if lCandidateWallMs < lFromWallMs then
             lRetryAtUtcMs := Min(lRetryAtUtcMs, lFromWallMs - lHostPeriod.OffsetMs);
@@ -13890,6 +13520,30 @@ begin
   if FName <> '' then
     Exit(FName);
   Result := '#' + CronIntToStr(fId);
+end;
+
+function TmaxCronEvent.HasCronTickWork(const aNowUs: TCronInstantUs; const aHostZone: ICronZoneRules;
+  const aExpectedHostZoneRev: Int64; out aIsDue: Boolean): Boolean;
+var
+  lArmed: Boolean;
+begin
+  // One locked read per scan visit. False means checkTimer would leave without doing
+  // anything: the common case of an armed event whose next run is still in the future.
+  // aIsDue reports what TryGetHeapScheduleSnapshot would, compared against aNowUs.
+  fLock.Acquire;
+  try
+    lArmed := (fScheduleKind = TCronScheduleKind.Cron) and HasCronScheduleWorkLocked and not fPaused;
+    aIsDue := lArmed and not fPendingDestroy and (fNextDueUtcMs <> Low(Int64)) and
+      (fNextDueUtcMs * cCronUsPerMs <= aNowUs);
+    if not lArmed then Exit(False);
+    if (aExpectedHostZoneRev <> 0) and (fSharedState <> nil) and
+      (fSharedState.GetCronHostZoneRevision <> aExpectedHostZoneRev) then Exit(False);
+    Result := IsDueHostZoneStaleLocked(aHostZone) or
+      (fContinuationKind <> TCronContinuationKind.cckNone) or
+      ((fNextDueUtcMs <> Low(Int64)) and (aNowUs >= fNextDueUtcMs * cCronUsPerMs));
+  finally
+    fLock.Release;
+  end;
 end;
 
 function TmaxCronEvent.TryGetHeapScheduleSnapshot(out aId: Int64; out aDueAtUs: Int64): Boolean;
