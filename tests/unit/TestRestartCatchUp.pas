@@ -8289,6 +8289,7 @@ end;
 
 type
   EStageCleanupFailure = class(Exception);
+  EStageLockHeldTimeout = class(Exception);
   TStageRawPeriodProc = reference to procedure(aUtcMs: Int64);
   TStageShouldThrowFunc = reference to function: Boolean;
 
@@ -8408,13 +8409,14 @@ procedure TTestRestartCatchUp.StageIntervalEligibilityRevalidationAndCleanup;
 var
   lCron: TmaxCron;
   lEvent: IMaxCronEvent;
-  lWorker: TThread;
-  lDone: TEvent;
+  lWorker, lRevWorker: TThread;
+  lDone, lRevDone: TEvent;
   lBaseUtcUs, lUtcUs, lMonoUs, lRevBefore, lRevAfter: Int64;
-  lCalls, lProbeHits, lThrowArmed, lModeIndex: Integer;
-  lSawLockFree, lRaised, lRefreshPending: Boolean;
-  lZoneName, lWorkerError: string;
+  lCalls, lRunNowCalls, lScheduledCalls, lProbeHits, lThrowArmed, lModeIndex: Integer;
+  lSawLockFree, lRaised, lRefreshPending, lRevTimedOut, lRunNowAdmitted: Boolean;
+  lZoneName, lWorkerError, lRevErr: string;
   lMode: TmaxCronOverlapMode;
+  lCountsBefore, lCountsAfter: TMaxCronExecutionCountsForTests;
 begin
   lBaseUtcUs := CronDateTimeToInstantUs(EncodeDate(2036, 6, 1)) + Int64(12) * 3600 * cCronUsPerSecond;
   lUtcUs := lBaseUtcUs;
@@ -8422,6 +8424,248 @@ begin
   SetMaxCronUtcClockHook(function: Int64 begin Result := lUtcUs; end);
   SetMaxCronMonotonicClockHook(function: Int64 begin Result := lMonoUs; end);
   try
+    // Example 5 (and live-row reservation revalidation + bounded lock-regression failure):
+    // host-zone revision change between capture and re-capture must invalidate the staged
+    // result while the due row stays live (UTC+0 eligible -> UTC+2 ineligible because
+    // 14:00:01 > 12:00:05), without admitting on the stale UTC+0 result, in both
+    // TryReserveExecution (omAllowOverlap) and DispatchScheduledCallbacks (omSerialize).
+    for lModeIndex := 0 to 1 do
+    begin
+      if lModeIndex = 0 then
+        lMode := omAllowOverlap
+      else
+        lMode := omSerialize;
+      lUtcUs := lBaseUtcUs;
+      lMonoUs := 10000000;
+      lCalls := 0;
+      lProbeHits := 0;
+      lRevBefore := 0;
+      lRevAfter := 0;
+      lSawLockFree := True;
+      lRevTimedOut := False;
+      lRevErr := '';
+      lRevWorker := nil;
+      lRevDone := TEvent.Create(nil, True, False, '');
+      lEvent := nil;
+      SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+        CreateCronZone('stage-ex5-utc0', TCronFixedZoneSource.Create(0))));
+      lCron := TmaxCron.Create(ctPortable);
+      try
+        lEvent := lCron.AddInterval('stage-ex5-hostrev-' + IntToStr(lModeIndex), 1000,
+          procedure(aSender: IMaxCronEvent)
+          begin
+            TInterlocked.Increment(lCalls);
+          end, ivFixedRate);
+        lEvent.InvokeMode := imMainThread;
+        lEvent.OverlapMode := lMode;
+        lEvent.ValidFrom := CronInstantUsToDateTime(lBaseUtcUs);
+        lEvent.ValidTo := CronInstantUsToDateTime(lBaseUtcUs + 5 * cCronUsPerSecond);
+        lEvent.Run;
+        // Prime fCronHostZone = UTC+0 at T+0s.
+        lCron.TickAtUtcUs(lUtcUs);
+        Assert.IsTrue(GetMaxCronHostZoneInfoForTests(lCron, lZoneName, lRevBefore, lRefreshPending),
+          'Expected host zone info before revision change');
+        lCountsBefore := GetMaxCronExecutionCountsForTests;
+        SetMaxCronAdmissionHook(
+          procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+          begin
+            if (aTarget = lEvent) and (aPoint = cCronBeforeExecutionForTests) then
+            begin
+              SetMaxCronAdmissionHook(nil);
+              SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+                CreateCronZone('stage-ex5-probe-utc0', TStageProbingRuleSource.Create(0,
+                  Int64(3600) * cCronMsPerSecond,
+                  procedure(aUtcMs: Int64)
+                  begin
+                    if TInterlocked.Increment(lProbeHits) = 1 then
+                    begin
+                      if not WaitStageEventLockFree(lEvent) then
+                        lSawLockFree := False;
+                      // Switch system zone to UTC+2 and bump HostZoneRevision via a worker tick at T+0s.
+                      // Keep lRevWorker ownership outside TickAtUtcUs so a lock regression unwinds and
+                      // releases fLock before joining the worker instead of deadlocking.
+                      SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+                        CreateCronZone('stage-ex5-utc2', TCronFixedZoneSource.Create(Int64(120) * 60000))));
+                      lRevWorker := TThread.CreateAnonymousThread(
+                        procedure
+                        begin
+                          try
+                            try
+                              lCron.TickAtUtcUs(lBaseUtcUs);
+                            except
+                              on E: Exception do
+                                lRevErr := E.ClassName + ': ' + E.Message;
+                            end;
+                          finally
+                            lRevDone.SetEvent;
+                          end;
+                        end);
+                      lRevWorker.FreeOnTerminate := False;
+                      lRevWorker.Start;
+                      if lRevDone.WaitFor(5000) <> TWaitResult.wrSignaled then
+                      begin
+                        lRevTimedOut := True;
+                        raise EStageLockHeldTimeout.Create(
+                          'Host zone refresh worker timed out during interval eligibility staging');
+                      end;
+                    end;
+                  end))));
+            end;
+          end);
+        try
+          Inc(lUtcUs, cCronUsPerSecond);
+          Inc(lMonoUs, cCronUsPerSecond);
+          try
+            lCron.TickAtUtcUs(lUtcUs);
+          except
+            on EStageLockHeldTimeout do
+              lRevTimedOut := True;
+          end;
+        finally
+          SetMaxCronAdmissionHook(nil);
+          if lRevWorker <> nil then
+          begin
+            lRevDone.WaitFor(5000);
+            lRevWorker.WaitFor;
+            lRevWorker.Free;
+            lRevWorker := nil;
+          end;
+        end;
+        Assert.IsFalse(lRevTimedOut,
+          'Host zone refresh worker timed out during staging (evaluation held fLock; case ' + IntToStr(lModeIndex) + ')');
+        Assert.IsTrue(lSawLockFree,
+          'StageIntervalEligibilityLocked evaluated host zone while holding fLock (case ' + IntToStr(lModeIndex) + ')');
+        Assert.AreEqual('', lRevErr, 'Host zone refresh worker raised: ' + lRevErr);
+        lCountsAfter := GetMaxCronExecutionCountsForTests;
+        Assert.IsTrue(GetMaxCronHostZoneInfoForTests(lCron, lZoneName, lRevAfter, lRefreshPending),
+          'Expected host zone info after revision change');
+        Assert.IsTrue(lRevAfter > lRevBefore, 'HostZoneRevision must have incremented during unlocked staging');
+        Assert.IsTrue(lProbeHits >= 1, 'Expected first staging pass under UTC+0 before re-evaluating under UTC+2');
+        Assert.AreEqual(lCountsBefore.Admitted, lCountsAfter.Admitted,
+          'Host-zone revision change must not admit on stale UTC+0 staged result (case ' + IntToStr(lModeIndex) + ')');
+        Assert.AreEqual(0, lCalls,
+          'Host-zone revision change must prevent reusing stale UTC+0 eligible result (case ' + IntToStr(lModeIndex) + ')');
+        Assert.IsTrue(WaitStageEventLockFree(lEvent), 'Event lock must be free after host-zone revalidation');
+        Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Shutdown after host-zone revision test');
+      finally
+        lEvent := nil;
+        lCron.Free;
+        lRevDone.Free;
+      end;
+    end;
+
+    // Live-row serialized dispatch revalidation: occupy the omSkipIfRunning slot via RunNow
+    // during DispatchScheduledCallbacks' unlocked staging while the scheduled due row stays live.
+    // DispatchScheduledCallbacks must re-run its locked checks after StageIntervalEligibilityLocked
+    // returns False and reject the original scheduled due instead of admitting on stale lSlotFree.
+    lUtcUs := lBaseUtcUs;
+    lMonoUs := 10000000;
+    lRunNowCalls := 0;
+    lScheduledCalls := 0;
+    lProbeHits := 0;
+    lSawLockFree := True;
+    lRunNowAdmitted := False;
+    lWorkerError := '';
+    lEvent := nil;
+    lDone := TEvent.Create(nil, True, False, '');
+    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+      CreateCronZone('stage-skip-init', TCronFixedZoneSource.Create(0))));
+    lCron := TmaxCron.Create(ctPortable);
+    try
+      lEvent := lCron.AddInterval('stage-skip-live', 1000,
+        procedure(aSender: IMaxCronEvent)
+        var
+          lRun: TMaxCronRunInfo;
+        begin
+          if TryGetCurrentCronRun(lRun) and (lRun.Kind = TmaxCronRunKind.rkRunNow) then
+            TInterlocked.Increment(lRunNowCalls)
+          else
+            TInterlocked.Increment(lScheduledCalls);
+        end, ivFixedRate);
+      lEvent.InvokeMode := imMainThread;
+      lEvent.OverlapMode := omSkipIfRunning;
+      lEvent.ValidFrom := CronInstantUsToDateTime(lBaseUtcUs);
+      lEvent.ValidTo := CronInstantUsToDateTime(lBaseUtcUs + 5 * cCronUsPerSecond);
+      lEvent.Run;
+      lCountsBefore := GetMaxCronExecutionCountsForTests;
+      SetMaxCronAdmissionHook(
+        procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
+        begin
+          if (aTarget = lEvent) and (aPoint = cCronBeforeExecutionForTests) then
+          begin
+            // Clear admission hook immediately so DispatchScheduledCallbacks takes no extra
+            // hook-staging loop iteration before admission.
+            SetMaxCronAdmissionHook(nil);
+            SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+              CreateCronZone('stage-skip-probe', TStageProbingRuleSource.Create(0,
+                Int64(3600) * cCronMsPerSecond,
+                procedure(aUtcMs: Int64)
+                begin
+                  if TInterlocked.Increment(lProbeHits) = 1 then
+                  begin
+                    if not WaitStageEventLockFree(lEvent) then
+                      lSawLockFree := False;
+                    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
+                      CreateCronZone('stage-skip-plain', TCronFixedZoneSource.Create(0))));
+                    // Occupy the omSkipIfRunning slot from this worker thread (cesQueued on imMainThread)
+                    // while leaving the scheduled interval due row unsettled and live.
+                    lRunNowAdmitted := lEvent.RunNow;
+                  end;
+                end))));
+          end;
+        end);
+      Inc(lUtcUs, cCronUsPerSecond);
+      Inc(lMonoUs, cCronUsPerSecond);
+      lWorker := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          try
+            try
+              lCron.TickAtUtcUs(lUtcUs);
+            except
+              on E: Exception do
+                lWorkerError := E.ClassName + ': ' + E.Message;
+            end;
+          finally
+            lDone.SetEvent;
+          end;
+        end);
+      lWorker.FreeOnTerminate := False;
+      try
+        SetMaxCronWallClockHook(function: Int64 begin Result := lUtcUs; end);
+        try
+          lWorker.Start;
+          Assert.IsTrue(lDone.WaitFor(5000) = TWaitResult.wrSignaled, 'Live-row skip worker tick timed out');
+          lWorker.WaitFor;
+        finally
+          SetMaxCronAdmissionHook(nil);
+          SetMaxCronWallClockHook(nil);
+          lWorker.Free;
+        end;
+        Assert.AreEqual('', lWorkerError, 'Live-row skip worker tick raised: ' + lWorkerError);
+        lCountsAfter := GetMaxCronExecutionCountsForTests;
+        while CheckSynchronize(0) do
+        begin
+          // Drain queued RunNow (and any erroneously admitted scheduled execution).
+        end;
+      finally
+        lDone.Free;
+      end;
+      Assert.IsTrue(lProbeHits >= 1, 'Expected unlocked zone evaluation during omSkipIfRunning staging');
+      Assert.IsTrue(lSawLockFree, 'StageIntervalEligibilityLocked evaluated zone while holding fLock (omSkipIfRunning)');
+      Assert.IsTrue(lRunNowAdmitted, 'RunNow must occupy omSkipIfRunning slot during unlocked staging');
+      Assert.AreEqual(lCountsBefore.Admitted + 1, lCountsAfter.Admitted,
+        'Only RunNow may be admitted; original scheduled due must be rejected when omSkipIfRunning slot is occupied during staging');
+      Assert.AreEqual(1, lRunNowCalls, 'Queued RunNow callback must execute');
+      Assert.AreEqual(0, lScheduledCalls,
+        'Original scheduled due must not execute after omSkipIfRunning slot was occupied during staging');
+      Assert.IsTrue(WaitStageEventLockFree(lEvent), 'Event lock must be free after omSkipIfRunning revalidation');
+      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Shutdown after live-row omSkipIfRunning test');
+    finally
+      lEvent := nil;
+      lCron.Free;
+    end;
+
     // Example 1 (reservation & dispatch): edit ValidTo while StageIntervalEligibilityLocked
     // has released fLock in TryReserveExecution (omAllowOverlap) and DispatchScheduledCallbacks (omSerialize).
     for lModeIndex := 0 to 1 do
@@ -8687,102 +8931,6 @@ begin
         lEvent := nil;
         lCron.Free;
       end;
-    end;
-
-    // Example 5: host-zone revision change between capture and re-capture must invalidate
-    // the staged result (UTC+0 eligible -> UTC+2 ineligible because 14:00:01 > 12:00:05).
-    lUtcUs := lBaseUtcUs;
-    lMonoUs := 10000000;
-    lCalls := 0;
-    lProbeHits := 0;
-    lRevBefore := 0;
-    lRevAfter := 0;
-    lEvent := nil;
-    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
-      CreateCronZone('stage-ex5-utc0', TCronFixedZoneSource.Create(0))));
-    lCron := TmaxCron.Create(ctPortable);
-    try
-      lEvent := lCron.AddInterval('stage-ex5-hostrev', 1000,
-        procedure(aSender: IMaxCronEvent)
-        begin
-          TInterlocked.Increment(lCalls);
-        end, ivFixedRate);
-      lEvent.InvokeMode := imMainThread;
-      lEvent.OverlapMode := omSerialize;
-      lEvent.ValidFrom := CronInstantUsToDateTime(lBaseUtcUs);
-      lEvent.ValidTo := CronInstantUsToDateTime(lBaseUtcUs + 5 * cCronUsPerSecond);
-      lEvent.Run;
-      // Prime fCronHostZone = UTC+0 at T+0s.
-      lCron.TickAtUtcUs(lUtcUs);
-      Assert.IsTrue(GetMaxCronHostZoneInfoForTests(lCron, lZoneName, lRevBefore, lRefreshPending),
-        'Expected host zone info before revision change');
-      SetMaxCronAdmissionHook(
-        procedure(const aTarget: IMaxCronEvent; const aPoint: Integer)
-        begin
-          if (aTarget = lEvent) and (aPoint = cCronBeforeExecutionForTests) then
-            SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
-              CreateCronZone('stage-ex5-probe-utc0', TStageProbingRuleSource.Create(0,
-                Int64(3600) * cCronMsPerSecond,
-                procedure(aUtcMs: Int64)
-                var
-                  lRevWorker: TThread;
-                  lRevDone: TEvent;
-                  lRevErr: string;
-                begin
-                  if TInterlocked.Increment(lProbeHits) = 1 then
-                  begin
-                    // Switch system zone to UTC+2 and bump HostZoneRevision via a worker tick at T+0s.
-                    SetCronSystemTimeZoneForTests(TZoneAsSystemZone.Create(
-                      CreateCronZone('stage-ex5-utc2', TCronFixedZoneSource.Create(Int64(120) * 60000))));
-                    lRevErr := '';
-                    lRevDone := TEvent.Create(nil, True, False, '');
-                    try
-                      lRevWorker := TThread.CreateAnonymousThread(
-                        procedure
-                        begin
-                          try
-                            try
-                              lCron.TickAtUtcUs(lBaseUtcUs);
-                            except
-                              on E: Exception do
-                                lRevErr := E.ClassName + ': ' + E.Message;
-                            end;
-                          finally
-                            lRevDone.SetEvent;
-                          end;
-                        end);
-                      lRevWorker.FreeOnTerminate := False;
-                      try
-                        lRevWorker.Start;
-                        Assert.IsTrue(lRevDone.WaitFor(5000) = TWaitResult.wrSignaled,
-                          'Host zone refresh worker timed out');
-                        lRevWorker.WaitFor;
-                      finally
-                        lRevWorker.Free;
-                      end;
-                    finally
-                      lRevDone.Free;
-                    end;
-                    Assert.AreEqual('', lRevErr, 'Host zone refresh worker raised: ' + lRevErr);
-                  end;
-                end))));
-        end);
-      try
-        Inc(lUtcUs, cCronUsPerSecond);
-        Inc(lMonoUs, cCronUsPerSecond);
-        lCron.TickAtUtcUs(lUtcUs);
-      finally
-        SetMaxCronAdmissionHook(nil);
-      end;
-      Assert.IsTrue(GetMaxCronHostZoneInfoForTests(lCron, lZoneName, lRevAfter, lRefreshPending),
-        'Expected host zone info after revision change');
-      Assert.IsTrue(lRevAfter > lRevBefore, 'HostZoneRevision must have incremented during unlocked staging');
-      Assert.IsTrue(lProbeHits >= 1, 'Expected first staging pass under UTC+0 before re-evaluating under UTC+2');
-      Assert.AreEqual(0, lCalls, 'Host-zone revision change must prevent reusing stale UTC+0 eligible result');
-      Assert.IsTrue(lCron.Shutdown(5000, spWait), 'Shutdown after host-zone revision test');
-    finally
-      lEvent := nil;
-      lCron.Free;
     end;
   finally
     SetMaxCronAdmissionHook(nil);
