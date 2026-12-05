@@ -22,14 +22,6 @@ param(
     [string] $FpcRoot = 'F:\Tools\fpc-trunk-47b02384'
 )
 
-$ErrorActionPreference = 'Stop'
-$repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
-$runId = 'diff-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
-$run = [IO.Directory]::CreateDirectory((Join-Path $RunRoot $runId)).FullName
-$build = [IO.Directory]::CreateDirectory((Join-Path $BuildRoot $runId)).FullName
-Write-Information -InformationAction Continue -MessageData "Proof $run"
-Write-Information -InformationAction Continue -MessageData "Build $build"
-
 function Invoke-DiffProcess {
     param([string] $Exe, [string[]] $Arguments, [string] $WorkingDirectory, [string] $Label, [string] $HeapLog)
     $info = [Diagnostics.ProcessStartInfo]::new($Exe)
@@ -105,19 +97,39 @@ function Build-DiffProgram {
 }
 
 function Write-DiffTrace {
-    param([string] $Exe, [string] $Target, [string] $Side, [string[]] $ScenarioOptions)
+    param([string] $Exe, [string] $Target, [string] $Side, [string[]] $ScenarioOptions, [string] $ExpectedSummary)
     $name = "$Side-$Target"
     $trace = Join-Path $run "$name.trace"
     $options = $ScenarioOptions + @('--trace', $trace)
     $heapLog = ''
     if ($Target -eq 'FpcWin64') { $heapLog = Join-Path $run "$name.heaptrc.log" }
     $output = Invoke-DiffProcess -Exe $Exe -Arguments $options -WorkingDirectory (Split-Path -Parent $Exe) -Label "run-$name" -HeapLog $heapLog
+    Assert-CompleteTrace -Path $trace -ExpectedSummary $ExpectedSummary
     if ($heapLog -and (-not (Test-Path -LiteralPath $heapLog) -or
         -not ([IO.File]::ReadAllText($heapLog) -match '(?m)^0 unfreed memory blocks\b'))) {
         throw "$name did not report zero unfreed blocks. See $heapLog"
     }
     Write-Information -InformationAction Continue -MessageData $output.Trim()
     return $trace
+}
+
+function Assert-CompleteTrace {
+    param([string] $Path, [string] $ExpectedSummary)
+    if (-not [IO.File]::Exists($Path)) { throw "Missing trace: $Path" }
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        $stream = $reader.BaseStream
+        if ($stream.Length -eq 0) { throw "Empty trace: $Path" }
+        $ending = "`n$ExpectedSummary`n"
+        if ($stream.Length -gt $ending.Length) {
+            $stream.Position = $stream.Length - $ending.Length
+            $bytes = $reader.ReadBytes($ending.Length)
+            if ([Text.Encoding]::ASCII.GetString($bytes) -ceq $ending) { return }
+        }
+        throw "Trace $Path is missing the expected final summary '$ExpectedSummary'."
+    } finally {
+        $reader.Dispose()
+    }
 }
 
 function Test-TraceIdentity {
@@ -141,7 +153,9 @@ function Test-TraceIdentity {
 }
 
 function Compare-DiffTrace {
-    param([string] $Reference, [string] $Candidate)
+    param([string] $Reference, [string] $Candidate, [string] $ExpectedSummary)
+    Assert-CompleteTrace -Path $Reference -ExpectedSummary $ExpectedSummary
+    Assert-CompleteTrace -Path $Candidate -ExpectedSummary $ExpectedSummary
     if (Test-TraceIdentity -Reference $Reference -Candidate $Candidate) {
         $expected = (Get-FileHash -LiteralPath $Reference -Algorithm SHA256).Hash
         Write-Information -InformationAction Continue -MessageData "IDENTICAL $Reference $Candidate $expected"
@@ -177,7 +191,22 @@ function Compare-DiffTrace {
 
 function Format-DiffMismatch {
     param([pscustomobject] $Difference)
-    return "Difference at seed $($Difference.Seed), step $($Difference.Step)`nReference: $($Difference.Reference)`nCandidate: $($Difference.Candidate)`nOperations: $($Difference.Operations)"
+    $lines = @("Difference at seed $($Difference.Seed), step $($Difference.Step)",
+        "Reference: $($Difference.Reference)", "Candidate: $($Difference.Candidate)")
+    foreach ($side in @('Reference', 'Candidate')) {
+        $fields = $Difference.$side -split '\|', 6
+        if ($fields.Count -lt 5) { continue }
+        foreach ($exception in [regex]::Matches($fields[4], 'exception,\d+:([0-9A-F]+),\d+:([0-9A-F]*),')) {
+            $decoded = foreach ($group in $exception.Groups[1..2]) {
+                $bytes = [byte[]]@([regex]::Matches($group.Value, '..') | ForEach-Object {
+                    [Convert]::ToByte($_.Value, 16)
+                })
+                [Text.Encoding]::UTF8.GetString($bytes)
+            }
+            $lines += "$side callback exception: $($decoded -join ': ')"
+        }
+    }
+    return ($lines + "Operations: $($Difference.Operations)") -join "`n"
 }
 
 function Install-DiffMutant {
@@ -205,6 +234,16 @@ function Install-DiffMutant {
         [Text.UTF8Encoding]::new($hasBom))
 }
 
+if ($MyInvocation.InvocationName -eq '.') { return }
+
+$ErrorActionPreference = 'Stop'
+$repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+$runId = 'diff-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+$run = [IO.Directory]::CreateDirectory((Join-Path $RunRoot $runId)).FullName
+$build = [IO.Directory]::CreateDirectory((Join-Path $BuildRoot $runId)).FullName
+Write-Information -InformationAction Continue -MessageData "Proof $run"
+Write-Information -InformationAction Continue -MessageData "Build $build"
+
 if ($ReferenceOnly -and $Mutant) { throw '-ReferenceOnly and -Mutant select different comparison inputs' }
 if (-not $Base) {
     $branchName = (Invoke-DiffProcess -Exe git -Arguments @('branch', '--show-current') -WorkingDirectory $repository -Label 'branch').Trim()
@@ -219,8 +258,9 @@ $libraryCommit = (Invoke-DiffProcess -Exe git -Arguments @('rev-parse', "$($base
 $referenceRoot = Export-DiffTree -Name 'ref'
 $candidateRoot = $repository
 if ($ReferenceOnly) { $candidateRoot = Export-DiffTree -Name 'ref2' }
-$scenarioOptions = @('--profile', $ScenarioProfile, '--seed-from', "$SeedFrom")
-if ($Count -gt 0) { $scenarioOptions += @('--count', "$Count") }
+if ($Count -eq 0) { $Count = if ($ScenarioProfile -eq 'long') { 50000 } else { 3000 } }
+$scenarioOptions = @('--profile', $ScenarioProfile, '--seed-from', "$SeedFrom", '--count', "$Count")
+$expectedSummary = "PASS|seeds=$SeedFrom..$($SeedFrom - 1 + $Count)|generated=$Count"
 $mutantRoots = [ordered]@{}
 if ($Mutant) {
     $ids = @($Mutant)
@@ -234,17 +274,17 @@ $survivors = @()
 foreach ($target in $Platform) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $referenceExe = Build-DiffProgram -SourceRoot $referenceRoot -Target $target -Side 'ref' -Delphi $DelphiRoot -Fpc $FpcRoot
-    $referenceTrace = Write-DiffTrace -Exe $referenceExe -Target $target -Side 'ref' -ScenarioOptions $scenarioOptions
+    $referenceTrace = Write-DiffTrace -Exe $referenceExe -Target $target -Side 'ref' -ScenarioOptions $scenarioOptions -ExpectedSummary $expectedSummary
     if ($Repeat) {
-        $repeatTrace = Write-DiffTrace -Exe $referenceExe -Target $target -Side 'repeat' -ScenarioOptions $scenarioOptions
-        $difference = Compare-DiffTrace -Reference $referenceTrace -Candidate $repeatTrace
+        $repeatTrace = Write-DiffTrace -Exe $referenceExe -Target $target -Side 'repeat' -ScenarioOptions $scenarioOptions -ExpectedSummary $expectedSummary
+        $difference = Compare-DiffTrace -Reference $referenceTrace -Candidate $repeatTrace -ExpectedSummary $expectedSummary
         if ($difference) { throw (Format-DiffMismatch -Difference $difference) }
     }
     if ($Mutant) {
         foreach ($id in $mutantRoots.Keys) {
             $mutatedExe = Build-DiffProgram -SourceRoot $mutantRoots[$id] -Target $target -Side $id -Delphi $DelphiRoot -Fpc $FpcRoot
-            $mutatedTrace = Write-DiffTrace -Exe $mutatedExe -Target $target -Side $id -ScenarioOptions $scenarioOptions
-            $difference = Compare-DiffTrace -Reference $referenceTrace -Candidate $mutatedTrace
+            $mutatedTrace = Write-DiffTrace -Exe $mutatedExe -Target $target -Side $id -ScenarioOptions $scenarioOptions -ExpectedSummary $expectedSummary
+            $difference = Compare-DiffTrace -Reference $referenceTrace -Candidate $mutatedTrace -ExpectedSummary $expectedSummary
             @{ id = $id; target = $target; detected = ($null -ne $difference); firstDifference = $difference } |
                 ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run "$id-$target-result.json")
             if ($difference) {
@@ -259,8 +299,8 @@ foreach ($target in $Platform) {
         }
     } else {
         $candidateExe = Build-DiffProgram -SourceRoot $candidateRoot -Target $target -Side 'cand' -Delphi $DelphiRoot -Fpc $FpcRoot -Candidate:(-not $ReferenceOnly)
-        $candidateTrace = Write-DiffTrace -Exe $candidateExe -Target $target -Side 'cand' -ScenarioOptions $scenarioOptions
-        $difference = Compare-DiffTrace -Reference $referenceTrace -Candidate $candidateTrace
+        $candidateTrace = Write-DiffTrace -Exe $candidateExe -Target $target -Side 'cand' -ScenarioOptions $scenarioOptions -ExpectedSummary $expectedSummary
+        $difference = Compare-DiffTrace -Reference $referenceTrace -Candidate $candidateTrace -ExpectedSummary $expectedSummary
         if ($difference) { throw (Format-DiffMismatch -Difference $difference) }
     }
     Write-Information -InformationAction Continue -MessageData "$target completed in $($timer.Elapsed.TotalSeconds) seconds"

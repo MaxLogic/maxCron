@@ -10,7 +10,7 @@ uses
   maxCron;
 
 const
-  cHistoricalCount = 10;
+  cHistoricalCount = 11;
   cHistoricalPeriodUs = 200000;
 
 type
@@ -258,6 +258,9 @@ begin
         Result.Operations := [Op(SeedJournal, 1), Op(Restore), Op(TickWorker), Op(Pump),
           Op(TickMain, cI), Op(Save)];
       end;
+    11:
+      Result.Operations := [Op(ArmCallback, 1, Ord(cbOverlap)), Op(TickMain, cI),
+        Op(ArmCallback, 1, Ord(cbRaise)), Op(TickMain, cI), Op(Save)];
   else
     raise EArgumentOutOfRangeException.Create('Unknown historical case');
   end;

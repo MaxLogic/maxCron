@@ -9,6 +9,7 @@ uses
   OccurrenceDiffScenarios;
 
 procedure TraceScenario(const aTrace: TStream; const aSeed: string; const aScenario: TScenario);
+procedure TraceLine(const aTrace: TStream; const aLine: string);
 procedure CheckPumpBound(const aSeed: string);
 
 implementation
@@ -61,7 +62,7 @@ type
     fExceptionHandlerSet: Boolean;
     procedure HandleQueuedException(Sender: TObject);
     {$ENDIF}
-    procedure TraceException(const aError: Exception);
+    procedure TraceException(const aError: TObject);
     function HasQueuedWork: Boolean;
     function WallTime(const aUtcUs: Int64): TDateTime;
     procedure Admission(const aEvent: IMaxCronEvent; const aPoint: Integer);
@@ -71,6 +72,7 @@ type
     procedure SeedJournal(const aCount: Integer);
     procedure EditEvent(const aEvent: IMaxCronEvent; const aEdit: TEditKind; const aValue: Int64);
     procedure Callback(Sender: IMaxCronEvent);
+    procedure DeadLetter(Sender: IMaxCronEvent; const aErrorText: string; const aAttemptCount: Integer);
     procedure Bind(const aEvent: IMaxCronEvent);
     function Execute(const aOp: TOperation): string;
     function Restore: Integer;
@@ -199,28 +201,37 @@ begin
     Exit;
   Dec(fArms[lIndex].Remaining);
   fCallbacks := fCallbacks + 'arm=' + Number(Ord(lArm.Behavior));
-  case lArm.Behavior of
-    cbNormal: Exit;
-    cbRaise:
-      begin
-        fCallbacks := fCallbacks + 'exception,' + TextField('Exception') + TextField('Armed callback failure');
-        raise Exception.Create('Armed callback failure');
-      end;
-    cbRunNow: lActionResult := 'RunNow=' + Number(Ord(Sender.RunNow));
-    cbPause: lActionResult := 'Pause=' + Number(Ord(Sender.Pause));
-    cbDisable: Sender.Enabled := False;
-    cbValidTo: Sender.ValidTo := WallTime(fUtc - cCronUsPerMs);
-    cbOverlap: Sender.OverlapMode := omSerializeCoalesce;
-    cbPlan: Sender.EventPlan := EventPlanAt(3);
-    cbSave: lActionResult := 'Save=' + Number(fCron.SaveScheduleState);
+  try
+    case lArm.Behavior of
+      cbNormal: Exit;
+      cbRaise: raise Exception.Create('Armed callback failure');
+      cbRunNow: lActionResult := 'RunNow=' + Number(Ord(Sender.RunNow));
+      cbPause: lActionResult := 'Pause=' + Number(Ord(Sender.Pause));
+      cbDisable: Sender.Enabled := False;
+      cbValidTo: Sender.ValidTo := WallTime(fUtc - cCronUsPerMs);
+      cbOverlap: Sender.OverlapMode := omSerializeCoalesce;
+      cbPlan: Sender.EventPlan := EventPlanAt(3);
+      cbSave: lActionResult := 'Save=' + Number(fCron.SaveScheduleState);
+    end;
+  except
+    TraceException(ExceptObject);
+    raise;
   end;
   // RunNow can append a nested callback before returning to this call.
   fCallbacks := fCallbacks + lActionResult;
 end;
 
+procedure TScenarioDriver.DeadLetter(Sender: IMaxCronEvent; const aErrorText: string;
+  const aAttemptCount: Integer);
+begin
+  fCallbacks := fCallbacks + 'dead-letter,' + TextField(Sender.Name) + TextField(aErrorText) +
+    Number(aAttemptCount);
+end;
+
 procedure TScenarioDriver.Bind(const aEvent: IMaxCronEvent);
 begin
   aEvent.InvokeMode := imMainThread;
+  aEvent.OnDeadLetterEvent := DeadLetter;
   if not fScenario.Events[StrToInt(Copy(aEvent.Name, 2, MaxInt))].WithoutCallback then
     aEvent.OnScheduleEvent := Callback;
 end;
@@ -313,18 +324,19 @@ end;
 type
   TPumpCheck = reference to function: Boolean;
 
-procedure TScenarioDriver.TraceException(const aError: Exception);
+procedure TScenarioDriver.TraceException(const aError: TObject);
+var
+  lMessage: string;
 begin
-  fCallbacks := fCallbacks + 'exception,' + TextField(string(aError.ClassName)) + TextField(aError.Message);
+  if aError is Exception then
+    lMessage := Exception(aError).Message;
+  fCallbacks := fCallbacks + 'exception,' + TextField(string(aError.ClassName)) + TextField(lMessage);
 end;
 
 {$IFNDEF FPC}
 procedure TScenarioDriver.HandleQueuedException(Sender: TObject);
 begin
-  if ExceptObject is Exception then
-    TraceException(Exception(ExceptObject))
-  else
-    fCallbacks := fCallbacks + 'exception,' + TextField(string(ExceptObject.ClassName));
+  TraceException(ExceptObject);
 end;
 {$ENDIF}
 
@@ -399,6 +411,8 @@ function TScenarioDriver.Restore: Integer;
 var
   lNew, lOld: TmaxCron;
 begin
+  if not fStore.fHasSnapshot then
+    fCron.SaveScheduleState;
   lNew := TmaxCron.Create(ctPortable);
   try
     lNew.ScheduleStore := fStoreRef;
@@ -591,7 +605,7 @@ begin
   Result := '';
   for lEvent in fCron.Snapshot do
     Result := Result + '{' + TextField(lEvent.Name) + Number(Ord(lEvent.Enabled)) +
-      Number(Ord(lEvent.Paused)) + Unsigned(lEvent.NumOfExecutionsPerformed) +
+      Number(Ord(lEvent.Paused)) + Number(Ord(lEvent.OverlapMode)) + Unsigned(lEvent.NumOfExecutionsPerformed) +
       Bits(lEvent.NextSchedule) + Bits(lEvent.LastExecution) +
       Unsigned(GetMaxCronExecutionChargesForTests(lEvent)) + Number(GetMaxCronCompletedThroughForTests(lEvent)) + '}';
   lCounts := GetMaxCronExecutionCountsForTests;

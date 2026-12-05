@@ -49,6 +49,8 @@ begin
       TraceScenario(lTrace, 'H' + IntToStr(i), HistoricalScenario(i));
     for lSeed := lFirst to lFirst + lCount - 1 do
       TraceScenario(lTrace, IntToStr(lSeed), GenerateScenario(UInt64(lSeed)));
+    TraceLine(lTrace, 'PASS|seeds=' + IntToStr(lFirst) + '..' + IntToStr(lFirst + lCount - 1) +
+      '|generated=' + IntToStr(lCount));
   finally
     lTrace.Free;
   end;
