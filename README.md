@@ -1810,10 +1810,11 @@ Windows conversion rules on Windows and maxCron's TZif resolver on Linux.
 FPC exception messages are AnsiString, so characters unavailable in the Windows
 code page can be replaced in messages.
 
-The tested compiler can report an internal `EListError` for a non-capturing
-anonymous procedure literal passed directly to an overloaded `Add` call. A
-literal capturing only `Self` can bind to the method-pointer overload. Use a
-typed `TmaxCronNotifyProc` local variable before calling `Add`:
+On Win64, the tested FPC build can raise an internal `EListError` when you
+pass a non-capturing anonymous procedure directly to `Add` or `AddInterval`.
+A procedure that captures only `Self` can bind to the method-pointer overload.
+To select the anonymous-method overload, assign the callback to a local
+variable of type `TmaxCronNotifyProc` before calling either method.
 
 ```pascal
 lCallback := procedure(aSender: IMaxCronEvent) begin HandleSchedule(aSender); end;
