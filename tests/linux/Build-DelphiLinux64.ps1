@@ -12,7 +12,7 @@ $repo = Split-Path -Parent $tests
 
 $compiler = $env:MAXCRON_DCCLINUX64
 if (-not $compiler) {
-    $compiler = Join-Path ${env:ProgramFiles(x86)} 'Embarcadero\Studio\23.0\bin\dcclinux64.exe'
+    $compiler = Join-Path ${env:ProgramFiles(x86)} 'Embarcadero\Studio\37.0\bin\dcclinux64.exe'
 }
 $sdk = $env:MAXCRON_LINUX_SDK
 if (-not $sdk) {
@@ -26,14 +26,14 @@ $compiler = [IO.Path]::GetFullPath($compiler)
 $sdk = [IO.Path]::GetFullPath($sdk)
 $studio = Split-Path -Parent (Split-Path -Parent $compiler)
 $rtl = Join-Path $studio 'lib\linux64\release'
-$dunitx = Join-Path $studio 'source\DunitX'
+# Use the DUnitX units supplied with this compiler, as on Windows.
 $gccRoot = Join-Path $sdk 'usr\lib\gcc\x86_64-linux-gnu'
 $gcc = Get-ChildItem -LiteralPath $gccRoot -Directory -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match '^\d+(\.\d+)*$' } |
     Sort-Object { if ($_.Name.Contains('.')) { [version]$_.Name } else { [version]($_.Name + '.0') } } -Descending |
     Select-Object -First 1
-if (-not $gcc -or -not [IO.Directory]::Exists($rtl) -or -not [IO.Directory]::Exists($dunitx)) {
-    [Console]::Error.WriteLine('Delphi Linux64 SDK GCC libraries, Linux64 RTL and DUnitX sources are required.')
+if (-not $gcc -or -not [IO.Directory]::Exists($rtl) -or -not [IO.File]::Exists((Join-Path $rtl 'DUnitX.TestFramework.dcu'))) {
+    [Console]::Error.WriteLine('Delphi Linux64 SDK GCC libraries, Linux64 RTL and DUnitX units are required.')
     exit 2
 }
 
@@ -58,7 +58,7 @@ if ($long) {
 
 $foundation = Join-Path $repo 'lib\MaxLogicFoundation'
 $foundationRoot = [IO.Path]::GetFullPath($foundation).TrimEnd('\') + '\'
-$unitPath = @($repo, $tests, (Join-Path $tests 'unit'), $foundation, $dunitx, $rtl) -join ';'
+$unitPath = @($repo, $tests, (Join-Path $tests 'unit'), $foundation, $rtl) -join ';'
 $includePath = @($repo, $foundation) -join ';'
 $linkPath = @($gcc.FullName, (Join-Path $sdk 'usr\lib\x86_64-linux-gnu'),
     (Join-Path $sdk 'lib\x86_64-linux-gnu'), (Join-Path $sdk 'lib64'), $rtl) -join ';'

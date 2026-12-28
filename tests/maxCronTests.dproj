@@ -10,6 +10,7 @@
         <FrameworkType>None</FrameworkType>
         <ProjectVersion>20.2</ProjectVersion>
         <Platform Condition="'$(Platform)'==''">Win32</Platform>
+        <ImportEnvOptions Condition="'$(ImportEnvOptions)'=='' And ('$(Platform)'=='Win32' Or '$(Platform)'=='Win64')">false</ImportEnvOptions>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Config)'=='Base' or '$(Base)'!=''">
         <Base>true</Base>

@@ -1,7 +1,7 @@
 # Occurrence lifecycle differential tests
 
 Run from the checkout with PowerShell 7 and an initialized MaxLogicFoundation
-submodule. Delphi 12 Win32, Delphi 12 Win64 and FPC Win64 are the defaults.
+submodule. Delphi 13 Win32, Delphi 13 Win64 and FPC Win64 are the defaults.
 
 ```powershell
 pwsh -NoProfile -File tests/differential/Run-OccurrenceDifferential.ps1 -Base c8c4484

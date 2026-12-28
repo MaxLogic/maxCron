@@ -6,6 +6,7 @@
         <FrameworkType>VCL</FrameworkType>
         <MainSource>CronDemo.dpr</MainSource>
         <Platform Condition="'$(Platform)'==''">Win32</Platform>
+        <ImportEnvOptions Condition="'$(ImportEnvOptions)'=='' And ('$(Platform)'=='Win32' Or '$(Platform)'=='Win64')">false</ImportEnvOptions>
         <ProjectGuid>{106E6910-FA91-4E39-A06F-A7CEC2731617}</ProjectGuid>
         <ProjectVersion>18.8</ProjectVersion>
         <TargetedPlatforms>1</TargetedPlatforms>

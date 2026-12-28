@@ -58,7 +58,7 @@ Tests that cannot run on Linux are listed in `tests/linux/LinuxExcluded.txt`.
 ### Windows gates
 
 The `build-and-run-tests.bat` and `build-and-run-tests-stress.bat` gates (and
-their WSL `.sh` wrappers) require Delphi 12 (23.0) and DelphiAIKit. They build
+their WSL `.sh` wrappers) require Delphi 13 (37.0) and DelphiAIKit. They build
 the demo and all three test runners for Win32, then run the tests, forwarding
 arguments and returning nonzero on a missing tool, build error, or test failure.
 Set `DAK_EXE` to the absolute Windows path of `DelphiAIKit.exe` for the process
@@ -66,7 +66,10 @@ running the gate; otherwise the scripts search `PATH`, then
 `..\..\DelphiAiKit\bin\DelphiAIKit.exe` relative to the scripts. An invalid
 explicit override fails immediately. No persistent environment setting is needed.
 For a `DAK_EXE` override exported inside WSL, add `DAK_EXE/w` to `WSLENV` so it
-reaches Windows. The Delphi projects select the binary output paths. Roster gate
+reaches Windows. The Windows projects use the compiler's library paths by default so
+unrelated IDE search paths cannot affect the build. Set the MSBuild property
+`ImportEnvOptions=true` to opt into the IDE settings.
+The Delphi projects select the binary output paths. Roster gate
 logs go under `<build-root>\roster-gates` when `MAXCRON_BUILD_ROOT` is set, or
 `%TEMP%\maxCron-roster-gates` otherwise. `MAXCRON_ROSTER_OUT` takes precedence.
 Release is the default. `MAXCRON_DEBUG_SAFETY=1` selects Debug.
@@ -502,7 +505,7 @@ their existing format. Select the engine with `MAXCRON_ENGINE`; leave adaptive
 settings unset to measure the default controller. Run each configuration in a
 fresh process, outside a debugger, while other CPU work is low.
 
-For a Delphi 12 Win64 Release build with outputs outside the checkout:
+For a Delphi 13 Win64 Release build with outputs outside the checkout:
 
 ```powershell
 $buildDir = '<build-root>\benchmarks'
@@ -747,11 +750,11 @@ accuracy. It also checks the original limit of under 2 seconds per interval
 create/run/free cycle. The default stress test checks termination on every
 cycle with a 30-second watchdog. Unit, stress and FPC gates use their own runners.
 
-From the repository root, build and run with Delphi 12 in PowerShell. Set
+From the repository root, build and run with Delphi 13 in PowerShell. Set
 `MAXCRON_BUILD_ROOT` to an external directory for the compiler outputs.
 
 ```powershell
-$studio = 'C:\Program Files (x86)\Embarcadero\Studio\23.0'
+$studio = 'C:\Program Files (x86)\Embarcadero\Studio\37.0'
 $out = Join-Path $env:MAXCRON_BUILD_ROOT 'timing-checks-Win64'
 [void][IO.Directory]::CreateDirectory($out)
 $search = "..;..\lib\MaxLogicFoundation;$studio\source\DUnitX;$studio\lib\Win64\release"

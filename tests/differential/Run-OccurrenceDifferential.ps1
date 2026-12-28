@@ -18,7 +18,7 @@ param(
     [string] $MutantFile = (Join-Path $PSScriptRoot 'OccurrenceMutants.txt'),
     [string] $RunRoot = 'F:\dev-artifacts\runs\maxCron',
     [string] $BuildRoot = 'F:\dev-artifacts\builds\maxCron-differential',
-    [string] $DelphiRoot = 'C:\Program Files (x86)\Embarcadero\Studio\23.0',
+    [string] $DelphiRoot = 'C:\Program Files (x86)\Embarcadero\Studio\37.0',
     [string] $FpcRoot = 'F:\Tools\fpc-trunk-47b02384'
 )
 

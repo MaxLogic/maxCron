@@ -10,7 +10,7 @@ try {
     $config = if ($env:MAXCRON_DEBUG_SAFETY -eq '1') { 'debug' } else { 'release' }
     foreach ($project in 'demo\CronDemo.dproj','tests\maxCronStressTests.dproj','tests\maxCronTests.dproj','tests\maxCronVclTests.dproj') {
         $name = [IO.Path]::GetFileNameWithoutExtension($project)
-        $result = Invoke-RosterChild -Executable $compiler -ArgumentList @('build','--project',$project,'--delphi','23.0','--platform','Win32','--config',$config,'--show-warnings','--show-hints','--max-findings','1000') -WorkingDirectory $repository -Phase build -Name $name -TimeoutMs (Get-RosterPhaseTimeout -Phase build -Name $name)
+        $result = Invoke-RosterChild -Executable $compiler -ArgumentList @('build','--project',$project,'--delphi','37.0','--platform','Win32','--config',$config,'--show-warnings','--show-hints','--max-findings','1000') -WorkingDirectory $repository -Phase build -Name $name -TimeoutMs (Get-RosterPhaseTimeout -Phase build -Name $name)
         if ($result.ExitCode -ne 0) { throw ('Build failed for ' + $name + ', native exit ' + $result.ExitCode) }
     }
     $hostExe = Join-Path $PSHOME 'powershell.exe'

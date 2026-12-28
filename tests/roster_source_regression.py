@@ -53,7 +53,7 @@ def main():
         text = (out / (label + '.log')).read_text(errors='replace')
         return dict(exit=result.returncode, log=str(out / (label + '.log')), text=text)
 
-    bds = Path(r'C:\Program Files (x86)\Embarcadero\Studio\23.0')
+    bds = Path(r'C:\Program Files (x86)\Embarcadero\Studio\37.0')
     rows = []
     for platform in ('Win32', 'Win64', 'FPC'):
         entries = ['FpcDefault', 'FpcLong', 'FpcSmoke', 'FpcSmokeHeap'] if platform == 'FPC' else ['DelphiUnit', 'DelphiLong', 'DelphiStress', 'DelphiVcl']

@@ -11,7 +11,7 @@ try {
     $output = Get-RosterOutputRoot -Override $env:MAXCRON_LONG_OUT -Suite 'long'
     $output = Join-Path $output $platform
     $config = if ($env:MAXCRON_DEBUG_SAFETY -eq '1') { 'Debug' } else { 'Release' }
-    $build = Invoke-RosterChild -Executable $compiler -ArgumentList @('build','--project','tests\maxCronTests.dproj','--delphi','23.0','--platform',$platform,'--config',$config,'--rebuild','--define','MAXCRON_LONG_TESTS','--test-output-dir',$output,'--show-warnings','--show-hints','--max-findings','1000') -WorkingDirectory $repository -Phase build -Name maxCronTests -TimeoutMs (Get-RosterPhaseTimeout -Phase build -Name maxCronTests)
+    $build = Invoke-RosterChild -Executable $compiler -ArgumentList @('build','--project','tests\maxCronTests.dproj','--delphi','37.0','--platform',$platform,'--config',$config,'--rebuild','--define','MAXCRON_LONG_TESTS','--test-output-dir',$output,'--show-warnings','--show-hints','--max-findings','1000') -WorkingDirectory $repository -Phase build -Name maxCronTests -TimeoutMs (Get-RosterPhaseTimeout -Phase build -Name maxCronTests)
     if ($build.ExitCode -ne 0) { throw ('Compiler failure, native exit ' + $build.ExitCode) }
     $runner = Invoke-RosterChild -Executable (Join-Path $output 'maxCronTests.exe') -WorkingDirectory $repository -Phase runner -Name DelphiLong -TimeoutMs (Get-RosterPhaseTimeout -Phase runner -Name DelphiLong)
     if ($runner.ExitCode -ne 0) {

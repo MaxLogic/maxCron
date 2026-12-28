@@ -11,7 +11,7 @@ rem v 1.4.5
 rem =============================================================================
 
 rem ---- CONFIG (avoid rsvars collisions)
-set "DEFAULT_VER=23"
+set "DEFAULT_VER=37"
 set "DEFAULT_BUILD_CONFIG=Release"
 set "DEFAULT_BUILD_PLATFORM=Win32"
 

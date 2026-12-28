@@ -1,6 +1,6 @@
 # maxCron
 
-An in-process cron scheduler for Delphi 12 and Free Pascal. You register named
+An in-process cron scheduler for Delphi 13 and Free Pascal. You register named
 events with a cron expression or a fixed interval, and maxCron calls your
 callback on time, on the main thread or a worker thread. It runs on Windows and
 Linux; see [Platforms](#platforms) for the tested compilers and targets.
@@ -1748,9 +1748,9 @@ export MAXCRON_AUTO_DIAG_LOG_INTERVAL=10
 
 | Platform | Compiler | Timers | Status |
 | --- | --- | --- | --- |
-| Windows x64/x86 | Delphi 12 | High-resolution waits | Supported |
+| Windows x64/x86 | Delphi 12 and 13 | High-resolution waits | Supported |
 | Windows x64 | FPC trunk 3.3.1 | High-resolution waits | Supported |
-| Linux x86_64 | Delphi 12 Linux64 | Millisecond waits | Supported |
+| Linux x86_64 | Delphi 12 and 13 Linux64 | Millisecond waits | Supported |
 | Linux x86_64 | FPC trunk 3.3.1 | Millisecond waits | Supported |
 | Linux aarch64 | FPC trunk 3.3.1 | Millisecond waits | Supported, tested under qemu-user |
 
@@ -1759,7 +1759,7 @@ export MAXCRON_AUTO_DIAG_LOG_INTERVAL=10
 
 ### Linux setup
 
-- Delphi 12 needs the Linux64 SDK on Windows. Cross-compile there and run the
+- Delphi needs the Linux64 SDK on Windows. Cross-compile there and run the
   binary on the Linux target.
 - FPC programs must list `cthreads` first in the program's `uses` clause,
   followed by `cwstring` for Unicode conversions.
